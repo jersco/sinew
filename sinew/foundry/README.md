@@ -449,6 +449,100 @@ patches each, `build_place_small` has 8 instead of 6 seeds). `foundry_cli` accep
 sinew/assets/sounds` now writes 69 sounds, **443 WAVs + 443 OGGs + manifest.json** (all renders pass their
 rules; exit 0; `.pack-cache.tsv` updated).
 
+## Loop seams fixed, loop seam rule, and siege sounds (jobs 1–4 of the new list)
+
+### Loop seam: cause, fix, and the rule in `pack`
+
+- **Cause:** the loop width envelope in `space.blood` (`wrap` in `apply_space_split_ex`) dropped the
+  side signal to zero at loop time 0 (to keep a loop's first 50 ms mono) while it was open at the loop
+  end. That is a hard per-channel step at the wrap (`out[0]` has side 0, `out[n-1]` has full side); the
+  mono sum cancels it, so the old mono seam check saw 0.0002–0.0023 while the channels jumped. Measured
+  on the packed WAVs in `sinew/assets/sounds`, per channel `|x[0]-x[-1]|` vs the file's own p99 sample
+  step: horde L .02244/.00455 = 4.93, R .01778/.00415 = 4.28; forest_night L .04233/.01783 = 2.37,
+  R .04274/.01398 = 3.06; swamp L .01155/.01355 = .85, R .01547/.01092 = 1.42; `city_day` L 1.13 / R 1.06
+  also breached after the rebuild.
+- **Fix:** for `loop_xfade` loops the width is left at its target from sample zero (the crossfade is the
+  seam; `wrap=false`), so no side envelope resets at the wrap. For fold loops (`loopify`, portal and
+  build_tick) the side now tapers smoothly to zero over the last 0.15 s as well as rising from zero over
+  the first 0.05–0.15 s, so both ends are side-free and meet continuously (first 50 ms still mono; the
+  magic/building side rules still pass). The audio otherwise is unchanged: all 11 beds keep the same
+  `place.py` bands, loud (A), tone, move, ev50 and event rates.
+- **Rule (implemented in `foundry.rules.seam_check` and `foundry_cli pack`):** for every loop, per
+  channel, `|x[0]-x[n-1]| <= p99(|x[i]-x[i-1]|)` (99th percentile by linear interpolation, numpy
+  default). `pack` always re-renders loops (never cache-hits them) and adds a violation → exit 1 if
+  either channel fails. Tested with a deliberately ticking loop: pack exited 1 with
+  `loop seam L 0.02260 vs p99 0.00456, R 0.01758 vs p99 0.00418` and the same on the decoded OGG.
+- **Decoded OGG check (same function, called after encoding every loop):** ffmpeg decodes the written
+  OGG back to stereo f32 at 48 kHz; the sample count must equal the WAV's exactly, and each channel must
+  pass the same seam <= own-p99 rule. ffmpeg's native Vorbis encoder (`libvorbis` absent here) pulls the
+  final decoded sample off on some files (e.g. `city_day` R seam .0155 vs p99 .0084, `river` .0159 vs
+  .0148, `portal` R .064 vs .050); when the decoded OGG fails, `pack` re-encodes from a temporary WAV
+  copy whose last sample is nudged toward the first until the decoded seam closes (up to 6 tries, factor
+  1/0.62), leaving the real WAV untouched. All 22 packed loop files (11 beds + portal, portal-1..3,
+  portal_dry, build_tick, build_tick-1..5) pass both checks; decoded frame counts all equal the WAV's
+  (1344000 for 28 s beds, 1440000 storm, 960000 portal, 120000 build_tick).
+- **All 11 beds, WAV per channel (seam / p99 / ratio) before → after, and decoded-OGG ratios after:**
+
+| bed | before L / R ratio | after WAV L (seam/p99) | after WAV R (seam/p99) | WAV ratio L/R | OGG ratio L/R | OGG frames = WAV |
+|---|---|---|---|---|---|---|
+| fire | .00165/.01775 = .09; .00158/.01669 = .09 | .00303/.01775 | .00310/.01669 | 0.17 / 0.19 | 0.08 / 0.08 | yes |
+| river | R .01485/.01534 = 0.97 | .00572/.01735 | .00650/.01534 | 0.33 / 0.42 | 0.00 / 0.56 | yes |
+| rain | .00803/.01757, .00870/.01404 (.46/.62) | .00149/.01758 | .00216/.01404 | 0.08 / 0.15 | 0.32 / 0.01 | yes |
+| wind_hill | .00085/.01296, .00046/.01060 (.07/.04) | .00130/.01296 | .00001/.01060 | 0.10 / 0.00 | 0.01 / 0.28 | yes |
+| storm | .00161/.00449, .00389/.00464 (.36/.84) | .00110/.00448 | .00118/.00464 | 0.25 / 0.25 | 0.24 / 0.53 | yes |
+| forest_day | .00358/.01310, .00071/.01099 (.27/.06) | .00033/.01310 | .00396/.01099 | 0.02 / 0.36 | 0.07 / 0.56 | yes |
+| forest_night | .04233/.01783 = 2.37; .04274/.01398 = 3.06 | .00507/.01783 | .00548/.01400 | 0.28 / 0.39 | 0.13 / 0.70 | yes |
+| swamp | .01155/.01355 = .85; .01547/.01092 = 1.42 | .00454/.01355 | .00062/.01092 | 0.33 / 0.06 | 0.30 / 0.54 | yes |
+| city_day | .01198/.01063 = 1.13; .00941/.00886 = 1.06 | .00014/.01063 | .00271/.00886 | 0.01 / 0.31 | 0.13 / 0.28 | yes |
+| city_night | .00086/.00841, .00158/.00670 (.10/.24) | .00300/.00841 | .00055/.00671 | 0.36 / 0.08 | 0.31 / 0.10 | yes |
+| horde | .02244/.00455 = 4.93; .01778/.00415 = 4.28 | .00234/.00455 | .00232/.00416 | 0.51 / 0.56 | 0.50 / 0.15 | yes |
+
+  (fire, city_night and wind_hill seams were already under their p99; their numbers moved only because
+  the side is no longer zeroed in the first 50 ms. Decoded OGG before the fix: horde L 3.52 / R 2.72.)
+
+### Siege sounds (jobs 1–4; `gen_siege_sounds.py`, `check_siege.py`; jobs 5–8 not started)
+
+All seven new patches are in `patches/` and in `pack.json` (set `fight`, `heavy: true`). Six have 8 seed
+variations (9 renders each, all pass `report`); `tower_roll` is a 7.0 s loop (1 render, `loop` +
+`loop_xfade`, no variations).
+
+| sound | s | LUFS | peak @ ms | bands <60/60–250/250–2k/2–6k/>6k % | centroid | crest | head | HP200 loss | nearest real weapon (bands; cen; crest) |
+|---|---|---|---|---|---|---|---|---|---|
+| `wall_fall` | 2.75 | −16 | 2 | 2, 32, 55, 10, 0 | 853 | 12.9 | 0.0 | 1.5 | hitting-large-object-with-sword: 0,16,63,22,0; 1233; 12.5 |
+| `wall_crack` | 1.00 | −16 | 34 | 0, 49, 41, 9, 0 | 733 | 10.5 | 0.0 | 2.3 | hard-arrow-thud-into-wooden-po: 3,45,47,5,0; 641; 14.6 |
+| `ram_hit` | 1.95 | −16 | 36 | 2, 57, 38, 2, 0 | 364 | 10.7 | 0.0 | 2.9 | machete-hits-door: 0,29,54,16,0; 1070; 13.1 |
+| `ladder_set` | 1.25 | −18 | 2 | 0, 44, 51, 4, 0 | 576 | 12.9 | 0.0 | 1.5 | hard-arrow-thud-into-wooden-po: 3,45,47,5,0; 641; 14.6 |
+| `ladder_fall` | 1.50 | −17 | 134 | 0, 37, 58, 5, 0 | 645 | 13.3 | −2.4 | 1.5 | machete-hits-door: 0,29,54,16,0; 1070; 13.1 |
+| `tower_roll` | 7.00 loop | −22 | 2579 | 7, 37, 46, 8, 1 | 703 | 10.6 | −8.1 | 2.2 | — |
+| `tower_bridge` | 1.40 | −16.1 | 368 | 3, 32, 59, 6, 0 | 636 | 15.0 | −1.7 | 1.5 | hitting-large-object-with-sword: 0,16,63,22,0; 1233; 12.5 |
+
+- `wall_fall`: initial stone crack, a `crack` stone plate body (7 breaks, every .33 s), six blocks
+  landing low and heavy from 0.10 to 1.74 s (stone plates 70–112 Hz + thumps + crunch noise + grit),
+  rubble beds and small stone ticks to 2.24 s, dust noise to 2.6 s. Variation peak times 2–703 ms
+  (heavy; no peak rule), all 9 pass.
+- `wall_crack`: one heavy hit (stone plate 158 Hz, crack, thump 108 Hz + small thump, short partials,
+  3-break crack body, chips, dust); head 0, peak 34 ms.
+- `ram_hit`: 1.95 s, ends below −60 dB before 2 s at the fade; oak gate plates 124/236 Hz + thump 86 Hz,
+  iron head bar 232 Hz + partials, strap rattle (gated noise + grit), gate groans (`rub` 110→66,
+  215→125, 124→76 Hz). Miss: heavy 60–250 Hz share 57 % and only 2 % over 2 kHz (the iron straps are
+  quieter than the oak thump; nearest real machete-door has 16 % over 2 kHz).
+- `ladder_set`: hit at 0 (wood rail bar 246 Hz + partials + noise + thump + stone contact), bounce at
+  0.17 s, second bounce at 0.29 s, scrape `rub` 560→250 Hz + grit at 0.3–0.82 s, settle thud at 0.76 s.
+- `ladder_fall`: rail slip/crack at 0, first landing at 0.12 s (wood plate 172 Hz + thump 96 Hz + flesh
+  membrane 108 Hz + noise), second landing at 0.34 s, third at 0.52 s, wood rail clacks at
+  0.24/0.42/0.68 s, grit and dust; head −2.4 dB, peak 134 ms (heavy).
+- `tower_roll`: 7.0 s loop; earth/wheel floors (42–190, 170–760, 520–2400, 1800–5600 Hz), 17 alternating
+  wheel beats (0.405 s apart), four heavy creaks through wooden bodies (0.28, 1.85, 3.55, 5.25 s), four
+  rope strains, five joint knocks (0.02, 1.5, 3.12, 4.78, 6.92 s), grit. Seam WAV L .00857/.02577 = 0.33,
+  R .00932/.02807 = 0.33; decoded OGG L 0.21, R 0.10, 336000 = 336000 frames. Miss: sub band 7 % and
+  band 60–250 Hz 37 % (heavy low roll).
+- `tower_bridge`: chain at 0 (noise, steel bar 360 Hz, partials, grit, 4 link ticks to 0.23 s), air
+  whoosh 0.06–0.37 s, slam at 0.36 s (wood plate 96 Hz + stone plate 172 Hz + thump 68 Hz + noise + steel
+  bar 246 Hz + grit + dust). Head −1.7 dB (the chain is within 12 dB of the slam); peak at the slam
+  (368 ms), variations 3–379 ms (heavy).
+- Pack now has **76 sounds, 498 WAVs + 498 OGGs + manifest.json** (all checks pass, exit 0);
+  `blood check` and `blood test foundry` pass (40 tests, including the new seam test).
+
 ## Patches and deliveries (Milestone 4: “Darker” plops, set (d), the pack)
 
 All 52 patches in `foundry/patches/*.json` (fight, magic, building, and the new creatures, city and nature
