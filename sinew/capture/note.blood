@@ -13,6 +13,8 @@ const NOTE_HREF: f64 = 4.0
 const NOTE_ONE_HZ: f64 = 4500.0
 const NOTE_ONE_CLUSTER: f64 = 0.04
 const NOTE_ONE_MIN_MODES: u64 = 8
+const NOTE_MIN_CYCLES: f64 = 400.0
+const NOTE_SHORT_SURE: f64 = 0.40
 const NOTE_ONE_REL_SHARE: f64 = 0.42
 // -2 dB as a loudness ratio: the relaxed one-tone cluster only needs the next mode 2 dB down
 const NOTE_ONE_REL_NEXT: f64 = 0.630957344480193
@@ -148,11 +150,18 @@ fn eval_family(name: str, hz: [f64], w: [f64], tot: f64, ratios: [f64], priors: 
     (mut_best_score, mut_best_f, mut_best_fam, accept, mut_any_score)
 }
 
+/// A rigid thud can look like a clear family for a moment, but it stops ringing before 60 dB down.
+/// Cap its certainty when the dominant partial cluster lasts fewer than NOTE_MIN_CYCLES cycles.
+fn ring_cap(ps: f64, ring_cycles: f64) -> f64 {
+    if ring_cycles < NOTE_MIN_CYCLES && ps > NOTE_SHORT_SURE { NOTE_SHORT_SURE } else { ps }
+}
+
 /// The heard note of a struck body from its learned modes.
 pub fn analyze_note(modes: [Mode]) -> NoteGuess {
     let nm = modes.len()
     let hz: Vec<f64> = Vec.with_capacity(nm)
     let w: Vec<f64> = Vec.with_capacity(nm)
+    let t60s: Vec<f64> = Vec.with_capacity(nm)
     let tot: f64 = 0.0
     for m in modes {
         if m.hz <= 0.0 || m.t60 <= 0.0 || !finite(m.gain) || !finite(m.hz) || !finite(m.t60) { continue }
@@ -166,6 +175,7 @@ pub fn analyze_note(modes: [Mode]) -> NoteGuess {
         if !finite(ww) || ww <= 0.0 { continue }
         hz.push(m.hz)
         w.push(ww)
+        t60s.push(m.t60)
         tot += ww
     }
     if hz.len() == 0 || tot <= 0.0 {
@@ -173,6 +183,27 @@ pub fn analyze_note(modes: [Mode]) -> NoteGuess {
     }
     let h: [f64] = hz
     let ww: [f64] = w
+    // the dominant cluster: the loudest mode and all modes within 0.04 octave of it
+    let bi: u64 = 0
+    let bw: f64 = -1.0
+    for i in 0..h.len() {
+        if ww[i] > bw { bw = ww[i]; bi = i }
+    }
+    let h0 = h[bi]
+    let cw: f64 = 0.0
+    let cwt: f64 = 0.0
+    let nextw: f64 = 0.0
+    for i in 0..h.len() {
+        if (h[i] / h0).ln().abs() <= NOTE_ONE_CLUSTER * LN2 {
+            cw += ww[i]
+            cwt += ww[i] * t60s[i]
+        } else if ww[i] > nextw {
+            nextw = ww[i]
+        }
+    }
+    let share = clamp01(cw / tot)
+    // cycles until -60 dB: loudness-weighted mean t60 of the cluster times its frequency
+    let ring_cycles = if cw > 0.0 { (cwt / cw) * h0 } else { 0.0 }
     let r_harm: [f64; 14] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0]
     let p_harm: [f64; 14] = [1.0, 0.6155722066724582, 0.46346305677196975, 0.37892914162759955, 0.32413131933855255, 0.28529497656828423, 0.2561128517887139, 0.23325824788420185, 0.2147980049924181, 0.199526231496888, 0.18664876487807674, 0.17561965827870596, 0.16605029572473692, 0.15765595333275484]
     let bs: f64 = 0.0
@@ -200,42 +231,26 @@ pub fn analyze_note(modes: [Mode]) -> NoteGuess {
     if a6 > any_s { any_s = a6 }
     if bs > 0.0 && bf > 0.0 {
         let span = if 1.0 - bthr > 1e-6 { 1.0 - bthr } else { 1.0 }
-        let ps = clampf(0.72 + 0.23 * (bs - bthr) / span, 0.72, 0.95)
+        let ps = ring_cap(clampf(0.72 + 0.23 * (bs - bthr) / span, 0.72, 0.95), ring_cycles)
         NoteGuess { root: midi_of(bf), family: bfam, pitch_sure: ps.to_f32(), score: bs }
     } else {
-        // No family fits. Look at the loudest mode and every mode within 0.04 octave of it.
-        let bi: u64 = 0
-        let bw: f64 = -1.0
-        for i in 0..h.len() {
-            if ww[i] > bw { bw = ww[i]; bi = i }
-        }
-        let h0 = h[bi]
-        let cw: f64 = 0.0
-        let nextw: f64 = 0.0
-        for i in 0..h.len() {
-            if (h[i] / h0).ln().abs() <= NOTE_ONE_CLUSTER * LN2 {
-                cw += ww[i]
-            } else if ww[i] > nextw {
-                nextw = ww[i]
-            }
-        }
-        let share = clamp01(cw / tot)
+        // No family fits; use the cluster computed above around the loudest mode.
         if h.len() >= NOTE_ONE_MIN_MODES && h0 < NOTE_ONE_HZ {
             // one clear tone: the cluster holds almost all loudness and the next mode is 10 dB down
             if share >= 0.85 && nextw <= 0.1 * bw {
-                let ps = clampf(0.72 + 0.23 * (share - 0.85) / 0.15, 0.72, 0.95)
+                let ps = ring_cap(clampf(0.72 + 0.23 * (share - 0.85) / 0.15, 0.72, 0.95), ring_cycles)
                 return NoteGuess { root: midi_of(h0), family: "one tone", pitch_sure: ps.to_f32(), score: share }
             }
             // relaxed one tone: a still-dominant cluster that also has a structural partial-family
             // candidate (even below its acceptance line), e.g. a weak harmonic ladder around it
             if share >= NOTE_ONE_REL_SHARE && nextw <= NOTE_ONE_REL_NEXT * bw && any_s > 0.0 {
-                let ps = clampf(0.72 + 0.23 * (share - NOTE_ONE_REL_SHARE) / (1.0 - NOTE_ONE_REL_SHARE), 0.72, 0.95)
+                let ps = ring_cap(clampf(0.72 + 0.23 * (share - NOTE_ONE_REL_SHARE) / (1.0 - NOTE_ONE_REL_SHARE), 0.72, 0.95), ring_cycles)
                 return NoteGuess { root: midi_of(h0), family: "one tone", pitch_sure: ps.to_f32(), score: share }
             }
         }
         // no confident note: keep the loudest partial and a low certainty
         let loud_share = clamp01(bw / tot)
-        let ps = clampf(0.25 + 0.15 * loud_share, 0.25, 0.45)
+        let ps = ring_cap(clampf(0.25 + 0.15 * loud_share, 0.25, 0.45), ring_cycles)
         NoteGuess { root: midi_of(h[bi]), family: "loudest partial", pitch_sure: ps.to_f32(), score: 0.0 }
     }
 }

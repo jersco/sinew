@@ -266,6 +266,65 @@ test "one tone keeps a clean dominant cluster and refuses a sparse dense-metal b
     assert gt.family == "loudest partial" && gt.pitch_sure < 0.5f32
 }
 
+test "short dull hits are capped by ring cycles even when a family fits" {
+    // shield_block-like: one tone around 650 Hz, t60 0.26 s -> 169 cycles
+    let sb: [Mode; 9] = [
+        Mode { hz: 650.0, t60: 0.26, gain: 0.20, phase: 0.0 },
+        Mode { hz: 655.0, t60: 0.26, gain: 0.08, phase: 0.0 },
+        Mode { hz: 900.0, t60: 0.26, gain: 0.15, phase: 0.0 },
+        Mode { hz: 6500.0, t60: 0.26, gain: 0.045, phase: 0.0 },
+        Mode { hz: 3000.0, t60: 0.26, gain: 0.003, phase: 0.0 },
+        Mode { hz: 3100.0, t60: 0.26, gain: 0.003, phase: 0.0 },
+        Mode { hz: 3200.0, t60: 0.26, gain: 0.003, phase: 0.0 },
+        Mode { hz: 3300.0, t60: 0.26, gain: 0.003, phase: 0.0 },
+        Mode { hz: 3400.0, t60: 0.26, gain: 0.003, phase: 0.0 },
+    ]
+    let gsb = analyze_note(sb)
+    assert gsb.family == "one tone"
+    assert gsb.pitch_sure <= 0.4f32 && gsb.pitch_sure > 0.39f32
+    // wall_crack-like: low one tone around 114 Hz, t60 0.34 s -> 39 cycles
+    let wc: [Mode; 9] = [
+        Mode { hz: 114.0, t60: 0.34, gain: 0.20, phase: 0.0 },
+        Mode { hz: 115.0, t60: 0.34, gain: 0.08, phase: 0.0 },
+        Mode { hz: 158.0, t60: 0.34, gain: 0.15, phase: 0.0 },
+        Mode { hz: 1140.0, t60: 0.34, gain: 0.045, phase: 0.0 },
+        Mode { hz: 526.0, t60: 0.34, gain: 0.003, phase: 0.0 },
+        Mode { hz: 544.0, t60: 0.34, gain: 0.003, phase: 0.0 },
+        Mode { hz: 561.0, t60: 0.34, gain: 0.003, phase: 0.0 },
+        Mode { hz: 579.0, t60: 0.34, gain: 0.003, phase: 0.0 },
+        Mode { hz: 596.0, t60: 0.34, gain: 0.003, phase: 0.0 },
+    ]
+    let gwc = analyze_note(wc)
+    assert gwc.family == "one tone"
+    assert gwc.pitch_sure <= 0.4f32 && gwc.pitch_sure > 0.39f32
+    // bone_break-like: tubular chime at 1000:1500:2000 Hz, 0.08 s -> 120 cycles
+    let bb: [Mode; 3] = [
+        Mode { hz: 1000.0, t60: 0.08, gain: 0.20, phase: 0.0 },
+        Mode { hz: 1500.0, t60: 0.08, gain: 0.35, phase: 0.0 },
+        Mode { hz: 2000.0, t60: 0.08, gain: 0.15, phase: 0.0 },
+    ]
+    let gbb = analyze_note(bb)
+    assert gbb.family == "tubular chime"
+    assert gbb.pitch_sure <= 0.4f32 && gbb.pitch_sure > 0.39f32
+    // arrow_hit-like: tubular chime at 160:240:320 Hz, 0.50 s -> 120 cycles
+    let ah: [Mode; 3] = [
+        Mode { hz: 160.0, t60: 0.50, gain: 0.20, phase: 0.0 },
+        Mode { hz: 240.0, t60: 0.50, gain: 0.35, phase: 0.0 },
+        Mode { hz: 320.0, t60: 0.50, gain: 0.15, phase: 0.0 },
+    ]
+    let gah = analyze_note(ah)
+    assert gah.family == "tubular chime"
+    assert gah.pitch_sure <= 0.4f32 && gah.pitch_sure > 0.39f32
+    // a ringing version of the same chime (1500 cycles) keeps its clear pitch
+    let ring: [Mode; 3] = [
+        Mode { hz: 1000.0, t60: 1.0, gain: 0.20, phase: 0.0 },
+        Mode { hz: 1500.0, t60: 1.0, gain: 0.35, phase: 0.0 },
+        Mode { hz: 2000.0, t60: 1.0, gain: 0.15, phase: 0.0 },
+    ]
+    let gr = analyze_note(ring)
+    assert gr.family == "tubular chime" && gr.pitch_sure > 0.7f32
+}
+
 test "a fast-decaying hit after pre-roll starts at the hit" {
     let n: u64 = (1.6f64 * 48000.0).round().to_u64()
     let x: Vec<f32> = Vec.with_capacity(n)

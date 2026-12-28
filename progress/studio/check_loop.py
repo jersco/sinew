@@ -16,7 +16,7 @@ def read_wav_bytes(data):
     return v.reshape(-1, ch), sr, sw
 
 def wav_chunks(data):
-    tags=[]; i=0
+    tags=[('RIFF', int.from_bytes(data[4:8],'little'))]; i=12
     while i+8 <= len(data):
         tag=data[i:i+4].decode('ascii','replace'); size=int.from_bytes(data[i+4:i+8],'little'); tags.append((tag,size)); i += 8 + size + (size&1)
     return tags
