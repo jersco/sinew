@@ -13,7 +13,7 @@ def before():
     for t,k in great: put(y,load(PK+k+'.wav'),t,0)
     return y
 def after():
-    y=bed(H+'music/calm/threat_calm.wav',0)+bed(PK+'battle_calm.wav',-6); last=[-9]*3; said={}
+    y=bed(H+'music/calm/threat_calm.wav',0)+bed(PK+'battle_calm.wav',0); last=[-9]*3; said={}
     for t,k,i,p,g in ev:                                  # at most 3 at once, the same sound not again within 120 ms
         if t-said.get(k,-9)<.12 or t-last[0]<.35: continue
         last=last[1:]+[t]; said[k]=t; put(y,load(f_(k+'_soft',i)),t,-5+g,p*.7)
