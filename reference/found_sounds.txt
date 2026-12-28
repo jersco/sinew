@@ -1,0 +1,9 @@
+1 https://archive.org/download/SSE_Library_ANIMALS/HORSE/ANMLHors_Classic%20horse%20whinny_CS_USC.flac
+2 https://archive.org/download/SSE_Library_ANIMALS/HORSE/ANMLHors_Excited%20horse%20whinny%3B%20strange%20squealing%3B_CS_USC.flac
+3 https://archive.org/download/SSE_Library_ANIMALS/HORSE/ANMLHors_Foley%20horse%20gallops%20by%3B%20dirt_CS_USC.flac
+4 https://archive.org/download/SSE_Library_ANIMALS/HORSE/ANMLHors_Foley%20horse%20gallops%20in%20with%20bridle%20jingle%3B_CS_USC.flac
+5 https://archive.org/download/SSE_Library_ANIMALS/HORSE/ANMLHors_Int%20horse%20whinny%3B%20some%20distortion_CS_USC.flac
+6 https://archive.org/download/SSE_Library_ANIMALS/HORSE/ANMLHors_One%20horse%20fast%20in%20on%20dirt%20%26%20mill%3B%20breathing_CS_USC.flac
+7 https://archive.org/download/SSE_Library_ICE/CRASH%20%26%20DEBRIS/ICECrsh_Cement%20slab%20falling%20onto%20ice%3B%20ice%20crash%3B_CS_USC.flac
+8 https://archive.org/download/SSE_Library_ICE/CRASH%20%26%20DEBRIS/ICECrsh_Dropping%20large%20piece%20of%20ice%20onto%20cement%3B_CS_USC.flac
+9 https://archive.org/download/SSE_Library_WATER/SPLASH/WATRSplsh_Swimming%20in%20pool_CS_USC.flac
