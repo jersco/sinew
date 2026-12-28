@@ -320,6 +320,135 @@ profiles are `city_night`/`horde` (max diff 9) and `city_day`/`city_night` and `
 Not yet heard by a person: the new fights, wolf and places are verified by the numbers above only.
 
 
+## Steadier places, wolf and hit variations, new sounds (this turn)
+
+### Places that move too much (all 11 beds rebuilt by `progress/foundry/tools/rebalance_places.py`)
+
+Each bed is now a **full, steady floor** (two slow-breathing band-noise layers per measure band, depth
+0.20, 12 layers) plus the original event schedule and extra short **popper** events per band
+(`make_poppers`: home-band whooshes for wind/storm, band thuds for city/horde, band noise drips for
+rain/river/forest/swamp; each rendered at the band's peak, calibrated and trimmed by rebalance_places.py).
+The old thin floors are gone. Base event schedules still come from `gen_places.py`; the measure is
+`reference/place.py` plus a 50 ms RMS reading (`eval_places.py`). All 11 pass every report rule (0 clicks,
+0 violations, −30 LUFS, 28 s / storm 30 s), the loop seams are 0.00004–0.00233, and **move every band ≤ 13**
+(limit 20; storm 13, limit 26), **loudest 50 ms level vs median ≤ 8.2 dB** (limit 10; storm 8.2, limit 16).
+Event rates per band stay at or above the old ones in every bed (poppers supplied the deficit; band 5 of storm
+is 0.4 vs 0.3 from 14 tiny 5.6–9 kHz ticks, and storm's other poppers are limited to bands 0–2 so its loud
+profile stays close to the old thunder bed).
+
+| bed | move dB, bands 20–120…5–10k | max 50 ms − median dB | events/s per band (old → new) | bands % | loud (A) % | seams | real loud diff |
+|---|---|---|---|---|---|---|---|
+| `fire` | 12, 10, 10, 11, 10, 12 | 6.3 | 1.4, 1.0, 2.6, 3.6, 3.3, 2.5 → 2.0, 1.7, 3.0, 4.5, 4.3, 7.0 | 26, 8, 15, 40, 11, 0 | 0, 1, 13, 65, 20, 1 | 0.00004 | fire-heavy-crackle 4 |
+| `river` | 12, 9, 6, 7, 7, 3 | 6.6 | 1.1, 0, 0.6, 1.6, 0.9, 0 → 2.4, 0.1, 1.0, 1.6, 1.6, 0 | 4, 7, 19, 37, 27, 5 | 0, 1, 13, 46, 35, 5 | 0.00039 | river-gentle 13, stream-gurgling 4 |
+| `rain` | 13, 12, 9, 9, 3, 2 | 7.5 | 2.4, 1.8, 1.6, 2.1, 0.1, 0 → 2.8, 3.2, 2.5, 3.2, 0.2, 0 | 1, 13, 33, 22, 23, 6 | 0, 2, 25, 32, 35, 7 | 0.00033 | rain-kitchen-roof 10 |
+| `wind_hill` | 13, 11, 9, 7, 5, 3 | 8.1 | 1.8, 0.9, 0.9, 0.2, 0, 0 → 2.3, 1.0, 1.4, 0.3, 0, 0 | 2, 27, 34, 24, 12, 1 | 0, 5, 30, 42, 22, 1 | 0.00066 | wind-cold-spooky 14 |
+| `storm` | 13, 11, 9, 11, 13, 4 | 8.2 | 1.2, 0.9, 1.1, 1.3, 0.7, 0.3 → 1.5, 1.7, 1.3, 2.2, 3.6, 0.4 | 32, 35, 32, 1, 0, 0 | 1, 16, 75, 7, 0, 0 | 0.00114 | thunder-rolling 8 |
+| `forest_day` | 12, 9, 7, 8, 5, 3 | 6.3 | 1.2, 0.8, 0.8, 2.1, 0.8, 0.3 → 2.0, 1.3, 1.4, 2.3, 0.9, 0.4 | 1, 11, 51, 25, 10, 1 | 0, 2, 41, 39, 17, 1 | 0.00214 | — |
+| `forest_night` | 11, 9, 6, 7, 6, 3 | 4.7 | 0.9, 0.5, 0.2, 0.1, 1.1, 0 → 1.3, 0.9, 0.4, 1.9, 1.7, 0 | 1, 22, 32, 10, 31, 5 | 0, 3, 25, 16, 50, 6 | 0.00021 | — |
+| `swamp` | 13, 11, 9, 6, 4, 3 | 7.7 | 1.0, 1.7, 2.1, 0.6, 0.1, 0 → 2.8, 2.1, 2.2, 1.0, 0.2, 0 | 2, 40, 32, 8, 16, 2 | 0, 8, 34, 18, 36, 4 | 0.00196 | — |
+| `city_day` | 13, 11, 10, 8, 3, 3 | 6.5 | 1.9, 2.0, 2.1, 2.0, 0, 0 → 2.5, 3.0, 2.7, 2.1, 0, 0 | 1, 33, 49, 10, 5, 1 | 0, 7, 58, 21, 12, 2 | 0.00129 | — |
+| `city_night` | 12, 11, 8, 7, 4, 3 | 7.0 | 2.3, 2.0, 1.1, 1.1, 0, 0 → 2.8, 2.5, 1.8, 1.7, 0, 0 | 7, 55, 31, 4, 2, 1 | 0, 19, 56, 15, 8, 2 | 0.00122 | — |
+| `horde` | 11, 12, 10, 8, 9, 4 | 6.8 | 1.5, 2.9, 2.8, 2.1, 0.3, 0 → 1.8, 3.2, 3.8, 2.5, 3.0, 0 | 20, 65, 13, 2, 0, 0 | 1, 42, 45, 12, 1, 0 | 0.00233 | — |
+
+(forest_day was rebuilt once more to keep band 3's event rate at 2.3 after a rotation; horde's loud profile
+moves about 9 points from 350–1000 Hz into 120–350 Hz (0,33,48,14,2,0 → 1,42,45,12,1,0) and its 1–2.5 kHz
+events rise from 0.3 to 3.0/s. `wind_hill` and `rain`
+sit 5 / 2 points further from their nearest real place in loud profile than before (floor fuller in 350–1000 Hz,
+less in the top band); `fire`, `river` and `storm` moved 0–2.)
+
+### Wolf: eight different animals and calls (`progress/foundry/tools/gen_wolf_variants.py`)
+
+`wolf.json` (canonical, 3.8 s, F4→B♭4, 3 pure `thump` voices) is untouched. Eight variant patches
+`wolf_1..8.json` are listed under `variants` in `pack.json`; each is still only pure sine `thump` voices
+(soft swell from 0, waver, room, no dirt, no low shadow voices), −20 LUFS, set creatures, 0 violations.
+
+| variant | seconds | top / range Hz | what it is | bands 20–120…5–10k | tone |
+|---|---|---|---|---|---|
+| `wolf_1` | 2.4 | 527 (336–527) | yearling, break upward early F4→C5, falls a little | 0, 0, 100, 0, 0, 0 | 1.0 |
+| `wolf_2` | 4.8 | 387 (349–392) | old male, long low G4 hold, falls in two steps | 0, 2, 98, 0, 0, 0 | 1.0 |
+| `wolf_3` | 2.8 | 586 (372–587) | female, break upward at start to D5, wavering hold | 0, 0, 100, 0, 0, 0 | 1.0 |
+| `wolf_4` | 2.2 | 621 (466–620) | pup, short high howl to D♯5, unsteady | 0, 0, 100, 0, 0, 0 | 1.0 |
+| `wolf_5` | 5.0 | 445 (354–440) | far lone wolf: distance 48/75/110 m, echoes at +0.31/+0.68 s, room .5/T60 2.6 | 0, 1, 99, 0, 0, 0 | 1.0 |
+| `wolf_6` | 3.6 | 445 (338–446) | elder, top A4, falls in two clear steps with a held shelf | 0, 1, 99, 0, 0, 0 | 1.0 |
+| `wolf_7` | 4.6 | 574 (328–574) | a pack of three entering at 0.00, 0.55, 1.15 s (tops E4, A4, D5) | 0, 1, 99, 0, 0, 0 | 1.0 |
+| `wolf_8` | 3.0 | 609 (404–610) | sharp late break up to D5, then a two-step descent | 0, 0, 100, 0, 0, 0 | 1.0 |
+
+All 8 meet the brief: top pitch 387–621 Hz (about 330–620), length 2.2–5.0 s, soft start (head −33 to
+−120 dB, exempt like the canonical), purity 98–100 % of energy in 350–1000 Hz and `tone` 1.0 vs real
+`wolf-howls.wav` 99 %/1.0. `wolf_4` tops at 621 Hz (1 Hz over “about 620”), `wolf_7` starts at 328 Hz
+(2 Hz under 330). `wolf_2` and `wolf_6` have 2 %/1 % in 120–350 Hz (low fundamentals), still tone 1.0.
+
+### Hit variations widened (`gen_hit_variants.py`, `tune_hit_presets.py`, `opt_hit_fast.py`)
+
+Canonical hit patches are untouched. Each of `sword_clash`, `sword_flesh`, `arrow_hit`, `arrow_flesh`
+and `build_place_small` now has 8 variant patches (`patches/NAME_v1..v8.json`) listed under `variants` in
+`pack.json` (rendered with the canonical seed, `vary: 0.0`); each variant moves three things: strike
+place (blade peak/f1/second, partial pitches and upper-mode weights, wood/body pitch, grit pitches),
+second-contact length (rub/ring duration, crack tau/tau2, pops count/duration, chatter spread/count,
+bone-click and ring gains, landing gap, grit densities) and weight (low thump levels/decay, membrane
+weight, low treble trim). Every variant passes `report`; loudness between the 9 renders spreads 0.00–0.10 dB
+(≤ 2). Measure: 24 log bands 40 Hz–16 kHz, first 0.3 s, loudness matched (band energies normalised to
+the same sum), mean |ΔdB| over pairs (`pairdiff.py`, `check_hit_var.py`).
+
+| sound | before: pairs min / median / max (pairs < 2) | after: pairs min / median / max | pairs < 2 / > 5 | loudness spread |
+|---|---|---|---|---|
+| `sword_clash` | 0.79 / 1.27 / 2.19 (34/36) | 2.18 / 3.18 / 4.25 | 0 / 0 | 0.06 dB |
+| `sword_flesh` | 0.92 / 1.56 / 2.51 (32/36) | 2.08 / 2.91 / 4.28 | 0 / 0 | 0.00 dB |
+| `arrow_hit` | 1.19 / 2.01 / 3.58 (18/36) | 2.28 / 3.23 / 4.35 | 0 / 0 | 0.00 dB |
+| `arrow_flesh` | 0.56 / 1.22 / 2.24 (35/36) | 2.42 / 3.19 / 4.34 | 0 / 0 | 0.03 dB |
+| `build_place_small` (`plop_small`) | 1.29 / 1.81 / 2.02 (20/21, 7 renders) | 1.97 / 2.98 / 4.98 | 1 / 0 | 0.10 dB |
+
+The “before” rows for the four fights are over 9 renders (canon + 8 pack seeds); `build_place_small` had 7
+renders before (canon + 6 seeds). **Missed target:** `build_place_small` has one pair at 1.97 dB (0.03
+under 2); the other 35 pairs are 2.07–4.98. Four of its variants use parameters slightly outside the
+[−1, 1] design box (weight/place up to 1.25, 1.5) to reach 2 dB from the canonical plop; centroids run
+170–336 Hz (canonical 250-ish), still the same plop and all pass building rules.
+
+### New sounds (`gen_new_sounds.py`, `check_new_sounds.py`; 8 pack seeds each, vary 0.6)
+
+All 13 patches are in `patches/`; 8 variations each (seeds 1137 1274 1411 1548 1685 1822 2096 2370) so
+9 renders/sound, **117 renders, all pass `report`** (0 clicks, crest ≥ 9, head 0.0). Heavy/dirty/short,
+no ring: THUMPs + dry modal bodies + noise/grit/pops; bus dirt 0.12–0.26 and `dirt_clean` 0.22–0.5.
+UI sounds and footsteps carry their whole event in the first 0.10–0.25 s of the 0.50 s file (the patch
+minimum length is 0.5 s). `body_fall` and `gate_break` are `heavy: true`; the nine gameplay sounds are set
+`fight` (shield_block/armor_hit/bone_break/blood_splat/axe_chop_wood/footsteps non-heavy, so ≤ 0.8 s,
+peak ≤ 0.05 s, < 60 Hz ≤ 8 %); the four UI sounds are set `city`, non-loop, quiet at −27 LUFS.
+
+| sound | s | LUFS | peak @ ms | bands <60 / 60–250 / 250–2k / 2–6k / >6k % | centroid | crest150 | head | HP200 loss | real weapon comparison (bands %, centroid, crest) |
+|---|---|---|---|---|---|---|---|---|---|
+| `shield_block` | 0.72 | −18 | 1 | 0, 19, 73, 7, 0 | 986 | 16.4 | 0.0 | 0.4 | hitting-large-object-with-sword: 0,16,63,22,0; 1233; 12.5 |
+| `armor_hit` | 0.68 | −20 | 3 | 0, 31, 57, 12, 0 | 1037 | 18.3 | 0.0 | 0.5 | light-swords-fencing: 0,0,13,84,3; 4064; 10.1 (ours duller) |
+| `bone_break` | 0.58 | −20 | 1 | 0, 32, 40, 28, 0 | 1437 | 18.7 | 0.0 | 0.4 | hard-arrow-thud-wood: 3,45,47,5,0; 641; 14.6 (ours crackier) |
+| `blood_splat` | 0.74 | −20 | 6 | 0, 37, 52, 11, 0 | 908 | 13.0 | 0.0 | 1.7 | shooting-person-with-arrow: 0,35,57,8,0; 794; 15.6 |
+| `body_fall` | 1.05 | −17 | 13 | 0, 31, 62, 7, 0 | 751 | 11.0 | 0.0 | 1.4 | — (heavy, no real match) |
+| `axe_chop_wood` | 0.66 | −18 | 1 | 0, 30, 61, 8, 1 | 744 | 16.7 | 0.0 | 0.8 | machete-hits-door: 0,29,54,16,0; 1070; 13.1 |
+| `gate_break` | 1.65 | −16 | 14 | 0, 29, 51, 20, 0 | 1099 | 10.0 | 0.0 | 1.1 | arrow-shot-into-hard-wood: 0,31,68,2,0; 507; 9.6 |
+| `footstep_mud` | 0.50 | −24 | 11 | 0, 34, 64, 2, 0 | 699 | 14.1 | 0.0 | 1.8 | — |
+| `footstep_stone` | 0.50 | −24 | 2 | 0, 27, 41, 32, 0 | 1597 | 19.0 | 0.0 | 0.5 | — |
+| `ui_open` | 0.50 | −27 | 11 | 0, 17, 76, 5, 2 | 904 | 13.9 | 0.0 | 1.1 | — |
+| `ui_close` | 0.50 | −27 | 13 | 0, 39, 42, 17, 1 | 1223 | 18.8 | 0.0 | 1.1 | — |
+| `ui_confirm` | 0.50 | −27 | 7 | 0, 46, 49, 5, 0 | 676 | 18.9 | 0.0 | 0.9 | — |
+| `ui_deny` | 0.50 | −27 | 5 | 0, 53, 45, 2, 0 | 499 | 17.8 | 0.0 | 2.6 | — |
+
+Misses vs the real profiles: `shield_block` and `axe_chop_wood` are heavier in 60–250 Hz and carry only
+7–8 % in 2–6 kHz vs 22 % / 16 % in the nearest real hits (dirty and heavy, but the iron rim / blade bite
+is subdued); `bone_break` and `gate_break` carry more 2–6 kHz than the arrow-wood real hits (28 % / 20 %
+vs 5 % / 2 %) because the snap/splinter is the point; `armor_hit` is deliberately nothing like the
+bright sword-fencing recording (centroid 1.0 vs 4.1 kHz). `gate_break` variation peak times run 7–163 ms
+(heavy, so no peak-time rule; canonical peaks at 14 ms). `blood_splat` has 5 small drop ticks after
+0.13–0.42 s. No UI sound uses a tone; `ui_close`'s latch is a 50 ms steel-bar click (damped 4.2).
+
+### Pack and tests
+
+`pack.json` now lists **69 sounds** (56 + 13; `wolf` has 8 variant patches, the 5 hits have 8 variant
+patches each, `build_place_small` has 8 instead of 6 seeds). `foundry_cli` accepts an optional
+`variants` list per sound: `[{"patch": "patches/x_v1.json", "seed": N, "vary": 0.0}, ...]`, rendered as
+`NAME-1.wav`… in place of `seeds` (cache keyed on each variant patch's bytes; manifest shape unchanged,
+`seed` is still the canonical seed). `blood check` and `blood test foundry` pass (39 tests). The release
+`foundry_cli` is rebuilt at the workspace root; `foundry_cli pack sinew/foundry/pack.json -o
+sinew/assets/sounds` now writes 69 sounds, **443 WAVs + 443 OGGs + manifest.json** (all renders pass their
+rules; exit 0; `.pack-cache.tsv` updated).
+
 ## Patches and deliveries (Milestone 4: “Darker” plops, set (d), the pack)
 
 All 52 patches in `foundry/patches/*.json` (fight, magic, building, and the new creatures, city and nature
