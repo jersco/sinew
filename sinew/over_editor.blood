@@ -1,0 +1,313 @@
+/// The score editor: the score as text, checked by the engine before anything changes. An error is shown in place:
+/// its words, the line it is on, and a caret under the column. Starter scores and opening and saving score files are
+/// here too, so everything about a score is in one named place.
+namespace sinew
+
+/// The first number after `tag` in `words` ("line 12", "column 5").
+fn number_after(words: str, tag: str) -> Option<u64> {
+    let n = words.len()
+    let m = tag.len()
+    if n < m { return .None }
+    for i in 0..n - m {
+        let same = true
+        for k in 0..m { if words.byte(i + k) != tag.byte(k) { same = false } }
+        if !same { continue }
+        let at = i + m
+        let value: u64 = 0
+        let digits: u64 = 0
+        // a space between the tag and the number is allowed ("line 12")
+        while at < n && words.byte(at) == 32u8 { at += 1 }
+        while at < n && words.byte(at) >= 48u8 && words.byte(at) <= 57u8 {
+            value = value * 10u64 + (words.byte(at) - 48u8).to_u64()
+            digits += 1u64
+            at += 1
+        }
+        if digits > 0 { return .Some(value) }
+    }
+    .None
+}
+
+/// Where an engine error is: "(line 12, column 5)" -> (12, 5), when it says.
+pub fn err_pos(words: str) -> Option<(u64, u64)> {
+    let line = number_after(words, "line ")
+    let col = number_after(words, "column ")
+    if line is .Some(l) && col is .Some(c) { .Some((l, c)) } else { .None }
+}
+
+/// The line of `draft` an error is on, cut to a window around the column, and a caret under the column.
+pub fn err_place(draft: str, line: u64, col: u64) -> (str, str) {
+    let lines = draft.lines()
+    if line == 0u64 || line > lines.len() { return ("", "") }
+    let raw = lines[line - 1u64]
+    // drop a trailing carriage return, if the text had Windows line endings
+    let text = if raw.len() > 0u64 && raw.byte(raw.len() - 1u64) == 13u8 { raw[0..raw.len() - 1u64].clone() } else { raw.clone() }
+    let n = text.len()
+    let c = if col > 0u64 { col - 1u64 } else { 0u64 }
+    let start = if c > 30u64 { text.floor_char_boundary(c - 30u64) } else { 0u64 }
+    let end = text.floor_char_boundary(std.num.min<u64>(n, start + 64u64))
+    let lead = if start > 0u64 { "…" } else { "" }
+    let tail = if end < n { "…" } else { "" }
+    let a = text.floor_char_boundary(std.num.min<u64>(c, end))
+    let caret_at = lead.len() + if c >= start { a - start } else { 0u64 }
+    let caret = ""
+    for _ in 0..caret_at { caret = "$caret " }
+    ("$lead${text[start..end]}$tail", "$caret^")
+}
+
+/// The editor's own dark theme: the page's panel colours and bone text, whatever the system's mode.
+pub fn editor_env(e: vein.Env) -> vein.Env {
+    let dark = e.over_media()
+    dark.with { t =>
+        t.colors.primary = vein.same(BONE)
+        t.colors.secondary = vein.same(ASH)
+        t.colors.tertiary = vein.same(ASH_DIM)
+        t.colors.field = vein.same(PANEL_DEEP)
+        t.colors.card = vein.same(PANEL_DEEP)
+        t.colors.background = vein.same(PANEL_DEEP)
+        t.colors.field_edge = .Some(vein.same(LEAD_HI))
+        t.colors.tint = vein.same(BLOOD)
+        t.colors.focus = .Some(vein.same(CANDLE))
+    }
+}
+
+/// The whole editor layer, over the desk.
+@inline
+pub fn editor_layer(s: App, mut v: ui.View<Msg>, e: vein.Env, w: f32, h: f32) {
+    let wide = w >= 760.0
+    let dw = std.num.min<f32>(if wide { 900.0 } else { w - 12.0 }, w - 12.0)
+    let dh = std.num.min<f32>(if wide { 680.0 } else { h - 36.0 }, h - 20.0)
+    let st = dialog(mut v, ui.Insets { left: if wide { 22.0 } else { 12.0 }, top: 16.0, right: if wide { 22.0 } else { 12.0 }, bottom: 16.0 }, rgb(LEAD_HI))
+    v.stack("editor-layer", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, bg: .Some(rgb(0x030203u32, 0.86)), pad: ui.Insets.zero(), transition: .Snap }) }) { mut v =>
+        v.col("around", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.col("editor", ui.Box { w: .Fixed(dw), h: .Fixed(dh), gap: if wide { 10.0 } else { 8.0 }, style: st }) { mut v =>
+                vein.bare.shortcut(mut v, "escape", Msg.EditorClose)
+                vein.bare.shortcut(mut v, "cmd+z", Msg.Undo)
+                vein.bare.shortcut(mut v, "cmd+shift+z", Msg.Redo)
+                editor_head(s, mut v, e, wide)
+                editor_songs(s, mut v, e, wide)
+                editor_files_wide(s, mut v, e)
+                editor_views(s, mut v, e, wide)
+                if s.editor_view == 1u8 { editor_field(s, mut v, e, wide, dh) } else { editor_roll(s, mut v, e, wide, dh) }
+                editor_status(s, mut v, e, wide)
+            }
+        }
+    }
+}
+
+/// Title, "Check and play" and Close, in plain words.
+@inline
+pub fn editor_head(s: App, mut v: ui.View<Msg>, e: vein.Env, wide: bool) {
+    v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+        v.col("titles", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            display1(mut v, e, "title", "Edit score", if wide { 30.0 } else { 25.0 }, rgb(BONE), 0.2)
+            caps1(mut v, e, "sub", "Draw the notes below or edit the score as JSON. Check and play tests it first; the song in play stays until it passes, then keeps going.", if wide { 10.0 } else { 9.0 }, ui.FACE_MEDIUM, rgb(ASH), 0.15)
+        }
+        if s.applying {
+            pill(mut v, e, "apply", "Checking the score", "CHECKING…", Msg.EditorApply, Pill { h: 32.0, pad_x: 14.0, pt: 10.0, tracking: 0.9, bg: 0x18111a, edge: LEAD_HI, ink: ASH })
+        } else {
+            pill(mut v, e, "apply", "Check and play the score", "CHECK AND PLAY", Msg.EditorApply, Pill { h: 32.0, pad_x: 16.0, pt: 10.0, tracking: 0.9, gold: true, bg: 0xb01b27, ink: BONE })
+        }
+        pill(mut v, e, "close", "Close the editor without playing", "CLOSE", Msg.EditorClose, Pill { h: 32.0, pad_x: 13.0, pt: 10.0, tracking: 0.9, bg: 0x120e12, edge: LEAD_HI, ink: BONE })
+    }
+}
+
+/// The starter songs, one key each, from the folder `scores/` (generated list), and START OVER back to the first.
+@inline
+pub fn editor_songs(_s: App, mut v: ui.View<Msg>, e: vein.Env, wide: bool) {
+    let _ = wide
+    let all = starters()
+    v.row("songs", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        mono1(mut v, e, "lab", "SONGS", 9.0, ui.FACE_BOLD, rgb(ASH), 0.6)
+        for i in 0..all.len() {
+            file_key(mut v, e, "starter$i", "Open ${all[i].title}", std.text.upper(all[i].title.clone()), Msg.OpenStarter(i))
+        }
+        vein.spacer(mut v)
+        file_key(mut v, e, "reset", "Start over with the first song", "START OVER", Msg.ResetStarter)
+    }
+}
+
+/// The file and history keys on one row.
+@inline
+pub fn editor_files_wide(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let _ = s
+    v.row("files", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        file_key(mut v, e, "undo", "Undo", "UNDO", Msg.Undo)
+        file_key(mut v, e, "redo", "Redo", "REDO", Msg.Redo)
+        vein.spacer(mut v)
+        file_key(mut v, e, "open", "Open a score file", "OPEN A SCORE FILE…", Msg.OpenFile)
+        file_key(mut v, e, "save", "Save the score to a file", "SAVE THE SCORE TO A FILE", Msg.SaveFile)
+    }
+}
+
+/// On a phone the same keys, in the same row.
+@inline
+pub fn editor_files_phone(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let _ = s
+    v.row("files", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+        file_key(mut v, e, "undo", "Undo", "UNDO", Msg.Undo)
+        file_key(mut v, e, "redo", "Redo", "REDO", Msg.Redo)
+        vein.spacer(mut v)
+        file_key(mut v, e, "open", "Open a score file", "OPEN A FILE…", Msg.OpenFile)
+        file_key(mut v, e, "save", "Save the score to a file", "SAVE TO A FILE", Msg.SaveFile)
+    }
+}
+
+/// A small key of the editor's file row.
+@inline
+pub fn file_key(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, label: str, move msg: Msg) {
+    pill(mut v, e, key, words, label, move msg, Pill { h: 30.0, pad_x: 9.0, pt: 9.5, tracking: 0.7, bg: 0x120e12, edge: LEAD_HI, ink: BONE })
+}
+
+/// One of the editor's two views: the song (its piano roll) or the JSON text.
+@inline
+pub fn view_tab(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, label: str, view: u8, cur: u8, move msg: Msg) {
+    if cur == view {
+        pill(mut v, e, key, words, label, move msg, Pill { h: 28.0, pad_x: 11.0, pt: 9.5, tracking: 0.8, lit: MAIN_BUTTON, ink: BONE, edge_a: 0.0 })
+    } else {
+        pill(mut v, e, key, words, label, move msg, Pill { h: 28.0, pad_x: 11.0, pt: 9.5, tracking: 0.8, bg: 0x120e12, edge: LEAD_HI, ink: ASH })
+    }
+}
+
+/// A small arrow key for stepping through scenes, instruments and notes.
+@inline
+pub fn step_key(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, label: str, move msg: Msg) {
+    pill(mut v, e, key, words, label, move msg, Pill { h: 28.0, pad_x: 9.0, pt: 10.0, tracking: 0.5, bg: 0x120e12, edge: LEAD_HI, ink: BONE })
+}
+
+/// The scene the song view shows, with the keys to step to the one before or after.
+@inline
+pub fn roll_scene_pick(s: App, mut v: ui.View<Msg>, e: vein.Env, wide: bool) {
+    let sc = if s.meta.scenes.len() > s.roll_scene { s.meta.scenes[s.roll_scene].clone() } else { SceneInfo {} }
+    v.row("scene-pick", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+        mono1(mut v, e, "lab", "SCENE", if wide { 9.0 } else { 8.0 }, ui.FACE_BOLD, rgb(ASH), 0.6)
+        step_key(mut v, e, "roll-prev-scene", "Previous scene", "‹", Msg.RollScene(-1))
+        v.col("sc", ui.Box { w: .Fixed(if wide { 150.0 } else { 92.0 }), h: .Hug }) { mut v =>
+            display1(mut v, e, "n", sc.name.clone(), if wide { 17.0 } else { 15.0 }, scene_color(sc, 0.98), 0.1)
+        }
+        step_key(mut v, e, "roll-next-scene", "Next scene", "›", Msg.RollScene(1))
+    }
+}
+
+/// The instrument the song view shows, with the keys to step to the previous or next one.
+@inline
+pub fn roll_inst_pick(s: App, mut v: ui.View<Msg>, e: vein.Env, wide: bool) {
+    let inst = std.num.min<u64>(s.roll_inst, COUNT + s.meta.caps.len() - 1u64)
+    v.row("inst-pick", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+        step_key(mut v, e, "roll-prev-inst", "Previous instrument", "‹", Msg.RollInst(-1))
+        v.col("ins", ui.Box { w: .Fixed(if wide { 160.0 } else { 108.0 }), h: .Hug }) { mut v =>
+            display1(mut v, e, "n", s.slot_name(inst), if wide { 17.0 } else { 15.0 }, rgb(BONE), 0.1)
+        }
+        step_key(mut v, e, "roll-next-inst", "Next instrument", "›", Msg.RollInst(1))
+    }
+}
+
+/// The view switch (Song | JSON) and, in the song view, which scene and instrument it shows and the grid it snaps to
+/// (the same choice as recording's grid).
+@inline
+pub fn editor_views(s: App, mut v: ui.View<Msg>, e: vein.Env, wide: bool) {
+    let inst = std.num.min<u64>(s.roll_inst, COUNT + s.meta.caps.len() - 1u64)
+    let hot = mix_u32(hex_u32(s.slot_hex(inst)), BONE, 0.45)
+    if wide {
+        v.row("views", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            view_tab(mut v, e, "view-song", "Song view", "SONG", 0u8, s.editor_view, Msg.EditorView(0u8))
+            view_tab(mut v, e, "view-json", "JSON text", "JSON", 1u8, s.editor_view, Msg.EditorView(1u8))
+            if s.editor_view == 0u8 {
+                vein.spacer(mut v)
+                roll_scene_pick(s, mut v, e, true)
+                roll_inst_pick(s, mut v, e, true)
+                mono1(mut v, e, "grid-lab", "GRID", 9.0, ui.FACE_BOLD, rgb(ASH), 0.6)
+                grid_key(s, mut v, e, 0u8, "OFF", "Grid off", hot)
+                grid_key(s, mut v, e, 1u8, "1/8", "Grid 1/8", hot)
+                grid_key(s, mut v, e, 2u8, "1/16", "Grid 1/16", hot)
+            }
+        }
+    } else {
+        v.col("views", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            v.row("tabs", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                view_tab(mut v, e, "view-song", "Song view", "SONG", 0u8, s.editor_view, Msg.EditorView(0u8))
+                view_tab(mut v, e, "view-json", "JSON text", "JSON", 1u8, s.editor_view, Msg.EditorView(1u8))
+                if s.editor_view == 0u8 {
+                    vein.spacer(mut v)
+                    mono1(mut v, e, "grid-lab", "GRID", 8.0, ui.FACE_BOLD, rgb(ASH), 0.6)
+                    grid_key(s, mut v, e, 0u8, "OFF", "Grid off", hot)
+                    grid_key(s, mut v, e, 1u8, "1/8", "Grid 1/8", hot)
+                    grid_key(s, mut v, e, 2u8, "1/16", "Grid 1/16", hot)
+                }
+            }
+            if s.editor_view == 0u8 {
+                v.row("picks", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    roll_scene_pick(s, mut v, e, false)
+                    vein.spacer(mut v)
+                    roll_inst_pick(s, mut v, e, false)
+                }
+            }
+        }
+    }
+}
+
+/// The song view: a plain piano roll of the chosen instrument in the chosen scene, drawn on a canvas that takes the
+/// pointer and the keyboard itself (click to add, drag to move, the right edge to lengthen, the bottom to set velocity,
+/// Delete to remove, arrows to nudge). It reads the same score text the JSON view edits.
+@inline
+pub fn editor_roll(s: App, mut v: ui.View<Msg>, e: vein.Env, wide: bool, dh: f32) {
+    let _ = e
+    let inst = std.num.min<u64>(s.roll_inst, COUNT + s.meta.caps.len() - 1u64)
+    let sc = if s.meta.scenes.len() > s.roll_scene { s.meta.scenes[s.roll_scene].clone() } else { SceneInfo {} }
+    let beats = std.num.max<f64>(1.0, sc.bars * sc.beats_per_bar)
+    let bpb = std.num.max<f64>(1.0, sc.beats_per_bar)
+    let grid = if s.rec_grid == 1u8 { 0.5 } else if s.rec_grid == 2u8 { 0.25 } else { 0.0 }
+    let cap_idx = if inst >= COUNT { inst - COUNT } else { 999u64 }
+    let cap_id = if cap_idx < s.meta.caps.len() { s.meta.caps[cap_idx].id.clone() } else { "".clone() }
+    let color = s.slot_hex(inst)
+    let data = if inst < COUNT { roll_data(s.draft.clone(), s.roll_scene, inst) } else { roll_data_cap(s.draft.clone(), s.roll_scene, cap_id.clone()) }
+    let ghosts = if inst < COUNT { roll_ghosts(s.draft.clone(), s.roll_scene, inst) } else { roll_ghosts_cap(s.draft.clone(), s.roll_scene, cap_id) }
+    let bpm = if sc.bpm > 1.0 { sc.bpm } else { 100.0 }
+    let rh = std.num.max<f32>(if wide { 220.0 } else { 170.0 }, dh - if wide { 276.0 } else { 306.0 })
+    v.col("rollbox", ui.Box { w: .Fill, h: .Fixed(rh), style: v.style(ui.Style { bg: .Some(rgb(PANEL_DEEP)), pad: ui.Insets.zero(), border_w: HAIR, border: .Some(rgb(LEAD_HI)), transition: .Snap }) }) { mut v =>
+        native.show(mut v, "roll", synth.View.Roll { scene: s.roll_scene.to_i64(), instrument: inst.to_i64(), color, data, ghosts, beats, bpb, grid, start: sc.start, bpm }, .Fill, .Fill, 0.0, { ev => .Some(.Heard(ev)) }, true)
+    }
+}
+
+/// The text field: the score as text, in the editor's dark colours, square and hairline-edged.
+@inline
+pub fn editor_field(s: App, mut v: ui.View<Msg>, e: vein.Env, wide: bool, dh: f32) {
+    let de = editor_env(e)
+    let lh = de.pt(de.theme.text.body) * 1.21
+    let lines = std.num.min<u64>(26u64, std.num.max<u64>(7u64, ((dh - if wide { 252.0 } else { 300.0 }) / lh).floor().to_u64()))
+    v.col("field", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        vein.text_editor(mut v, de, "score-text", "Score JSON", s.draft.clone(), lines) { move text => Msg.EditorChange(move text) }
+    }
+}
+
+/// Under the field: the error in place (with its line and a caret), or what the editor is doing.
+@inline
+pub fn editor_status(s: App, mut v: ui.View<Msg>, e: vein.Env, wide: bool) {
+    v.col("status", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+        if s.draft_error != "" {
+            let est = v.style(ui.Style { bg: .Some(rgb(0x240a0eu32, 0.9)), radius: 2.0, corners: .Rounded, border_w: HAIR, border: .Some(rgb(BLOOD, 0.75)), pad: ui.Insets.xy(10.0, 7.0), transition: .Snap })
+            v.col("error", ui.Box { w: .Fill, h: .Hug, gap: 3.0, style: est }) { mut v =>
+                caps1(mut v, e, "head", "SCORE NOT APPLIED  ·  THE OLD SCORE STILL PLAYS", 9.0, ui.FACE_BOLD, rgb(0xff9c92), 1.0)
+                caps(mut v, e, "msg", s.draft_error.clone(), 11.0, ui.FACE_MEDIUM, rgb(BONE), 0.1)
+                if err_pos(s.draft_error) is .Some((line, col)) {
+                    let (snippet, caret) = err_place(s.draft, line, col)
+                    if snippet != "" {
+                        mono1(mut v, e, "line", snippet, 10.5, ui.FACE_MEDIUM, rgb(BONE), 0.1)
+                        mono(mut v, e, "caret", caret, 10.5, ui.FACE_BOLD, rgb(CANDLE), 0.1)
+                    }
+                }
+            }
+        } else if s.applying {
+            mono1(mut v, e, "busy", "CHECKING THE SCORE WITH THE ENGINE…", 10.0, ui.FACE_MEDIUM, rgb(ASH), 0.8)
+        } else if s.notice != "" {
+            mono1(mut v, e, "notice", s.notice.clone(), 10.0, ui.FACE_MEDIUM, rgb(CANDLE), 0.6)
+        } else if s.editor_view == 0u8 {
+            if wide {
+                mono1(mut v, e, "hint", "CLICK ADDS  ·  DRAG MOVES  ·  EDGE LENGTHENS  ·  BOTTOM SETS VELOCITY  ·  SHIFT-DRAG SELECTS  ·  CMD/CTRL C, V  ·  DELETE  ·  ARROWS  ·  WHEEL SCROLLS  ·  CMD/CTRL-WHEEL ZOOMS", 8.5, ui.FACE_MEDIUM, rgb(ASH), 0.4)
+            } else {
+                mono1(mut v, e, "hint", "CLICK ADDS · DRAG MOVES · EDGE LENGTHENS · BOTTOM SETS VELOCITY · SHIFT-DRAG SELECTS", 7.0, ui.FACE_MEDIUM, rgb(ASH), 0.3)
+            }
+        } else {
+            mono1(mut v, e, "hint", "ROOM: size, damp, wet  ·  SCENE: name, about, color, bpm, beats_per_bar, bars, parts  ·  NOTE: [beat, beats, midi, velocity]", if wide { 9.5 } else { 8.0 }, ui.FACE_MEDIUM, rgb(ASH_DIM), 0.4)
+        }
+    }
+}

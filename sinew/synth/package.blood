@@ -1,0 +1,5 @@
+/// Synth: the sound engine in the browser, with views drawn from its analysers.
+Package {
+    name: "synth"
+    deps: [Dep { name: "ui", allow_ffi: true }, Dep { name: "native", allow_ffi: true }]
+}

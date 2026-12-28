@@ -1,0 +1,123 @@
+/// `tube`: a Kelly-Lochbaum vocal tract. Sections are one sample long (c / (2 SR) = 3.57 mm each); the area profile
+/// is a throat cavity, a mouth opening and a movable constriction, all of which can move while the tract sounds.
+namespace foundry
+
+const SOUND_C: f32 = 343.0
+
+fn tube_area(x: f32, open: f32, throat: f32, at: f32, narrow: f32) -> f32 {
+    let ph = 1.0 + 2.6 * throat * (1.0 - x) * (1.0 - x)
+    let mo = 1.0 + 7.0 * open * x * x
+    let u = (x - at) / 0.11
+    let con: f32 = 1.0
+    if u > -1.0 && u < 1.0 {
+        let s = 1.0 - u * u
+        con = 1.0 - 0.95 * narrow * s * s
+    }
+    maxf(0.03, ph * mo * con)
+}
+
+pub fn body_tube(cfg: TubeCfg, input: [f32], laws: Laws, mut rng: Rng, vary: f32, in_scale: f32, mut out: [f32]) {
+    let n = input.len()
+    let dur = n.to_f32() / SRF
+    let dx: f32 = SOUND_C / (2.0 * SRF)
+    let lmax: f32 = 0.0
+    let tt: f32 = 0.0
+    while tt <= dur + 0.001 {
+        let l = cfg.length.at(tt) * clampf(laws.size.at(tt), 0.02, 8.0)
+        if l > lmax { lmax = l }
+        tt += 0.02
+    }
+    let nmax = clampf((maxf(lmax, 0.02) / dx).ceil() + 3.0, 12.0, 7000.0).to_u64()
+    let fwd: Vec<f32> = Vec.filled(nmax + 2, 0.0)
+    let bwd: Vec<f32> = Vec.filled(nmax + 2, 0.0)
+    let fwd2: Vec<f32> = Vec.filled(nmax + 2, 0.0)
+    let bwd2: Vec<f32> = Vec.filled(nmax + 2, 0.0)
+    let k: Vec<f32> = Vec.filled(nmax + 2, 0.0)
+    let areas: Vec<f32> = Vec.filled(nmax + 2, 1.0)
+    let n_cur: u64 = 12
+    let prev_n: u64 = 0
+    let rg: f32 = 0.85
+    let rl: f32 = -0.82
+    let tl: f32 = 0.0
+    let tl2: f32 = 0.0
+    let dc_prev: f32 = 0.0
+    let dc_x: f32 = 0.0
+    let ra = 1.0 - (-TAU * 3000.0 / SRF).exp()
+    // a tiny seed-dependent skew in the constriction position: the tract is never exactly the same twice
+    let skew = vary * 0.04 * rng.bip()
+    let b: u64 = 0
+    while b < n {
+        let bend = if b + 32 < n { b + 32 } else { n }
+        let t = b.to_f32() / SRF
+        let length = clampf(cfg.length.at(t) * clampf(laws.size.at(t), 0.02, 8.0), 0.015, 8.0)
+        let wah = clampf(cfg.wah.at(t), 0.0, 1.0)
+        let wah_ph = 0.5 + 0.5 * (TAU * cfg.wah_hz.at(t) * t).sin()
+        let open = clampf(cfg.open.at(t) + wah * (0.85 * wah_ph - 0.35), 0.0, 1.0)
+        let throat = clampf(cfg.throat.at(t), 0.0, 1.5)
+        let at = clampf(cfg.at.at(t) + skew, 0.02, 0.98)
+        let narrow = clampf(cfg.narrow.at(t) + wah * 0.75 * (1.0 - wah_ph), 0.0, 1.0)
+        let nc = clampf((length / dx).round(), 6.0, (nmax - 1).to_f32()).to_u64()
+        rg = clampf(cfg.glottis.at(t), 0.0, 0.97)
+        rl = -clampf(cfg.lip.at(t) - 0.18 * open, 0.15, 0.97)
+        if nc < prev_n {
+            for i in nc..prev_n {
+                fwd[i] = 0.0
+                bwd[i] = 0.0
+                fwd2[i] = 0.0
+                bwd2[i] = 0.0
+            }
+        }
+        if nc > prev_n {
+            for i in prev_n..nc {
+                fwd[i] = 0.0
+                bwd[i] = 0.0
+                fwd2[i] = 0.0
+                bwd2[i] = 0.0
+            }
+        }
+        prev_n = nc
+        n_cur = nc
+        let ncf = nc.to_f32()
+        for i in 0..nc {
+            let x = (i.to_f32() + 0.5) / ncf
+            areas[i] = tube_area(x, open, throat, at, narrow)
+        }
+        for i in 1..nc {
+            let al = areas[i - 1]
+            let ar = areas[i]
+            k[i] = (al - ar) / (al + ar)
+        }
+        for i in b..bend {
+            // scatter at every junction between sections: each junction reads (fwd[i-1], bwd[i])
+            let j: u64 = 1
+            while j < n_cur {
+                let a_in = fwd[j - 1]
+                let b_in = bwd[j]
+                let kj = k[j]
+                fwd2[j] = (1.0 + kj) * a_in - kj * b_in
+                bwd2[j - 1] = kj * a_in + (1.0 - kj) * b_in
+                j += 1
+            }
+            // lips: what arrives leaves mostly into the air, a little reflects
+            let arr = fwd[n_cur - 1]
+            let rad = (1.0 + rl) * arr
+            bwd2[n_cur - 1] = rl * arr
+            // glottis: mostly closed, driven by the exciter
+            fwd2[0] = rg * bwd[0] + in_scale * input[i]
+            let tmp1 = bwd
+            bwd = bwd2
+            bwd2 = tmp1
+            let tmp2 = fwd
+            fwd = fwd2
+            fwd2 = tmp2
+            // radiated pressure: lips and skin take the highs (two poles at 3 kHz), radiation lifts them a little
+            tl += ra * (rad - tl)
+            tl2 += ra * (tl - tl2)
+            let hp = tl2 - dc_prev + 0.995 * dc_x
+            dc_prev = tl2
+            dc_x = hp
+            out[i] = clampf(0.9 * tl2 + 0.55 * hp, -40.0, 40.0)
+        }
+        b = bend
+    }
+}

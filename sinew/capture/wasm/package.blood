@@ -1,0 +1,5 @@
+Package {
+    name: "capture_wasm"
+    deps: [Dep { name: "capture", source: .Path { path: ".." }, caps: [] }]
+    ffi: Ffi { symbols: ["capture_learn", "capture_frames", "capture_render"] }
+}

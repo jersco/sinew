@@ -1,0 +1,2800 @@
+{
+ "name": "arrow_volley",
+ "seconds": 3.6,
+ "seed": 31,
+ "lufs": -20.0,
+ "set": "fight",
+ "heavy": false,
+ "layers": [
+  {
+   "at": 0.0209,
+   "gain": 0.1107,
+   "pan": -0.62,
+   "exciter": {
+    "type": "thump",
+    "hz": 96,
+    "drop": 0.5,
+    "tau": 0.1,
+    "rise": 0.002
+   }
+  },
+  {
+   "at": 0.0209,
+   "gain": 0.1025,
+   "pan": -0.62,
+   "exciter": {
+    "type": "thump",
+    "hz": 171,
+    "drop": 0.35,
+    "tau": 0.13,
+    "rise": 0.0015
+   }
+  },
+  {
+   "at": 0.0209,
+   "gain": 0.0629,
+   "pan": -0.62,
+   "exciter": {
+    "type": "thump",
+    "hz": 238,
+    "drop": 0.2,
+    "tau": 0.09,
+    "rise": 0.0015
+   }
+  },
+  {
+   "at": 0.0209,
+   "gain": 0.054,
+   "pan": -0.62,
+   "exciter": {
+    "type": "thump",
+    "hz": 143,
+    "drop": 0.05,
+    "tau": 0.16,
+    "rise": 0.001,
+    "drop_tau": 0.05,
+    "am_hz": 26.0,
+    "am_depth": 0.4
+   }
+  },
+  {
+   "at": 0.0209,
+   "gain": 0.123,
+   "pan": -0.62,
+   "exciter": {
+    "type": "noise",
+    "lo": 300,
+    "hi": 1500,
+    "order": 1,
+    "attack": 2e-05,
+    "tau": 0.006,
+    "tau2": 0.05,
+    "mix2": 0.18
+   }
+  },
+  {
+   "at": 0.0309,
+   "gain": 0.05739002303401739,
+   "pan": -0.6200902994249804,
+   "exciter": {
+    "type": "whoosh",
+    "center": 0.07,
+    "width": 0.045,
+    "f0": 500,
+    "f1": 2300
+   },
+   "dur": 0.4
+  },
+  {
+   "at": 0.0449,
+   "gain": 0.1115,
+   "pan": 0.385,
+   "exciter": {
+    "type": "thump",
+    "hz": 96,
+    "drop": 0.5,
+    "tau": 0.1,
+    "rise": 0.002
+   }
+  },
+  {
+   "at": 0.0449,
+   "gain": 0.1033,
+   "pan": 0.385,
+   "exciter": {
+    "type": "thump",
+    "hz": 171,
+    "drop": 0.35,
+    "tau": 0.13,
+    "rise": 0.0015
+   }
+  },
+  {
+   "at": 0.0449,
+   "gain": 0.0633,
+   "pan": 0.385,
+   "exciter": {
+    "type": "thump",
+    "hz": 238,
+    "drop": 0.2,
+    "tau": 0.09,
+    "rise": 0.0015
+   }
+  },
+  {
+   "at": 0.0449,
+   "gain": 0.0544,
+   "pan": 0.385,
+   "exciter": {
+    "type": "thump",
+    "hz": 143,
+    "drop": 0.05,
+    "tau": 0.16,
+    "rise": 0.001,
+    "drop_tau": 0.05,
+    "am_hz": 26.0,
+    "am_depth": 0.4
+   }
+  },
+  {
+   "at": 0.0449,
+   "gain": 0.1239,
+   "pan": 0.385,
+   "exciter": {
+    "type": "noise",
+    "lo": 300,
+    "hi": 1500,
+    "order": 1,
+    "attack": 2e-05,
+    "tau": 0.006,
+    "tau2": 0.05,
+    "mix2": 0.18
+   }
+  },
+  {
+   "at": 0.0549,
+   "gain": 0.05782902153639803,
+   "pan": 0.38504831830400965,
+   "exciter": {
+    "type": "whoosh",
+    "center": 0.07,
+    "width": 0.045,
+    "f0": 500,
+    "f1": 2300
+   },
+   "dur": 0.4
+  },
+  {
+   "at": 0.0661,
+   "gain": 0.1493,
+   "pan": -0.084,
+   "exciter": {
+    "type": "thump",
+    "hz": 96,
+    "drop": 0.5,
+    "tau": 0.1,
+    "rise": 0.002
+   }
+  },
+  {
+   "at": 0.0661,
+   "gain": 0.1382,
+   "pan": -0.084,
+   "exciter": {
+    "type": "thump",
+    "hz": 171,
+    "drop": 0.35,
+    "tau": 0.13,
+    "rise": 0.0015
+   }
+  },
+  {
+   "at": 0.0661,
+   "gain": 0.0848,
+   "pan": -0.084,
+   "exciter": {
+    "type": "thump",
+    "hz": 238,
+    "drop": 0.2,
+    "tau": 0.09,
+    "rise": 0.0015
+   }
+  },
+  {
+   "at": 0.0661,
+   "gain": 0.0728,
+   "pan": -0.084,
+   "exciter": {
+    "type": "thump",
+    "hz": 143,
+    "drop": 0.05,
+    "tau": 0.16,
+    "rise": 0.001,
+    "drop_tau": 0.05,
+    "am_hz": 26.0,
+    "am_depth": 0.4
+   }
+  },
+  {
+   "at": 0.0661,
+   "gain": 0.1659,
+   "pan": -0.084,
+   "exciter": {
+    "type": "noise",
+    "lo": 300,
+    "hi": 1500,
+    "order": 1,
+    "attack": 2e-05,
+    "tau": 0.006,
+    "tau2": 0.05,
+    "mix2": 0.18
+   }
+  },
+  {
+   "at": 0.0761,
+   "gain": 0.07739735207640855,
+   "pan": -0.08359851210034619,
+   "exciter": {
+    "type": "whoosh",
+    "center": 0.07,
+    "width": 0.045,
+    "f0": 500,
+    "f1": 2300
+   },
+   "dur": 0.4
+  },
+  {
+   "at": 0.1132,
+   "gain": 0.1165,
+   "pan": -0.272,
+   "exciter": {
+    "type": "thump",
+    "hz": 96,
+    "drop": 0.5,
+    "tau": 0.1,
+    "rise": 0.002
+   }
+  },
+  {
+   "at": 0.1132,
+   "gain": 0.1079,
+   "pan": -0.272,
+   "exciter": {
+    "type": "thump",
+    "hz": 171,
+    "drop": 0.35,
+    "tau": 0.13,
+    "rise": 0.0015
+   }
+  },
+  {
+   "at": 0.1132,
+   "gain": 0.0662,
+   "pan": -0.272,
+   "exciter": {
+    "type": "thump",
+    "hz": 238,
+    "drop": 0.2,
+    "tau": 0.09,
+    "rise": 0.0015
+   }
+  },
+  {
+   "at": 0.1132,
+   "gain": 0.0568,
+   "pan": -0.272,
+   "exciter": {
+    "type": "thump",
+    "hz": 143,
+    "drop": 0.05,
+    "tau": 0.16,
+    "rise": 0.001,
+    "drop_tau": 0.05,
+    "am_hz": 26.0,
+    "am_depth": 0.4
+   }
+  },
+  {
+   "at": 0.1132,
+   "gain": 0.1294,
+   "pan": -0.272,
+   "exciter": {
+    "type": "noise",
+    "lo": 300,
+    "hi": 1500,
+    "order": 1,
+    "attack": 2e-05,
+    "tau": 0.006,
+    "tau2": 0.05,
+    "mix2": 0.18
+   }
+  },
+  {
+   "at": 0.1232,
+   "gain": 0.06040428066237833,
+   "pan": -0.27150494585109175,
+   "exciter": {
+    "type": "whoosh",
+    "center": 0.07,
+    "width": 0.045,
+    "f0": 500,
+    "f1": 2300
+   },
+   "dur": 0.4
+  },
+  {
+   "at": 0.0183,
+   "gain": 0.1541,
+   "pan": 0.076,
+   "exciter": {
+    "type": "thump",
+    "hz": 96,
+    "drop": 0.5,
+    "tau": 0.1,
+    "rise": 0.002
+   }
+  },
+  {
+   "at": 0.0183,
+   "gain": 0.1426,
+   "pan": 0.076,
+   "exciter": {
+    "type": "thump",
+    "hz": 171,
+    "drop": 0.35,
+    "tau": 0.13,
+    "rise": 0.0015
+   }
+  },
+  {
+   "at": 0.0183,
+   "gain": 0.0875,
+   "pan": 0.076,
+   "exciter": {
+    "type": "thump",
+    "hz": 238,
+    "drop": 0.2,
+    "tau": 0.09,
+    "rise": 0.0015
+   }
+  },
+  {
+   "at": 0.0183,
+   "gain": 0.0751,
+   "pan": 0.076,
+   "exciter": {
+    "type": "thump",
+    "hz": 143,
+    "drop": 0.05,
+    "tau": 0.16,
+    "rise": 0.001,
+    "drop_tau": 0.05,
+    "am_hz": 26.0,
+    "am_depth": 0.4
+   }
+  },
+  {
+   "at": 0.0183,
+   "gain": 0.1712,
+   "pan": 0.076,
+   "exciter": {
+    "type": "noise",
+    "lo": 300,
+    "hi": 1500,
+    "order": 1,
+    "attack": 2e-05,
+    "tau": 0.006,
+    "tau2": 0.05,
+    "mix2": 0.18
+   }
+  },
+  {
+   "at": 0.0283,
+   "gain": 0.07987900752277133,
+   "pan": 0.07581033778253743,
+   "exciter": {
+    "type": "whoosh",
+    "center": 0.07,
+    "width": 0.045,
+    "f0": 500,
+    "f1": 2300
+   },
+   "dur": 0.4
+  },
+  {
+   "at": 0.0344,
+   "gain": 0.1785,
+   "pan": 0.782,
+   "exciter": {
+    "type": "thump",
+    "hz": 96,
+    "drop": 0.5,
+    "tau": 0.1,
+    "rise": 0.002
+   }
+  },
+  {
+   "at": 0.0344,
+   "gain": 0.1653,
+   "pan": 0.782,
+   "exciter": {
+    "type": "thump",
+    "hz": 171,
+    "drop": 0.35,
+    "tau": 0.13,
+    "rise": 0.0015
+   }
+  },
+  {
+   "at": 0.0344,
+   "gain": 0.1014,
+   "pan": 0.782,
+   "exciter": {
+    "type": "thump",
+    "hz": 238,
+    "drop": 0.2,
+    "tau": 0.09,
+    "rise": 0.0015
+   }
+  },
+  {
+   "at": 0.0344,
+   "gain": 0.087,
+   "pan": 0.782,
+   "exciter": {
+    "type": "thump",
+    "hz": 143,
+    "drop": 0.05,
+    "tau": 0.16,
+    "rise": 0.001,
+    "drop_tau": 0.05,
+    "am_hz": 26.0,
+    "am_depth": 0.4
+   }
+  },
+  {
+   "at": 0.0344,
+   "gain": 0.1983,
+   "pan": 0.782,
+   "exciter": {
+    "type": "noise",
+    "lo": 300,
+    "hi": 1500,
+    "order": 1,
+    "attack": 2e-05,
+    "tau": 0.006,
+    "tau2": 0.05,
+    "mix2": 0.18
+   }
+  },
+  {
+   "at": 0.0444,
+   "gain": 0.09255524196119236,
+   "pan": 0.7823645755816944,
+   "exciter": {
+    "type": "whoosh",
+    "center": 0.07,
+    "width": 0.045,
+    "f0": 500,
+    "f1": 2300
+   },
+   "dur": 0.4
+  },
+  {
+   "at": 0.1406,
+   "gain": 0.1184,
+   "pan": 0.475,
+   "exciter": {
+    "type": "thump",
+    "hz": 96,
+    "drop": 0.5,
+    "tau": 0.1,
+    "rise": 0.002
+   }
+  },
+  {
+   "at": 0.1406,
+   "gain": 0.1097,
+   "pan": 0.475,
+   "exciter": {
+    "type": "thump",
+    "hz": 171,
+    "drop": 0.35,
+    "tau": 0.13,
+    "rise": 0.0015
+   }
+  },
+  {
+   "at": 0.1406,
+   "gain": 0.0673,
+   "pan": 0.475,
+   "exciter": {
+    "type": "thump",
+    "hz": 238,
+    "drop": 0.2,
+    "tau": 0.09,
+    "rise": 0.0015
+   }
+  },
+  {
+   "at": 0.1406,
+   "gain": 0.0578,
+   "pan": 0.475,
+   "exciter": {
+    "type": "thump",
+    "hz": 143,
+    "drop": 0.05,
+    "tau": 0.16,
+    "rise": 0.001,
+    "drop_tau": 0.05,
+    "am_hz": 26.0,
+    "am_depth": 0.4
+   }
+  },
+  {
+   "at": 0.1406,
+   "gain": 0.1316,
+   "pan": 0.475,
+   "exciter": {
+    "type": "noise",
+    "lo": 300,
+    "hi": 1500,
+    "order": 1,
+    "attack": 2e-05,
+    "tau": 0.006,
+    "tau2": 0.05,
+    "mix2": 0.18
+   }
+  },
+  {
+   "at": 0.1506,
+   "gain": 0.06140529598049913,
+   "pan": 0.47455083647239893,
+   "exciter": {
+    "type": "whoosh",
+    "center": 0.07,
+    "width": 0.045,
+    "f0": 500,
+    "f1": 2300
+   },
+   "dur": 0.4
+  },
+  {
+   "at": 0.0745,
+   "gain": 0.1595,
+   "pan": -0.449,
+   "exciter": {
+    "type": "thump",
+    "hz": 96,
+    "drop": 0.5,
+    "tau": 0.1,
+    "rise": 0.002
+   }
+  },
+  {
+   "at": 0.0745,
+   "gain": 0.1477,
+   "pan": -0.449,
+   "exciter": {
+    "type": "thump",
+    "hz": 171,
+    "drop": 0.35,
+    "tau": 0.13,
+    "rise": 0.0015
+   }
+  },
+  {
+   "at": 0.0745,
+   "gain": 0.0906,
+   "pan": -0.449,
+   "exciter": {
+    "type": "thump",
+    "hz": 238,
+    "drop": 0.2,
+    "tau": 0.09,
+    "rise": 0.0015
+   }
+  },
+  {
+   "at": 0.0745,
+   "gain": 0.0778,
+   "pan": -0.449,
+   "exciter": {
+    "type": "thump",
+    "hz": 143,
+    "drop": 0.05,
+    "tau": 0.16,
+    "rise": 0.001,
+    "drop_tau": 0.05,
+    "am_hz": 26.0,
+    "am_depth": 0.4
+   }
+  },
+  {
+   "at": 0.0745,
+   "gain": 0.1772,
+   "pan": -0.449,
+   "exciter": {
+    "type": "noise",
+    "lo": 300,
+    "hi": 1500,
+    "order": 1,
+    "attack": 2e-05,
+    "tau": 0.006,
+    "tau2": 0.05,
+    "mix2": 0.18
+   }
+  },
+  {
+   "at": 0.0845,
+   "gain": 0.08270062360516672,
+   "pan": -0.4493068279970384,
+   "exciter": {
+    "type": "whoosh",
+    "center": 0.07,
+    "width": 0.045,
+    "f0": 500,
+    "f1": 2300
+   },
+   "dur": 0.4
+  },
+  {
+   "at": 0.0092,
+   "gain": 0.1297,
+   "pan": -0.166,
+   "exciter": {
+    "type": "thump",
+    "hz": 96,
+    "drop": 0.5,
+    "tau": 0.1,
+    "rise": 0.002
+   }
+  },
+  {
+   "at": 0.0092,
+   "gain": 0.1201,
+   "pan": -0.166,
+   "exciter": {
+    "type": "thump",
+    "hz": 171,
+    "drop": 0.35,
+    "tau": 0.13,
+    "rise": 0.0015
+   }
+  },
+  {
+   "at": 0.0092,
+   "gain": 0.0737,
+   "pan": -0.166,
+   "exciter": {
+    "type": "thump",
+    "hz": 238,
+    "drop": 0.2,
+    "tau": 0.09,
+    "rise": 0.0015
+   }
+  },
+  {
+   "at": 0.0092,
+   "gain": 0.0632,
+   "pan": -0.166,
+   "exciter": {
+    "type": "thump",
+    "hz": 143,
+    "drop": 0.05,
+    "tau": 0.16,
+    "rise": 0.001,
+    "drop_tau": 0.05,
+    "am_hz": 26.0,
+    "am_depth": 0.4
+   }
+  },
+  {
+   "at": 0.0092,
+   "gain": 0.1441,
+   "pan": -0.166,
+   "exciter": {
+    "type": "noise",
+    "lo": 300,
+    "hi": 1500,
+    "order": 1,
+    "attack": 2e-05,
+    "tau": 0.006,
+    "tau2": 0.05,
+    "mix2": 0.18
+   }
+  },
+  {
+   "at": 0.0192,
+   "gain": 0.0672508758367872,
+   "pan": -0.1661343278667452,
+   "exciter": {
+    "type": "whoosh",
+    "center": 0.07,
+    "width": 0.045,
+    "f0": 500,
+    "f1": 2300
+   },
+   "dur": 0.4
+  },
+  {
+   "at": 0.1268,
+   "gain": 0.1906,
+   "pan": 0.762,
+   "exciter": {
+    "type": "thump",
+    "hz": 96,
+    "drop": 0.5,
+    "tau": 0.1,
+    "rise": 0.002
+   }
+  },
+  {
+   "at": 0.1268,
+   "gain": 0.1765,
+   "pan": 0.762,
+   "exciter": {
+    "type": "thump",
+    "hz": 171,
+    "drop": 0.35,
+    "tau": 0.13,
+    "rise": 0.0015
+   }
+  },
+  {
+   "at": 0.1268,
+   "gain": 0.1083,
+   "pan": 0.762,
+   "exciter": {
+    "type": "thump",
+    "hz": 238,
+    "drop": 0.2,
+    "tau": 0.09,
+    "rise": 0.0015
+   }
+  },
+  {
+   "at": 0.1268,
+   "gain": 0.093,
+   "pan": 0.762,
+   "exciter": {
+    "type": "thump",
+    "hz": 143,
+    "drop": 0.05,
+    "tau": 0.16,
+    "rise": 0.001,
+    "drop_tau": 0.05,
+    "am_hz": 26.0,
+    "am_depth": 0.4
+   }
+  },
+  {
+   "at": 0.1268,
+   "gain": 0.2118,
+   "pan": 0.762,
+   "exciter": {
+    "type": "noise",
+    "lo": 300,
+    "hi": 1500,
+    "order": 1,
+    "attack": 2e-05,
+    "tau": 0.006,
+    "tau2": 0.05,
+    "mix2": 0.18
+   }
+  },
+  {
+   "at": 0.1368,
+   "gain": 0.09885070408838306,
+   "pan": 0.7622892469079832,
+   "exciter": {
+    "type": "whoosh",
+    "center": 0.07,
+    "width": 0.045,
+    "f0": 500,
+    "f1": 2300
+   },
+   "dur": 0.4
+  },
+  {
+   "at": 0.0298,
+   "gain": 0.1578,
+   "pan": 0.073,
+   "exciter": {
+    "type": "thump",
+    "hz": 96,
+    "drop": 0.5,
+    "tau": 0.1,
+    "rise": 0.002
+   }
+  },
+  {
+   "at": 0.0298,
+   "gain": 0.1461,
+   "pan": 0.073,
+   "exciter": {
+    "type": "thump",
+    "hz": 171,
+    "drop": 0.35,
+    "tau": 0.13,
+    "rise": 0.0015
+   }
+  },
+  {
+   "at": 0.0298,
+   "gain": 0.0896,
+   "pan": 0.073,
+   "exciter": {
+    "type": "thump",
+    "hz": 238,
+    "drop": 0.2,
+    "tau": 0.09,
+    "rise": 0.0015
+   }
+  },
+  {
+   "at": 0.0298,
+   "gain": 0.077,
+   "pan": 0.073,
+   "exciter": {
+    "type": "thump",
+    "hz": 143,
+    "drop": 0.05,
+    "tau": 0.16,
+    "rise": 0.001,
+    "drop_tau": 0.05,
+    "am_hz": 26.0,
+    "am_depth": 0.4
+   }
+  },
+  {
+   "at": 0.0298,
+   "gain": 0.1754,
+   "pan": 0.073,
+   "exciter": {
+    "type": "noise",
+    "lo": 300,
+    "hi": 1500,
+    "order": 1,
+    "attack": 2e-05,
+    "tau": 0.006,
+    "tau2": 0.05,
+    "mix2": 0.18
+   }
+  },
+  {
+   "at": 0.0398,
+   "gain": 0.08183709090927616,
+   "pan": 0.07331006334192902,
+   "exciter": {
+    "type": "whoosh",
+    "center": 0.07,
+    "width": 0.045,
+    "f0": 500,
+    "f1": 2300
+   },
+   "dur": 0.4
+  },
+  {
+   "at": 0.0665,
+   "gain": 0.1159,
+   "pan": 0.674,
+   "exciter": {
+    "type": "thump",
+    "hz": 96,
+    "drop": 0.5,
+    "tau": 0.1,
+    "rise": 0.002
+   }
+  },
+  {
+   "at": 0.0665,
+   "gain": 0.1074,
+   "pan": 0.674,
+   "exciter": {
+    "type": "thump",
+    "hz": 171,
+    "drop": 0.35,
+    "tau": 0.13,
+    "rise": 0.0015
+   }
+  },
+  {
+   "at": 0.0665,
+   "gain": 0.0658,
+   "pan": 0.674,
+   "exciter": {
+    "type": "thump",
+    "hz": 238,
+    "drop": 0.2,
+    "tau": 0.09,
+    "rise": 0.0015
+   }
+  },
+  {
+   "at": 0.0665,
+   "gain": 0.0565,
+   "pan": 0.674,
+   "exciter": {
+    "type": "thump",
+    "hz": 143,
+    "drop": 0.05,
+    "tau": 0.16,
+    "rise": 0.001,
+    "drop_tau": 0.05,
+    "am_hz": 26.0,
+    "am_depth": 0.4
+   }
+  },
+  {
+   "at": 0.0665,
+   "gain": 0.1288,
+   "pan": 0.674,
+   "exciter": {
+    "type": "noise",
+    "lo": 300,
+    "hi": 1500,
+    "order": 1,
+    "attack": 2e-05,
+    "tau": 0.006,
+    "tau2": 0.05,
+    "mix2": 0.18
+   }
+  },
+  {
+   "at": 0.0765,
+   "gain": 0.06011666866428692,
+   "pan": 0.6736273979412382,
+   "exciter": {
+    "type": "whoosh",
+    "center": 0.07,
+    "width": 0.045,
+    "f0": 500,
+    "f1": 2300
+   },
+   "dur": 0.4
+  },
+  {
+   "at": 1.1811,
+   "gain": 0.2518,
+   "pan": -0.809,
+   "exciter": {
+    "type": "whoosh",
+    "center": 0.2,
+    "width": 0.05,
+    "f0": 600,
+    "f1": 2600,
+    "am_hz": 65.0,
+    "am_depth": 0.28
+   },
+   "dur": 0.6
+  },
+  {
+   "at": 1.1811,
+   "gain": 0.0629,
+   "pan": -0.809,
+   "exciter": {
+    "type": "whoosh",
+    "center": 0.2,
+    "width": 0.07,
+    "f0": 180,
+    "f1": 420
+   },
+   "dur": 0.7
+  },
+  {
+   "at": 1.0193,
+   "gain": 0.2999,
+   "pan": 0.299,
+   "exciter": {
+    "type": "whoosh",
+    "center": 0.2,
+    "width": 0.05,
+    "f0": 600,
+    "f1": 2600,
+    "am_hz": 65.0,
+    "am_depth": 0.28
+   },
+   "dur": 0.6
+  },
+  {
+   "at": 1.0193,
+   "gain": 0.075,
+   "pan": 0.299,
+   "exciter": {
+    "type": "whoosh",
+    "center": 0.2,
+    "width": 0.07,
+    "f0": 180,
+    "f1": 420
+   },
+   "dur": 0.7
+  },
+  {
+   "at": 1.4933,
+   "gain": 0.1401,
+   "pan": -0.09,
+   "exciter": {
+    "type": "whoosh",
+    "center": 0.2,
+    "width": 0.05,
+    "f0": 600,
+    "f1": 2600,
+    "am_hz": 65.0,
+    "am_depth": 0.28
+   },
+   "dur": 0.6
+  },
+  {
+   "at": 1.4933,
+   "gain": 0.035,
+   "pan": -0.09,
+   "exciter": {
+    "type": "whoosh",
+    "center": 0.2,
+    "width": 0.07,
+    "f0": 180,
+    "f1": 420
+   },
+   "dur": 0.7
+  },
+  {
+   "at": 1.3404,
+   "gain": 0.1956,
+   "pan": 0.578,
+   "exciter": {
+    "type": "whoosh",
+    "center": 0.2,
+    "width": 0.05,
+    "f0": 600,
+    "f1": 2600,
+    "am_hz": 65.0,
+    "am_depth": 0.28
+   },
+   "dur": 0.6
+  },
+  {
+   "at": 1.3404,
+   "gain": 0.0489,
+   "pan": 0.578,
+   "exciter": {
+    "type": "whoosh",
+    "center": 0.2,
+    "width": 0.07,
+    "f0": 180,
+    "f1": 420
+   },
+   "dur": 0.7
+  },
+  {
+   "at": 1.1493,
+   "gain": 0.1224,
+   "pan": -0.802,
+   "exciter": {
+    "type": "whoosh",
+    "center": 0.2,
+    "width": 0.05,
+    "f0": 600,
+    "f1": 2600,
+    "am_hz": 65.0,
+    "am_depth": 0.28
+   },
+   "dur": 0.6
+  },
+  {
+   "at": 1.1493,
+   "gain": 0.0306,
+   "pan": -0.802,
+   "exciter": {
+    "type": "whoosh",
+    "center": 0.2,
+    "width": 0.07,
+    "f0": 180,
+    "f1": 420
+   },
+   "dur": 0.7
+  },
+  {
+   "at": 1.4864,
+   "gain": 0.1227,
+   "pan": -0.612,
+   "exciter": {
+    "type": "whoosh",
+    "center": 0.2,
+    "width": 0.05,
+    "f0": 600,
+    "f1": 2600,
+    "am_hz": 65.0,
+    "am_depth": 0.28
+   },
+   "dur": 0.6
+  },
+  {
+   "at": 1.4864,
+   "gain": 0.0307,
+   "pan": -0.612,
+   "exciter": {
+    "type": "whoosh",
+    "center": 0.2,
+    "width": 0.07,
+    "f0": 180,
+    "f1": 420
+   },
+   "dur": 0.7
+  },
+  {
+   "at": 0.9682,
+   "gain": 0.2558,
+   "pan": 0.708,
+   "exciter": {
+    "type": "whoosh",
+    "center": 0.2,
+    "width": 0.05,
+    "f0": 600,
+    "f1": 2600,
+    "am_hz": 65.0,
+    "am_depth": 0.28
+   },
+   "dur": 0.6
+  },
+  {
+   "at": 0.9682,
+   "gain": 0.064,
+   "pan": 0.708,
+   "exciter": {
+    "type": "whoosh",
+    "center": 0.2,
+    "width": 0.07,
+    "f0": 180,
+    "f1": 420
+   },
+   "dur": 0.7
+  },
+  {
+   "at": 1.0805,
+   "gain": 0.2076,
+   "pan": 0.577,
+   "exciter": {
+    "type": "whoosh",
+    "center": 0.2,
+    "width": 0.05,
+    "f0": 600,
+    "f1": 2600,
+    "am_hz": 65.0,
+    "am_depth": 0.28
+   },
+   "dur": 0.6
+  },
+  {
+   "at": 1.0805,
+   "gain": 0.0519,
+   "pan": 0.577,
+   "exciter": {
+    "type": "whoosh",
+    "center": 0.2,
+    "width": 0.07,
+    "f0": 180,
+    "f1": 420
+   },
+   "dur": 0.7
+  },
+  {
+   "at": 0.9224,
+   "gain": 0.1794,
+   "pan": 0.225,
+   "exciter": {
+    "type": "whoosh",
+    "center": 0.2,
+    "width": 0.05,
+    "f0": 600,
+    "f1": 2600,
+    "am_hz": 65.0,
+    "am_depth": 0.28
+   },
+   "dur": 0.6
+  },
+  {
+   "at": 0.9224,
+   "gain": 0.0449,
+   "pan": 0.225,
+   "exciter": {
+    "type": "whoosh",
+    "center": 0.2,
+    "width": 0.07,
+    "f0": 180,
+    "f1": 420
+   },
+   "dur": 0.7
+  },
+  {
+   "at": 1.209,
+   "gain": 0.1045,
+   "pan": -0.776,
+   "exciter": {
+    "type": "whoosh",
+    "center": 0.2,
+    "width": 0.05,
+    "f0": 600,
+    "f1": 2600,
+    "am_hz": 65.0,
+    "am_depth": 0.28
+   },
+   "dur": 0.6
+  },
+  {
+   "at": 1.209,
+   "gain": 0.0261,
+   "pan": -0.776,
+   "exciter": {
+    "type": "whoosh",
+    "center": 0.2,
+    "width": 0.07,
+    "f0": 180,
+    "f1": 420
+   },
+   "dur": 0.7
+  },
+  {
+   "at": 0.8103,
+   "gain": 0.2584,
+   "pan": 0.386,
+   "exciter": {
+    "type": "whoosh",
+    "center": 0.2,
+    "width": 0.05,
+    "f0": 600,
+    "f1": 2600,
+    "am_hz": 65.0,
+    "am_depth": 0.28
+   },
+   "dur": 0.6
+  },
+  {
+   "at": 0.8103,
+   "gain": 0.0646,
+   "pan": 0.386,
+   "exciter": {
+    "type": "whoosh",
+    "center": 0.2,
+    "width": 0.07,
+    "f0": 180,
+    "f1": 420
+   },
+   "dur": 0.7
+  },
+  {
+   "at": 1.4785,
+   "gain": 0.2679,
+   "pan": -0.49,
+   "exciter": {
+    "type": "whoosh",
+    "center": 0.2,
+    "width": 0.05,
+    "f0": 600,
+    "f1": 2600,
+    "am_hz": 65.0,
+    "am_depth": 0.28
+   },
+   "dur": 0.6
+  },
+  {
+   "at": 1.4785,
+   "gain": 0.067,
+   "pan": -0.49,
+   "exciter": {
+    "type": "whoosh",
+    "center": 0.2,
+    "width": 0.07,
+    "f0": 180,
+    "f1": 420
+   },
+   "dur": 0.7
+  },
+  {
+   "at": 2.2186,
+   "gain": 0.3844,
+   "pan": -0.782,
+   "exciter": {
+    "type": "thump",
+    "hz": 120.8,
+    "drop": 0.9,
+    "tau": 0.065,
+    "rise": 0.002,
+    "vary_pitch": 0.0
+   }
+  },
+  {
+   "at": 2.2186,
+   "gain": 0.3048,
+   "pan": -0.782,
+   "exciter": {
+    "type": "thump",
+    "hz": 215,
+    "drop": 0.5,
+    "tau": 0.045,
+    "rise": 0.0015,
+    "vary_pitch": 0.0
+   }
+  },
+  {
+   "at": 2.2186,
+   "gain": 0.3092,
+   "pan": -0.782,
+   "exciter": {
+    "type": "noise",
+    "lo": 350,
+    "hi": 2400,
+    "order": 2,
+    "attack": 0.0002,
+    "tau": 0.016
+   }
+  },
+  {
+   "at": 2.2306,
+   "gain": 0.3976,
+   "pan": -0.782,
+   "exciter": {
+    "type": "pops",
+    "count": 44,
+    "dur": 0.06,
+    "lo": 170,
+    "hi": 820,
+    "len_lo": 0.008,
+    "len_hi": 0.034,
+    "fall_lo": 0.4,
+    "fall_hi": 1.6,
+    "fall_tau": 0.006,
+    "decay": 0.012,
+    "amp_tau": 0.12
+   },
+   "dur": 0.3
+  },
+  {
+   "at": 2.2366,
+   "gain": 0.0972,
+   "pan": -0.782,
+   "exciter": {
+    "type": "noise",
+    "lo": 700,
+    "hi": 2800,
+    "order": 2,
+    "attack": 0.0002,
+    "tau": 0.003
+   },
+   "dur": 0.02
+  },
+  {
+   "at": 2.2286,
+   "gain": 0.0618,
+   "pan": -0.782,
+   "exciter": {
+    "type": "noise",
+    "lo": 5200,
+    "hi": 9500,
+    "order": 2,
+    "attack": 0.0004,
+    "tau": 0.008
+   },
+   "dur": 0.08,
+   "skip_dirt": true
+  },
+  {
+   "at": 2.21863671528633,
+   "gain": 0.1325,
+   "pan": -0.78210154656439,
+   "exciter": {
+    "type": "thump",
+    "hz": 84,
+    "drop": 0.3,
+    "tau": 0.07,
+    "rise": 0.003,
+    "vary_pitch": 0.0
+   },
+   "dur": 0.45
+  },
+  {
+   "at": 1.7623,
+   "gain": 0.2391,
+   "pan": -0.6,
+   "exciter": {
+    "type": "thump",
+    "hz": 120.8,
+    "drop": 0.9,
+    "tau": 0.065,
+    "rise": 0.002,
+    "vary_pitch": 0.0
+   }
+  },
+  {
+   "at": 1.7623,
+   "gain": 0.1896,
+   "pan": -0.6,
+   "exciter": {
+    "type": "thump",
+    "hz": 215,
+    "drop": 0.5,
+    "tau": 0.045,
+    "rise": 0.0015,
+    "vary_pitch": 0.0
+   }
+  },
+  {
+   "at": 1.7623,
+   "gain": 0.1924,
+   "pan": -0.6,
+   "exciter": {
+    "type": "noise",
+    "lo": 350,
+    "hi": 2400,
+    "order": 2,
+    "attack": 0.0002,
+    "tau": 0.016
+   }
+  },
+  {
+   "at": 1.7743,
+   "gain": 0.2473,
+   "pan": -0.6,
+   "exciter": {
+    "type": "pops",
+    "count": 44,
+    "dur": 0.06,
+    "lo": 170,
+    "hi": 820,
+    "len_lo": 0.008,
+    "len_hi": 0.034,
+    "fall_lo": 0.4,
+    "fall_hi": 1.6,
+    "fall_tau": 0.006,
+    "decay": 0.012,
+    "amp_tau": 0.12
+   },
+   "dur": 0.3
+  },
+  {
+   "at": 1.7803,
+   "gain": 0.0605,
+   "pan": -0.6,
+   "exciter": {
+    "type": "noise",
+    "lo": 700,
+    "hi": 2800,
+    "order": 2,
+    "attack": 0.0002,
+    "tau": 0.003
+   },
+   "dur": 0.02
+  },
+  {
+   "at": 1.7723,
+   "gain": 0.0385,
+   "pan": -0.6,
+   "exciter": {
+    "type": "noise",
+    "lo": 5200,
+    "hi": 9500,
+    "order": 2,
+    "attack": 0.0004,
+    "tau": 0.008
+   },
+   "dur": 0.08,
+   "skip_dirt": true
+  },
+  {
+   "at": 1.7623392909973599,
+   "gain": 0.0824,
+   "pan": -0.6002355984787157,
+   "exciter": {
+    "type": "thump",
+    "hz": 84,
+    "drop": 0.3,
+    "tau": 0.07,
+    "rise": 0.003,
+    "vary_pitch": 0.0
+   },
+   "dur": 0.45
+  },
+  {
+   "at": 1.6213,
+   "gain": 0.3163,
+   "pan": -0.491,
+   "exciter": {
+    "type": "thump",
+    "hz": 120.8,
+    "drop": 0.9,
+    "tau": 0.065,
+    "rise": 0.002,
+    "vary_pitch": 0.0
+   }
+  },
+  {
+   "at": 1.6213,
+   "gain": 0.2509,
+   "pan": -0.491,
+   "exciter": {
+    "type": "thump",
+    "hz": 215,
+    "drop": 0.5,
+    "tau": 0.045,
+    "rise": 0.0015,
+    "vary_pitch": 0.0
+   }
+  },
+  {
+   "at": 1.6213,
+   "gain": 0.2545,
+   "pan": -0.491,
+   "exciter": {
+    "type": "noise",
+    "lo": 350,
+    "hi": 2400,
+    "order": 2,
+    "attack": 0.0002,
+    "tau": 0.016
+   }
+  },
+  {
+   "at": 1.6333,
+   "gain": 0.3272,
+   "pan": -0.491,
+   "exciter": {
+    "type": "pops",
+    "count": 44,
+    "dur": 0.06,
+    "lo": 170,
+    "hi": 820,
+    "len_lo": 0.008,
+    "len_hi": 0.034,
+    "fall_lo": 0.4,
+    "fall_hi": 1.6,
+    "fall_tau": 0.006,
+    "decay": 0.012,
+    "amp_tau": 0.12
+   },
+   "dur": 0.3
+  },
+  {
+   "at": 1.6393,
+   "gain": 0.08,
+   "pan": -0.491,
+   "exciter": {
+    "type": "noise",
+    "lo": 700,
+    "hi": 2800,
+    "order": 2,
+    "attack": 0.0002,
+    "tau": 0.003
+   },
+   "dur": 0.02
+  },
+  {
+   "at": 1.6313,
+   "gain": 0.0509,
+   "pan": -0.491,
+   "exciter": {
+    "type": "noise",
+    "lo": 5200,
+    "hi": 9500,
+    "order": 2,
+    "attack": 0.0004,
+    "tau": 0.008
+   },
+   "dur": 0.08,
+   "skip_dirt": true
+  },
+  {
+   "at": 1.6212823880390757,
+   "gain": 0.1091,
+   "pan": -0.4906954175631489,
+   "exciter": {
+    "type": "thump",
+    "hz": 84,
+    "drop": 0.3,
+    "tau": 0.07,
+    "rise": 0.003,
+    "vary_pitch": 0.0
+   },
+   "dur": 0.45
+  },
+  {
+   "at": 1.7716,
+   "gain": 0.4351,
+   "pan": 0.312,
+   "exciter": {
+    "type": "thump",
+    "hz": 120.8,
+    "drop": 0.9,
+    "tau": 0.065,
+    "rise": 0.002,
+    "vary_pitch": 0.0
+   }
+  },
+  {
+   "at": 1.7716,
+   "gain": 0.3451,
+   "pan": 0.312,
+   "exciter": {
+    "type": "thump",
+    "hz": 215,
+    "drop": 0.5,
+    "tau": 0.045,
+    "rise": 0.0015,
+    "vary_pitch": 0.0
+   }
+  },
+  {
+   "at": 1.7716,
+   "gain": 0.3501,
+   "pan": 0.312,
+   "exciter": {
+    "type": "noise",
+    "lo": 350,
+    "hi": 2400,
+    "order": 2,
+    "attack": 0.0002,
+    "tau": 0.016
+   }
+  },
+  {
+   "at": 1.7836,
+   "gain": 0.4502,
+   "pan": 0.312,
+   "exciter": {
+    "type": "pops",
+    "count": 44,
+    "dur": 0.06,
+    "lo": 170,
+    "hi": 820,
+    "len_lo": 0.008,
+    "len_hi": 0.034,
+    "fall_lo": 0.4,
+    "fall_hi": 1.6,
+    "fall_tau": 0.006,
+    "decay": 0.012,
+    "amp_tau": 0.12
+   },
+   "dur": 0.3
+  },
+  {
+   "at": 1.7896,
+   "gain": 0.11,
+   "pan": 0.312,
+   "exciter": {
+    "type": "noise",
+    "lo": 700,
+    "hi": 2800,
+    "order": 2,
+    "attack": 0.0002,
+    "tau": 0.003
+   },
+   "dur": 0.02
+  },
+  {
+   "at": 1.7816,
+   "gain": 0.07,
+   "pan": 0.312,
+   "exciter": {
+    "type": "noise",
+    "lo": 5200,
+    "hi": 9500,
+    "order": 2,
+    "attack": 0.0004,
+    "tau": 0.008
+   },
+   "dur": 0.08,
+   "skip_dirt": true
+  },
+  {
+   "at": 1.7715895190922306,
+   "gain": 0.1501,
+   "pan": 0.3118952693152477,
+   "exciter": {
+    "type": "thump",
+    "hz": 84,
+    "drop": 0.3,
+    "tau": 0.07,
+    "rise": 0.003,
+    "vary_pitch": 0.0
+   },
+   "dur": 0.45
+  },
+  {
+   "at": 1.9209,
+   "gain": 0.4383,
+   "pan": 0.347,
+   "exciter": {
+    "type": "thump",
+    "hz": 120.8,
+    "drop": 0.9,
+    "tau": 0.065,
+    "rise": 0.002,
+    "vary_pitch": 0.0
+   }
+  },
+  {
+   "at": 1.9209,
+   "gain": 0.3477,
+   "pan": 0.347,
+   "exciter": {
+    "type": "thump",
+    "hz": 215,
+    "drop": 0.5,
+    "tau": 0.045,
+    "rise": 0.0015,
+    "vary_pitch": 0.0
+   }
+  },
+  {
+   "at": 1.9209,
+   "gain": 0.3527,
+   "pan": 0.347,
+   "exciter": {
+    "type": "noise",
+    "lo": 350,
+    "hi": 2400,
+    "order": 2,
+    "attack": 0.0002,
+    "tau": 0.016
+   }
+  },
+  {
+   "at": 1.9329,
+   "gain": 0.4535,
+   "pan": 0.347,
+   "exciter": {
+    "type": "pops",
+    "count": 44,
+    "dur": 0.06,
+    "lo": 170,
+    "hi": 820,
+    "len_lo": 0.008,
+    "len_hi": 0.034,
+    "fall_lo": 0.4,
+    "fall_hi": 1.6,
+    "fall_tau": 0.006,
+    "decay": 0.012,
+    "amp_tau": 0.12
+   },
+   "dur": 0.3
+  },
+  {
+   "at": 1.9389,
+   "gain": 0.1108,
+   "pan": 0.347,
+   "exciter": {
+    "type": "noise",
+    "lo": 700,
+    "hi": 2800,
+    "order": 2,
+    "attack": 0.0002,
+    "tau": 0.003
+   },
+   "dur": 0.02
+  },
+  {
+   "at": 1.9309,
+   "gain": 0.0705,
+   "pan": 0.347,
+   "exciter": {
+    "type": "noise",
+    "lo": 5200,
+    "hi": 9500,
+    "order": 2,
+    "attack": 0.0004,
+    "tau": 0.008
+   },
+   "dur": 0.08,
+   "skip_dirt": true
+  },
+  {
+   "at": 1.920858807570122,
+   "gain": 0.1512,
+   "pan": 0.3472134330185468,
+   "exciter": {
+    "type": "thump",
+    "hz": 84,
+    "drop": 0.3,
+    "tau": 0.07,
+    "rise": 0.003,
+    "vary_pitch": 0.0
+   },
+   "dur": 0.45
+  },
+  {
+   "at": 1.6777,
+   "gain": 0.5922,
+   "pan": 0.392,
+   "exciter": {
+    "type": "thump",
+    "hz": 120.8,
+    "drop": 0.9,
+    "tau": 0.065,
+    "rise": 0.002,
+    "vary_pitch": 0.0
+   }
+  },
+  {
+   "at": 1.6777,
+   "gain": 0.4697,
+   "pan": 0.392,
+   "exciter": {
+    "type": "thump",
+    "hz": 215,
+    "drop": 0.5,
+    "tau": 0.045,
+    "rise": 0.0015,
+    "vary_pitch": 0.0
+   }
+  },
+  {
+   "at": 1.6777,
+   "gain": 0.4765,
+   "pan": 0.392,
+   "exciter": {
+    "type": "noise",
+    "lo": 350,
+    "hi": 2400,
+    "order": 2,
+    "attack": 0.0002,
+    "tau": 0.016
+   }
+  },
+  {
+   "at": 1.6897,
+   "gain": 0.6126,
+   "pan": 0.392,
+   "exciter": {
+    "type": "pops",
+    "count": 44,
+    "dur": 0.06,
+    "lo": 170,
+    "hi": 820,
+    "len_lo": 0.008,
+    "len_hi": 0.034,
+    "fall_lo": 0.4,
+    "fall_hi": 1.6,
+    "fall_tau": 0.006,
+    "decay": 0.012,
+    "amp_tau": 0.12
+   },
+   "dur": 0.3
+  },
+  {
+   "at": 1.6957,
+   "gain": 0.1498,
+   "pan": 0.392,
+   "exciter": {
+    "type": "noise",
+    "lo": 700,
+    "hi": 2800,
+    "order": 2,
+    "attack": 0.0002,
+    "tau": 0.003
+   },
+   "dur": 0.02
+  },
+  {
+   "at": 1.6877,
+   "gain": 0.0953,
+   "pan": 0.392,
+   "exciter": {
+    "type": "noise",
+    "lo": 5200,
+    "hi": 9500,
+    "order": 2,
+    "attack": 0.0004,
+    "tau": 0.008
+   },
+   "dur": 0.08,
+   "skip_dirt": true
+  },
+  {
+   "at": 1.677730705846168,
+   "gain": 0.2042,
+   "pan": 0.391754927534427,
+   "exciter": {
+    "type": "thump",
+    "hz": 84,
+    "drop": 0.3,
+    "tau": 0.07,
+    "rise": 0.003,
+    "vary_pitch": 0.0
+   },
+   "dur": 0.45
+  },
+  {
+   "at": 2.0934,
+   "gain": 0.734,
+   "pan": 0.565,
+   "exciter": {
+    "type": "partials",
+    "partials": [
+     [
+      118,
+      0.8,
+      0.09
+     ],
+     [
+      165,
+      1.0,
+      0.13
+     ],
+     [
+      248,
+      0.8,
+      0.11
+     ],
+     [
+      330,
+      0.55,
+      0.08
+     ],
+     [
+      478,
+      0.35,
+      0.05
+     ],
+     [
+      640,
+      0.4,
+      0.035
+     ],
+     [
+      910,
+      0.4,
+      0.03
+     ],
+     [
+      1450,
+      0.3,
+      0.02
+     ],
+     [
+      2050,
+      0.2,
+      0.014
+     ]
+    ],
+    "attack": 0.0015,
+    "detune": 0.03,
+    "random_phase": true
+   }
+  },
+  {
+   "at": 2.0934,
+   "gain": 0.3073,
+   "pan": 0.565,
+   "exciter": {
+    "type": "noise",
+    "lo": 450,
+    "hi": 2400,
+    "order": 2,
+    "attack": 0.0006,
+    "tau": 0.004,
+    "tau2": 0.05,
+    "mix2": 0.12
+   }
+  },
+  {
+   "at": 2.0934,
+   "gain": 0.0888,
+   "pan": 0.565,
+   "exciter": {
+    "type": "thump",
+    "hz": 312,
+    "drop": 0.0,
+    "tau": 0.16,
+    "rise": 0.01,
+    "buzz_hz": [
+     [
+      0,
+      27.0
+     ],
+     [
+      0.8,
+      40.5
+     ]
+    ],
+    "buzz_depth": 1.0,
+    "vary_pitch": 0.0
+   },
+   "dur": 0.8
+  },
+  {
+   "at": 2.0934,
+   "gain": 0.0751,
+   "pan": 0.565,
+   "exciter": {
+    "type": "noise",
+    "lo": 5200,
+    "hi": 9500,
+    "order": 2,
+    "attack": 0.0004,
+    "tau": 0.008
+   },
+   "dur": 0.08,
+   "skip_dirt": true
+  },
+  {
+   "at": 2.093419289907009,
+   "gain": 0.1024,
+   "pan": 0.5650095661647716,
+   "exciter": {
+    "type": "thump",
+    "hz": 84,
+    "drop": 0.3,
+    "tau": 0.07,
+    "rise": 0.003,
+    "vary_pitch": 0.0
+   },
+   "dur": 0.45
+  },
+  {
+   "at": 1.8487,
+   "gain": 0.3997,
+   "pan": -0.308,
+   "exciter": {
+    "type": "thump",
+    "hz": 120.8,
+    "drop": 0.9,
+    "tau": 0.065,
+    "rise": 0.002,
+    "vary_pitch": 0.0
+   }
+  },
+  {
+   "at": 1.8487,
+   "gain": 0.317,
+   "pan": -0.308,
+   "exciter": {
+    "type": "thump",
+    "hz": 215,
+    "drop": 0.5,
+    "tau": 0.045,
+    "rise": 0.0015,
+    "vary_pitch": 0.0
+   }
+  },
+  {
+   "at": 1.8487,
+   "gain": 0.3216,
+   "pan": -0.308,
+   "exciter": {
+    "type": "noise",
+    "lo": 350,
+    "hi": 2400,
+    "order": 2,
+    "attack": 0.0002,
+    "tau": 0.016
+   }
+  },
+  {
+   "at": 1.8607,
+   "gain": 0.4134,
+   "pan": -0.308,
+   "exciter": {
+    "type": "pops",
+    "count": 44,
+    "dur": 0.06,
+    "lo": 170,
+    "hi": 820,
+    "len_lo": 0.008,
+    "len_hi": 0.034,
+    "fall_lo": 0.4,
+    "fall_hi": 1.6,
+    "fall_tau": 0.006,
+    "decay": 0.012,
+    "amp_tau": 0.12
+   },
+   "dur": 0.3
+  },
+  {
+   "at": 1.8667,
+   "gain": 0.1011,
+   "pan": -0.308,
+   "exciter": {
+    "type": "noise",
+    "lo": 700,
+    "hi": 2800,
+    "order": 2,
+    "attack": 0.0002,
+    "tau": 0.003
+   },
+   "dur": 0.02
+  },
+  {
+   "at": 1.8587,
+   "gain": 0.0643,
+   "pan": -0.308,
+   "exciter": {
+    "type": "noise",
+    "lo": 5200,
+    "hi": 9500,
+    "order": 2,
+    "attack": 0.0004,
+    "tau": 0.008
+   },
+   "dur": 0.08,
+   "skip_dirt": true
+  },
+  {
+   "at": 1.8486928286368307,
+   "gain": 0.1378,
+   "pan": -0.30848779434172474,
+   "exciter": {
+    "type": "thump",
+    "hz": 84,
+    "drop": 0.3,
+    "tau": 0.07,
+    "rise": 0.003,
+    "vary_pitch": 0.0
+   },
+   "dur": 0.45
+  },
+  {
+   "at": 2.1237,
+   "gain": 0.3337,
+   "pan": 0.446,
+   "exciter": {
+    "type": "thump",
+    "hz": 120.8,
+    "drop": 0.9,
+    "tau": 0.065,
+    "rise": 0.002,
+    "vary_pitch": 0.0
+   }
+  },
+  {
+   "at": 2.1237,
+   "gain": 0.2646,
+   "pan": 0.446,
+   "exciter": {
+    "type": "thump",
+    "hz": 215,
+    "drop": 0.5,
+    "tau": 0.045,
+    "rise": 0.0015,
+    "vary_pitch": 0.0
+   }
+  },
+  {
+   "at": 2.1237,
+   "gain": 0.2685,
+   "pan": 0.446,
+   "exciter": {
+    "type": "noise",
+    "lo": 350,
+    "hi": 2400,
+    "order": 2,
+    "attack": 0.0002,
+    "tau": 0.016
+   }
+  },
+  {
+   "at": 2.1357,
+   "gain": 0.3452,
+   "pan": 0.446,
+   "exciter": {
+    "type": "pops",
+    "count": 44,
+    "dur": 0.06,
+    "lo": 170,
+    "hi": 820,
+    "len_lo": 0.008,
+    "len_hi": 0.034,
+    "fall_lo": 0.4,
+    "fall_hi": 1.6,
+    "fall_tau": 0.006,
+    "decay": 0.012,
+    "amp_tau": 0.12
+   },
+   "dur": 0.3
+  },
+  {
+   "at": 2.1417,
+   "gain": 0.0844,
+   "pan": 0.446,
+   "exciter": {
+    "type": "noise",
+    "lo": 700,
+    "hi": 2800,
+    "order": 2,
+    "attack": 0.0002,
+    "tau": 0.003
+   },
+   "dur": 0.02
+  },
+  {
+   "at": 2.1337,
+   "gain": 0.0537,
+   "pan": 0.446,
+   "exciter": {
+    "type": "noise",
+    "lo": 5200,
+    "hi": 9500,
+    "order": 2,
+    "attack": 0.0004,
+    "tau": 0.008
+   },
+   "dur": 0.08,
+   "skip_dirt": true
+  },
+  {
+   "at": 2.123690681397823,
+   "gain": 0.1151,
+   "pan": 0.4461254509621777,
+   "exciter": {
+    "type": "thump",
+    "hz": 84,
+    "drop": 0.3,
+    "tau": 0.07,
+    "rise": 0.003,
+    "vary_pitch": 0.0
+   },
+   "dur": 0.45
+  },
+  {
+   "at": 2.0035,
+   "gain": 0.3414,
+   "pan": -0.477,
+   "exciter": {
+    "type": "thump",
+    "hz": 120.8,
+    "drop": 0.9,
+    "tau": 0.065,
+    "rise": 0.002,
+    "vary_pitch": 0.0
+   }
+  },
+  {
+   "at": 2.0035,
+   "gain": 0.2707,
+   "pan": -0.477,
+   "exciter": {
+    "type": "thump",
+    "hz": 215,
+    "drop": 0.5,
+    "tau": 0.045,
+    "rise": 0.0015,
+    "vary_pitch": 0.0
+   }
+  },
+  {
+   "at": 2.0035,
+   "gain": 0.2747,
+   "pan": -0.477,
+   "exciter": {
+    "type": "noise",
+    "lo": 350,
+    "hi": 2400,
+    "order": 2,
+    "attack": 0.0002,
+    "tau": 0.016
+   }
+  },
+  {
+   "at": 2.0155,
+   "gain": 0.3531,
+   "pan": -0.477,
+   "exciter": {
+    "type": "pops",
+    "count": 44,
+    "dur": 0.06,
+    "lo": 170,
+    "hi": 820,
+    "len_lo": 0.008,
+    "len_hi": 0.034,
+    "fall_lo": 0.4,
+    "fall_hi": 1.6,
+    "fall_tau": 0.006,
+    "decay": 0.012,
+    "amp_tau": 0.12
+   },
+   "dur": 0.3
+  },
+  {
+   "at": 2.0215,
+   "gain": 0.0863,
+   "pan": -0.477,
+   "exciter": {
+    "type": "noise",
+    "lo": 700,
+    "hi": 2800,
+    "order": 2,
+    "attack": 0.0002,
+    "tau": 0.003
+   },
+   "dur": 0.02
+  },
+  {
+   "at": 2.0135,
+   "gain": 0.0549,
+   "pan": -0.477,
+   "exciter": {
+    "type": "noise",
+    "lo": 5200,
+    "hi": 9500,
+    "order": 2,
+    "attack": 0.0004,
+    "tau": 0.008
+   },
+   "dur": 0.08,
+   "skip_dirt": true
+  },
+  {
+   "at": 2.0034956753027724,
+   "gain": 0.1177,
+   "pan": -0.4765475817338077,
+   "exciter": {
+    "type": "thump",
+    "hz": 84,
+    "drop": 0.3,
+    "tau": 0.07,
+    "rise": 0.003,
+    "vary_pitch": 0.0
+   },
+   "dur": 0.45
+  },
+  {
+   "at": 1.81,
+   "gain": 1.5044,
+   "pan": -0.185,
+   "exciter": {
+    "type": "partials",
+    "partials": [
+     [
+      118,
+      0.8,
+      0.09
+     ],
+     [
+      165,
+      1.0,
+      0.13
+     ],
+     [
+      248,
+      0.8,
+      0.11
+     ],
+     [
+      330,
+      0.55,
+      0.08
+     ],
+     [
+      478,
+      0.35,
+      0.05
+     ],
+     [
+      640,
+      0.4,
+      0.035
+     ],
+     [
+      910,
+      0.4,
+      0.03
+     ],
+     [
+      1450,
+      0.3,
+      0.02
+     ],
+     [
+      2050,
+      0.2,
+      0.014
+     ]
+    ],
+    "attack": 0.0015,
+    "detune": 0.03,
+    "random_phase": true
+   }
+  },
+  {
+   "at": 1.81,
+   "gain": 0.6297,
+   "pan": -0.185,
+   "exciter": {
+    "type": "noise",
+    "lo": 450,
+    "hi": 2400,
+    "order": 2,
+    "attack": 0.0006,
+    "tau": 0.004,
+    "tau2": 0.05,
+    "mix2": 0.12
+   }
+  },
+  {
+   "at": 1.81,
+   "gain": 0.1819,
+   "pan": -0.185,
+   "exciter": {
+    "type": "thump",
+    "hz": 312,
+    "drop": 0.0,
+    "tau": 0.16,
+    "rise": 0.01,
+    "buzz_hz": [
+     [
+      0,
+      27.0
+     ],
+     [
+      0.8,
+      40.5
+     ]
+    ],
+    "buzz_depth": 1.0,
+    "vary_pitch": 0.0
+   },
+   "dur": 0.8
+  },
+  {
+   "at": 1.81,
+   "gain": 0.1539,
+   "pan": -0.185,
+   "exciter": {
+    "type": "noise",
+    "lo": 5200,
+    "hi": 9500,
+    "order": 2,
+    "attack": 0.0004,
+    "tau": 0.008
+   },
+   "dur": 0.08,
+   "skip_dirt": true
+  },
+  {
+   "at": 1.8100089603410716,
+   "gain": 0.2099,
+   "pan": -0.18535290113377267,
+   "exciter": {
+    "type": "thump",
+    "hz": 84,
+    "drop": 0.3,
+    "tau": 0.07,
+    "rise": 0.003,
+    "vary_pitch": 0.0
+   },
+   "dur": 0.45
+  },
+  {
+   "at": 1.724,
+   "gain": 0.5514,
+   "pan": -0.211,
+   "exciter": {
+    "type": "thump",
+    "hz": 120.8,
+    "drop": 0.9,
+    "tau": 0.065,
+    "rise": 0.002,
+    "vary_pitch": 0.0
+   }
+  },
+  {
+   "at": 1.724,
+   "gain": 0.4373,
+   "pan": -0.211,
+   "exciter": {
+    "type": "thump",
+    "hz": 215,
+    "drop": 0.5,
+    "tau": 0.045,
+    "rise": 0.0015,
+    "vary_pitch": 0.0
+   }
+  },
+  {
+   "at": 1.724,
+   "gain": 0.4437,
+   "pan": -0.211,
+   "exciter": {
+    "type": "noise",
+    "lo": 350,
+    "hi": 2400,
+    "order": 2,
+    "attack": 0.0002,
+    "tau": 0.016
+   }
+  },
+  {
+   "at": 1.736,
+   "gain": 0.5704,
+   "pan": -0.211,
+   "exciter": {
+    "type": "pops",
+    "count": 44,
+    "dur": 0.06,
+    "lo": 170,
+    "hi": 820,
+    "len_lo": 0.008,
+    "len_hi": 0.034,
+    "fall_lo": 0.4,
+    "fall_hi": 1.6,
+    "fall_tau": 0.006,
+    "decay": 0.012,
+    "amp_tau": 0.12
+   },
+   "dur": 0.3
+  },
+  {
+   "at": 1.742,
+   "gain": 0.1394,
+   "pan": -0.211,
+   "exciter": {
+    "type": "noise",
+    "lo": 700,
+    "hi": 2800,
+    "order": 2,
+    "attack": 0.0002,
+    "tau": 0.003
+   },
+   "dur": 0.02
+  },
+  {
+   "at": 1.734,
+   "gain": 0.0887,
+   "pan": -0.211,
+   "exciter": {
+    "type": "noise",
+    "lo": 5200,
+    "hi": 9500,
+    "order": 2,
+    "attack": 0.0004,
+    "tau": 0.008
+   },
+   "dur": 0.08,
+   "skip_dirt": true
+  },
+  {
+   "at": 1.724045085167834,
+   "gain": 0.1901,
+   "pan": -0.2107913480721042,
+   "exciter": {
+    "type": "thump",
+    "hz": 84,
+    "drop": 0.3,
+    "tau": 0.07,
+    "rise": 0.003,
+    "vary_pitch": 0.0
+   },
+   "dur": 0.45
+  },
+  {
+   "at": 1.6336,
+   "gain": 0.5165,
+   "pan": -0.033,
+   "exciter": {
+    "type": "thump",
+    "hz": 120.8,
+    "drop": 0.9,
+    "tau": 0.065,
+    "rise": 0.002,
+    "vary_pitch": 0.0
+   }
+  },
+  {
+   "at": 1.6336,
+   "gain": 0.4097,
+   "pan": -0.033,
+   "exciter": {
+    "type": "thump",
+    "hz": 215,
+    "drop": 0.5,
+    "tau": 0.045,
+    "rise": 0.0015,
+    "vary_pitch": 0.0
+   }
+  },
+  {
+   "at": 1.6336,
+   "gain": 0.4156,
+   "pan": -0.033,
+   "exciter": {
+    "type": "noise",
+    "lo": 350,
+    "hi": 2400,
+    "order": 2,
+    "attack": 0.0002,
+    "tau": 0.016
+   }
+  },
+  {
+   "at": 1.6456,
+   "gain": 0.5343,
+   "pan": -0.033,
+   "exciter": {
+    "type": "pops",
+    "count": 44,
+    "dur": 0.06,
+    "lo": 170,
+    "hi": 820,
+    "len_lo": 0.008,
+    "len_hi": 0.034,
+    "fall_lo": 0.4,
+    "fall_hi": 1.6,
+    "fall_tau": 0.006,
+    "decay": 0.012,
+    "amp_tau": 0.12
+   },
+   "dur": 0.3
+  },
+  {
+   "at": 1.6516,
+   "gain": 0.1306,
+   "pan": -0.033,
+   "exciter": {
+    "type": "noise",
+    "lo": 700,
+    "hi": 2800,
+    "order": 2,
+    "attack": 0.0002,
+    "tau": 0.003
+   },
+   "dur": 0.02
+  },
+  {
+   "at": 1.6436,
+   "gain": 0.0831,
+   "pan": -0.033,
+   "exciter": {
+    "type": "noise",
+    "lo": 5200,
+    "hi": 9500,
+    "order": 2,
+    "attack": 0.0004,
+    "tau": 0.008
+   },
+   "dur": 0.08,
+   "skip_dirt": true
+  },
+  {
+   "at": 1.6336154202247501,
+   "gain": 0.1781,
+   "pan": -0.03275860681238818,
+   "exciter": {
+    "type": "thump",
+    "hz": 84,
+    "drop": 0.3,
+    "tau": 0.07,
+    "rise": 0.003,
+    "vary_pitch": 0.0
+   },
+   "dur": 0.45
+  },
+  {
+   "at": 1.8889,
+   "gain": 1.0977,
+   "pan": -0.791,
+   "exciter": {
+    "type": "partials",
+    "partials": [
+     [
+      118,
+      0.8,
+      0.09
+     ],
+     [
+      165,
+      1.0,
+      0.13
+     ],
+     [
+      248,
+      0.8,
+      0.11
+     ],
+     [
+      330,
+      0.55,
+      0.08
+     ],
+     [
+      478,
+      0.35,
+      0.05
+     ],
+     [
+      640,
+      0.4,
+      0.035
+     ],
+     [
+      910,
+      0.4,
+      0.03
+     ],
+     [
+      1450,
+      0.3,
+      0.02
+     ],
+     [
+      2050,
+      0.2,
+      0.014
+     ]
+    ],
+    "attack": 0.0015,
+    "detune": 0.03,
+    "random_phase": true
+   }
+  },
+  {
+   "at": 1.8889,
+   "gain": 0.4595,
+   "pan": -0.791,
+   "exciter": {
+    "type": "noise",
+    "lo": 450,
+    "hi": 2400,
+    "order": 2,
+    "attack": 0.0006,
+    "tau": 0.004,
+    "tau2": 0.05,
+    "mix2": 0.12
+   }
+  },
+  {
+   "at": 1.8889,
+   "gain": 0.1328,
+   "pan": -0.791,
+   "exciter": {
+    "type": "thump",
+    "hz": 312,
+    "drop": 0.0,
+    "tau": 0.16,
+    "rise": 0.01,
+    "buzz_hz": [
+     [
+      0,
+      27.0
+     ],
+     [
+      0.8,
+      40.5
+     ]
+    ],
+    "buzz_depth": 1.0,
+    "vary_pitch": 0.0
+   },
+   "dur": 0.8
+  },
+  {
+   "at": 1.8889,
+   "gain": 0.1123,
+   "pan": -0.791,
+   "exciter": {
+    "type": "noise",
+    "lo": 5200,
+    "hi": 9500,
+    "order": 2,
+    "attack": 0.0004,
+    "tau": 0.008
+   },
+   "dur": 0.08,
+   "skip_dirt": true
+  },
+  {
+   "at": 1.8888641670276443,
+   "gain": 0.1532,
+   "pan": -0.7910756351801785,
+   "exciter": {
+    "type": "thump",
+    "hz": 84,
+    "drop": 0.3,
+    "tau": 0.07,
+    "rise": 0.003,
+    "vary_pitch": 0.0
+   },
+   "dur": 0.45
+  }
+ ],
+ "space": {
+  "width": 1.4
+ }
+}

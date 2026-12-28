@@ -1,0 +1,167 @@
+/// WebAssembly exports for Studio: learn a body from microphone samples, and render a body from its
+/// JSON, a notes list and a change object. Buffers are passed as pointers and lengths into the
+/// module's own memory, the same way as sinew_wasm (allocate with blood_alloc, free with blood_free,
+/// strings are UTF-8 bytes).
+namespace capture_wasm
+
+priv fn round1(x: f64) -> f64 { (x * 10.0).round() / 10.0 }
+priv fn round2(x: f64) -> f64 { (x * 100.0).round() / 100.0 }
+
+/// Copy text into out as NUL-terminated UTF-8 (truncating if needed); returns bytes written.
+priv fn put_text(mut out: [u8], text: str) -> u64 {
+    let cap = out.len()
+    if cap == 0 { return 0 }
+    let n0 = text.len()
+    let n = if n0 < cap - 1 { n0 } else { cap - 1 }
+    for i in 0..n { out[i] = text.byte(i) }
+    out[n] = 0
+    n
+}
+
+/// Length of a byte buffer ignoring trailing NUL padding.
+priv fn trimmed_len(data: [u8]) -> u64 {
+    let n = data.len()
+    while n > 0 && data[n - 1] == 0 { n -= 1 }
+    n
+}
+
+priv fn bytes_to_str(data: [u8]) -> Option<str> {
+    let n = trimmed_len(data)
+    if n == 0 { return .None }
+    let s = std.text.from_utf8(data[0..n].to_vec()) catch { _ => return .None }
+    .Some(s)
+}
+
+/// Resample mono samples to 48 kHz (linear interpolation); 48 kHz passes through untouched.
+priv fn resample_mono(samples: [f32], rate: f64) -> Vec<f32> {
+    let n = samples.len()
+    if n == 0 || !(rate > 0.0) { let e: Vec<f32> = []; return e }
+    if (rate - 48000.0).abs() < 0.5 {
+        let out: Vec<f32> = Vec.with_capacity(n)
+        for v in samples { out.push(if capture.finite32(v) { v } else { 0.0f32 }) }
+        return out
+    }
+    let ratio = 48000.0 / rate
+    let m = (n.to_f64() * ratio).floor().to_u64()
+    let out: Vec<f32> = Vec.with_capacity(m)
+    for j in 0..m {
+        let x = j.to_f64() / ratio
+        let i0 = x.floor().to_u64()
+        let fr = x - i0.to_f64()
+        let a = if i0 < n { samples[i0].to_f64() } else { 0.0 }
+        let b = if i0 + 1 < n { samples[i0 + 1].to_f64() } else { a }
+        out.push((a * (1.0 - fr) + b * fr).to_f32())
+    }
+    out
+}
+
+/// Learn a body from mono f32 `samples` at `rate` Hz.
+/// Writes the body JSON (NUL-terminated) to `out_body` and human-readable notes (kind, sure and why,
+/// unsure warning, root, rebuilt difference; NUL-terminated) to `out_notes`.
+/// Returns the body's `sure` (0..1), or -1 on error, when out_notes holds the error text.
+@export("capture_learn")
+pub fn capture_learn(samples: [f32], rate: f32, mut out_body: [u8], mut out_notes: [u8]) -> f32 {
+    let r = rate.to_f64()
+    if !capture.finite(r) || r < 4000.0 || r > 192000.0 {
+        let _ = put_text(mut out_notes, "sample rate must be between 4000 and 192000 Hz")
+        let _ = put_text(mut out_body, "")
+        return -1.0
+    }
+    let mono = resample_mono(samples, r)
+    if mono.len() < 4800 {
+        let _ = put_text(mut out_notes, "the recording is too short: give at least 0.1 s of samples")
+        let _ = put_text(mut out_body, "")
+        return -1.0
+    }
+    let req = capture.LearnRequest { name: "studio take", source: "recorded in Studio", licence: "not stated", kind: "auto" }
+    let body = capture.learn(mono, req) catch { e => {
+        let _ = put_text(mut out_notes, capture.error_text(e))
+        let _ = put_text(mut out_body, "")
+        return -1.0
+    } }
+    let g = capture.guess_kind(mono)
+    let s1 = "kind: ${body.kind}, sure ${round2(body.sure.to_f64())} (${g.reason})"
+    let pitch_word = if body.pitch_sure < 0.55f32 { "unclear pitch" } else { "clear pitch" }
+    let s_hp = "\nhits: ${body.hits}, pitch sure: ${round2(body.pitch_sure.to_f64())} (${pitch_word})"
+    let mut_s2 = ""
+    if body.hits >= 2 {
+        mut_s2 = "\nnote: ${body.hits} separate hits found - this may be several sounds at once; the body is a guess"
+    } else if body.sure < 0.55f32 {
+        if body.pitch_sure < 0.55f32 {
+            mut_s2 = "\nnote: unsure - one hit, unclear pitch; the body is a guess"
+        } else {
+            mut_s2 = "\nnote: unsure - the body is a guess"
+        }
+    }
+    let s2 = mut_s2
+    let s3 = "\nroot: ${round2(body.root)} (${round1(capture.hz(body.root))} Hz)"
+    let s4 = if body.held is .Some(hd) { "\nheld: harmonics ${hd.harmonics.len()}, tube ${hd.lpc.len()}, attack ${round2(hd.attack.to_f64())} s" } else { "\nmodes: ${body.modes.len()} (at most 120)" }
+    let diff = capture.rebuilt_difference(body, mono)
+    let s5 = "\nrebuilt: mean log-spectrogram difference ${round2(diff)} dB (64 bands 40 Hz..16 kHz, floor -60 dB, same loudness)"
+    let notes = "${s1}${s_hp}${s2}${s3}${s4}${s5}"
+    let text = body.to_json()
+    let _ = put_text(mut out_body, text)
+    let _ = put_text(mut out_notes, notes)
+    body.sure
+}
+
+priv fn parse_body(data: [u8]) -> Option<capture.Body> {
+    let text = match bytes_to_str(data) { .Some(v) => v, .None => return .None }
+    let b = capture.Body.from_json(text) catch { _ => return .None }
+    if capture.body_problems(b).len() > 0 { return .None }
+    .Some(b)
+}
+
+priv fn parse_notes(data: [u8]) -> Option<Vec<capture.NoteEv>> {
+    let text = match bytes_to_str(data) { .Some(v) => v, .None => return .None }
+    let raw = std.json.decode<Vec<Vec<f64>>>(text) catch { _ => return .None }
+    if raw.len() == 0 { return .None }
+    let out: Vec<capture.NoteEv> = Vec.with_capacity(raw.len())
+    for row in raw {
+        if row.len() < 4 { return .None }
+        if !capture.finite(row[0]) || !capture.finite(row[1]) || !capture.finite(row[2]) || !capture.finite(row[3]) { return .None }
+        out.push(capture.NoteEv { at: row[0], dur: row[1], midi: row[2].to_f32(), vel: row[3].to_f32() })
+    }
+    .Some(out)
+}
+
+priv fn parse_change(data: [u8]) -> Option<capture.Change> {
+    let n = trimmed_len(data)
+    if n == 0 { return .Some(capture.Change.plain()) }
+    let text = std.text.from_utf8(data[0..n].to_vec()) catch { _ => return .None }
+    let c = std.json.decode<capture.Change>(text) catch { _ => return .None }
+    .Some(c)
+}
+
+/// Frames needed to render `body` (JSON bytes) with `notes` ([[at, seconds long, midi, velocity], ...]
+/// JSON) under `change` (JSON object; missing fields take their plain defaults). -1 on bad input.
+@export("capture_frames")
+pub fn capture_frames(body: [u8], notes: [u8], change: [u8]) -> i32 {
+    let b = match parse_body(body) { .Some(v) => v, .None => return -1 }
+    let ns = match parse_notes(notes) { .Some(v) => v, .None => return -1 }
+    let c = match parse_change(change) { .Some(v) => v, .None => return -1 }
+    let n = capture.tune_frames(b, ns, c)
+    if n > 2000000000u64 { return -1 }
+    n.to_i32()
+}
+
+/// Render `body` with `notes` under `change` into stereo `left`/`right` (f32, 48 kHz). Returns the
+/// number of frames the piece needs, -1 on bad input. If `left`/`right` are shorter than needed,
+/// nothing is written and the needed frame count is returned (allocate that many and call again).
+@export("capture_render")
+pub fn capture_render(body: [u8], notes: [u8], change: [u8], mut left: [f32], mut right: [f32]) -> i32 {
+    if left.len() != right.len() { return -1 }
+    let b = match parse_body(body) { .Some(v) => v, .None => return -1 }
+    let ns = match parse_notes(notes) { .Some(v) => v, .None => return -1 }
+    let c = match parse_change(change) { .Some(v) => v, .None => return -1 }
+    let st = capture.tune(b, ns, c)
+    let n = st.left.len()
+    if n > 2000000000u64 { return -1 }
+    if left.len() < n { return n.to_i32() }
+    for i in 0..n {
+        left[i] = st.left[i]
+        right[i] = st.right[i]
+    }
+    n.to_i32()
+}
+

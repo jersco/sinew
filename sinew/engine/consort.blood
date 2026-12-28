@@ -1,0 +1,441 @@
+/// Ensemble players brought in from Bloodshot (MIT, see sinew/players/LICENSE): strings (bow),
+/// choir (four singers a note), horns (brass) and the great taiko drum. Each note is rendered by
+/// players.Ensemble in its own little score at 48 kHz and copied into the part's buffers; the
+/// hardware ignores nothing and the same score + seed always gives the same bytes.
+namespace engine.consort
+
+const STR_LEVEL: f32 = 1.719
+const CHOIR_LEVEL: f32 = 3.2
+const HORN_LEVEL: f32 = 0.861
+const DRUM_LEVEL: f32 = 1.8
+
+/// Attack (crest) of a bowed note in seconds, before velocity: low strings speak slower.
+priv fn strings_crest(midi: f32) -> f64 {
+    // Bow-crest seconds over the written keyboard: cello and viola speak in about 0.3 s, a high
+    // first violin is quicker; E1 is an open low string and speaks quickly.
+    let ms: [f32; 10] = [36.0, 40.0, 48.0, 53.0, 57.0, 65.0, 71.0, 72.0, 77.0, 86.0]
+    let vs: [f32; 10] = [0.36, 0.25, 0.30, 0.30, 0.58, 0.31, 0.36, 0.23, 0.13, 0.14]
+    if midi <= ms[0] { return vs[0].to_f64() }
+    for i in 0..9u64 {
+        if midi <= ms[i + 1] {
+            let t = (midi - ms[i]) / (ms[i + 1] - ms[i])
+            return (vs[i] + (vs[i + 1] - vs[i]) * t).to_f64()
+        }
+    }
+    vs[9].to_f64()
+}
+
+priv fn ctl(part: engine.Part, k: u64, beat: f32, dflt: f32) -> f32 {
+    if k < part.controls.len() {
+        if part.controls[k].len() > 0 {
+            return engine.mathx.clamp(part.control_at(k, beat), 0.0, 1.0)
+        }
+    }
+    dflt
+}
+
+pub fn frames(instrument: u64, midi: f32, vel: f32, len_frames: u64, a: f32, b: f32, c: f32) -> u64 {
+    let _ = midi
+    let _ = vel
+    let _ = a
+    let _ = b
+    let _ = c
+    if instrument == 10 { return len_frames + 3 * 48000 }
+    if instrument == 18 { return len_frames + 30000 }
+    if instrument == 19 { return len_frames + 17000 }
+    len_frames + 19200
+}
+
+// ---- Joined lines ----
+
+/// One note of a joined line, with its place in seconds from the scene start.
+@derive(Copy)
+pub struct Step {
+    pub beat: f32,
+    pub at: f64,
+    pub len: f64,
+    pub midi: f32
+    pub vel: f32
+}
+
+/// One continuous breath, bow or blow: a run of notes in one voice with no rest longer than 0.12 s.
+pub struct Phrase {
+    pub voice: u64
+    pub notes: Vec<Step>
+}
+
+@derive(Copy)
+priv struct VoiceState {
+    last_end: f64,
+    last_midi: f32,
+    phrase: u64
+}
+
+/// Split a part's notes into voices and phrases. A note joins a voice when it starts within 0.12 s
+/// of that voice's last end without sounding over it; notes sounding together go to different
+/// voices, nearest pitch first. A longer gap starts a new phrase in the same voice.
+pub fn phrases(notes: [engine.Note], tempo: engine.Tempo) -> Vec<Phrase> {
+    let a: Vec<Step> = []
+    for n in notes {
+        let b0 = n.beat.to_f64()
+        a.push(Step { beat: n.beat, at: tempo.seconds_at(b0), len: tempo.length_seconds(b0, n.len.to_f64()), midi: n.midi, vel: n.vel })
+    }
+    // Stable insertion sort by start time, then pitch (low voices settle first).
+    for i in 1..a.len() {
+        let v = a[i]
+        let j = i
+        while j > 0 && (a[j - 1].at > v.at || (a[j - 1].at == v.at && a[j - 1].midi > v.midi)) {
+            a[j] = a[j - 1]
+            j -= 1
+        }
+        a[j] = v
+    }
+    let voices: Vec<VoiceState> = []
+    let out: Vec<Phrase> = []
+    let eps = 1.0e-6f64
+    for n in a {
+        let at = n.at
+        let end = at + n.len
+        let found = false
+        let best: u64 = 0
+        let best_d: f32 = 1.0e30
+        for vi in 0..voices.len() {
+            let v = voices[vi]
+            if v.last_end <= at + eps && at <= v.last_end + 0.12 + eps {
+                let d = (n.midi - v.last_midi).abs()
+                if !found || d < best_d - 1.0e-6 {
+                    found = true
+                    best = vi
+                    best_d = d
+                }
+            }
+        }
+        if found {
+            let ph = voices[best].phrase
+            out[ph].notes.push(n)
+            voices[best].last_end = end
+            voices[best].last_midi = n.midi
+            continue
+        }
+        // No voice is free within 0.12 s: reuse an ended voice for a new phrase, nearest pitch first.
+        let reuse = false
+        let rvi: u64 = 0
+        let rd: f32 = 1.0e30
+        for vi in 0..voices.len() {
+            let v = voices[vi]
+            if v.last_end <= at + eps {
+                let d = (n.midi - v.last_midi).abs()
+                if !reuse || d < rd - 1.0e-6 {
+                    reuse = true
+                    rvi = vi
+                    rd = d
+                }
+            }
+        }
+        let ph_notes: Vec<Step> = []
+        ph_notes.push(n)
+        if reuse {
+            out.push(Phrase { voice: rvi, notes: ph_notes })
+            voices[rvi].phrase = out.len() - 1
+            voices[rvi].last_end = end
+            voices[rvi].last_midi = n.midi
+        } else {
+            let vi = voices.len()
+            out.push(Phrase { voice: vi, notes: ph_notes })
+            voices.push(VoiceState { last_end: end, last_midi: n.midi, phrase: out.len() - 1 })
+        }
+    }
+    out
+}
+
+/// Level correction in dB at `midi` from the constant part x vowel x third-semitone table.
+pub fn even_db(part: u64, vowel: u64, midi: f32) -> f32 {
+    let m = engine.mathx.clamp(midi, 0.0, 126.0)
+    let pos = m / 3.0
+    let i0 = pos.floor().to_u64()
+    let base = (part * 3 + vowel) * 43
+    if i0 >= 42 { return engine.consort_tables.CHOIR_EVEN[base + 42] }
+    let frac = pos - i0.to_f32()
+    let a = engine.consort_tables.CHOIR_EVEN[base + i0]
+    let b = engine.consort_tables.CHOIR_EVEN[base + i0 + 1]
+    a + (b - a) * frac
+}
+
+priv fn vowel_slot(c0: f32) -> u64 { if c0 < 0.25 { 0 } else if c0 < 0.75 { 1 } else { 2 } }
+
+priv fn render_choir_phrase(mut out_l: [f32], mut out_r: [f32], p: Phrase, part: engine.Part, tempo: engine.Tempo, seed: u64, pidx: u64, gain: f32, pan: f32, leaders_only: bool) {
+    let first = p.notes[0]
+    let beat0 = first.beat
+    let c0 = ctl(part, 0, beat0, 0.5)
+    let c1 = ctl(part, 1, beat0, 0.5)
+    let vw = players.vowel_for(c0)
+    let vidx = vowel_slot(c0)
+    // One voice part for the whole phrase, from its middle pitch.
+    let sum_midi: f32 = 0.0
+    for s in p.notes { sum_midi += s.midi }
+    let mean_hz = engine.mathx.hz(sum_midi / p.notes.len().to_f32()).to_f64()
+    let pid = players.voice_part_index(mean_hz)
+    let vpart = players.voice_part_of(pid)
+    let breath = 0.12 + 0.30 * c1
+    let bright = 0.60
+
+    let rng = engine.mathx.Rng.from(seed, pidx, p.voice, 18, 18)
+    // Six side singers spread across the stage, their detune shuffled by the part's seed.
+    let cents_pool: Vec<f32> = []
+    for k in 0..6u64 {
+        cents_pool.push(-11.0 + 22.0 * k.to_f32() / 5.0)
+    }
+    for k in 0..6u64 {
+        let j = (rng.next() % (6 - k)) + k
+        let tmp = cents_pool[k]
+        cents_pool[k] = cents_pool[j]
+        cents_pool[j] = tmp
+    }
+
+    let last = p.notes[p.notes.len() - 1]
+    let n_singers: u64 = if leaders_only { 1 } else { 7 }
+    for k in 0..n_singers {
+        // Draw every singer's constants even when only the leader is sounded, so the leader is the same voice.
+        let vh = 4.7 + 1.3 * rng.unit()
+        let is_lead = k == 0
+        let vc = if is_lead { 16.0 } else { 16.0 + 18.0 * rng.unit() }
+        let sd = (rng.next() & 0x3fffffff) | 1
+        let late = if is_lead { 0.0 } else { rng.unit().to_f64() * 0.030 }
+        let br = bright + (rng.unit() * 2.0 - 1.0) * 0.07
+        let pan_rel: f32 = if is_lead { 0.0 } else { -0.8 + 1.6 * (k - 1).to_f32() / 5.0 }
+        let cents: f64 = if is_lead { 0.0 } else { cents_pool[(k - 1) % 6].to_f64() }
+        let gdb: f32 = if is_lead { 0.0 } else { -11.0 }
+        let pp = engine.mathx.clamp(pan + pan_rel, -1.0, 1.0)
+        let sung: Vec<players.Sung> = []
+        for s in p.notes {
+            let velc = engine.mathx.clamp(s.vel, 0.0, 1.0)
+            let lvl = 20.0 * (velc.max(0.02).pow(1.22) * CHOIR_LEVEL).log10() + even_db(pid, vidx, s.midi) + gdb
+            sung.push(players.Sung {
+                at: (s.at - first.at) + late,
+                hz: engine.mathx.hz(s.midi).to_f64(),
+                level_db: lvl,
+            })
+        }
+        let end_s = (last.at - first.at) + last.len + late
+        let dur_s = end_s + 0.55 + 0.06
+        let e = players.Ensemble.new(((dur_s + 0.06) * 1.0e9).to_u64())
+        let who = players.Singer {
+            part: vpart,
+            vowel: vw,
+            to: vw,
+            pan: pp,
+            seed: sd,
+            cents: cents,
+            breath: breath,
+            bright: br,
+            vib_hz: vh,
+            vib_cents: vc,
+            attack_s: 0.28,
+            release_s: 0.55,
+        }
+        e.sing_line(who, sung, end_s)
+        let src = e.track.samples
+        let frames = src.len() / 2
+        let f0 = tempo.frames_at(first.beat.to_f64()).round().to_u64()
+        for i in 0..frames {
+            let d = f0 + i
+            if d < out_l.len() && d < out_r.len() {
+                let j = 2 * i
+                if j + 1 < src.len() {
+                    let xl = src[j]
+                    let xr = src[j + 1]
+                    let mid = 0.5 * (xl + xr)
+                    out_l[d] += gain * (0.55 * mid + 0.45 * xl)
+                    out_r[d] += gain * (0.55 * mid + 0.45 * xr)
+                }
+            }
+        }
+    }
+}
+
+priv fn render_brass_phrase(mut out_l: [f32], mut out_r: [f32], p: Phrase, part: engine.Part, tempo: engine.Tempo, pidx: u64, gain: f32, pan: f32) {
+    let first = p.notes[0]
+    let last = p.notes[p.notes.len() - 1]
+    let beat0 = first.beat
+    let grit = ctl(part, 0, beat0, 0.5)
+    let bell = ctl(part, 1, beat0, 0.5)
+    let vel0 = engine.mathx.clamp(first.vel, 0.0, 1.0)
+    let attack_s = 0.18f64 * (1.20 - 0.50 * vel0.to_f64())
+    let release_s = 0.30f64 * (1.10 - 0.30 * vel0.to_f64())
+    let sung: Vec<players.Sung> = []
+    for s in p.notes {
+        let velc = engine.mathx.clamp(s.vel, 0.0, 1.0)
+        let lvl = 20.0 * (velc.max(0.02).pow(1.20) * HORN_LEVEL).log10()
+        sung.push(players.Sung {
+            at: s.at - first.at,
+            hz: engine.mathx.hz(s.midi).to_f64(),
+            level_db: lvl,
+        })
+    }
+    let end_s = (last.at - first.at) + last.len
+    let dur_s = end_s + release_s + 0.08
+    let e = players.Ensemble.new(((dur_s + 0.06) * 1.0e9).to_u64())
+    e.brass_line(sung, end_s, pan, grit, bell, attack_s, release_s)
+    let src = e.track.samples
+    let frames = src.len() / 2
+    let f0 = tempo.frames_at(first.beat.to_f64()).round().to_u64()
+    for i in 0..frames {
+        let d = f0 + i
+        if d < out_l.len() && d < out_r.len() {
+            let j = 2 * i
+            if j + 1 < src.len() {
+                out_l[d] += gain * src[j]
+                out_r[d] += gain * src[j + 1]
+            }
+        }
+    }
+}
+
+priv fn render_bow_phrase(mut out_l: [f32], mut out_r: [f32], p: Phrase, part: engine.Part, tempo: engine.Tempo, seed: u64, pidx: u64, gain: f32, pan: f32) {
+    let first = p.notes[0]
+    let last = p.notes[p.notes.len() - 1]
+    let beat0 = first.beat
+    let c0 = ctl(part, 0, beat0, 0.25)
+    let c1 = ctl(part, 1, beat0, 0.5)
+    let c2 = ctl(part, 2, beat0, 0.3)
+    let vel0 = engine.mathx.clamp(first.vel, 0.0, 1.0)
+    let vell = engine.mathx.clamp(last.vel, 0.0, 1.0)
+    let end_s = (last.at - first.at) + last.len
+    let crest = strings_crest(first.midi) * (1.20 - 0.50 * vel0.to_f64())
+    let total = if end_s > 0.001 { end_s } else { 0.001 }
+    let attack_s = if crest > total * 0.9 { total * 0.9 } else { crest }
+    let release_s = 0.36 * (1.15 - 0.40 * vell.to_f64())
+    let sung: Vec<players.Sung> = []
+    for s in p.notes {
+        let velc = engine.mathx.clamp(s.vel, 0.0, 1.0)
+        let lvl = 20.0 * (velc.max(0.02).pow(1.25) * STR_LEVEL).log10()
+        sung.push(players.Sung {
+            at: s.at - first.at,
+            hz: engine.mathx.hz(s.midi).to_f64(),
+            level_db: lvl,
+        })
+    }
+    let dur_s = end_s + release_s + 0.10
+    let e = players.Ensemble.new(((dur_s + 0.06) * 1.0e9).to_u64())
+    let pseed = seed ^ (pidx * 0x9e3779b97f4a7c15)
+    e.bow_line(sung, end_s, pan, c0, c1, c2, attack_s, release_s, pseed)
+    let src = e.track.samples
+    let frames = src.len() / 2
+    let f0 = tempo.frames_at(first.beat.to_f64()).round().to_u64()
+    for i in 0..frames {
+        let d = f0 + i
+        if d < out_l.len() && d < out_r.len() {
+            let j = 2 * i
+            if j + 1 < src.len() {
+                out_l[d] += gain * src[j]
+                out_r[d] += gain * src[j + 1]
+            }
+        }
+    }
+}
+
+/// Render one part's joined lines into the dry buffers. `leaders_only` sounds just the principal
+/// singer/blower/bower of each phrase (used by the continuity tests).
+pub fn render_lines(instrument: u64, mut out_l: [f32], mut out_r: [f32], part: engine.Part, tempo: engine.Tempo, seed: u64, gain: f32, pan: f32, leaders_only: bool) {
+    if instrument != 1 && instrument != 18 && instrument != 19 { return }
+    let ph = phrases(part.notes, tempo)
+    for i in 0..ph.len() {
+        if instrument == 18 {
+            render_choir_phrase(mut out_l, mut out_r, ph[i], part, tempo, seed, i, gain, pan, leaders_only)
+        } else if instrument == 19 {
+            render_brass_phrase(mut out_l, mut out_r, ph[i], part, tempo, i, gain, pan)
+        } else if instrument == 1 {
+            render_bow_phrase(mut out_l, mut out_r, ph[i], part, tempo, seed, i, gain, pan)
+        }
+    }
+}
+
+pub fn part_frames(instrument: u64, midi: f32, vel: f32, len_frames: u64, part: engine.Part, beat: f32, tempo: engine.Tempo) -> u64 {
+    frames(instrument, midi, vel, len_frames, 0.0, 0.0, 0.0)
+}
+
+/// Add one consort note at `start`. Returns the frames it wrote.
+pub fn add(instrument: u64, mut out_l: [f32], mut out_r: [f32], start: u64, midi: f32, vel: f32, len_frames: u64, tempo: engine.Tempo, part: engine.Part, seed: u64, gain: f32, pan: f32) -> u64 {
+    let n = frames(instrument, midi, vel, len_frames, 0.0, 0.0, 0.0)
+    if start >= out_l.len() || start >= out_r.len() { return 0 }
+    let cap_l = out_l.len() - start
+    let cap_r = out_r.len() - start
+    let room = if cap_l < cap_r { cap_l } else { cap_r }
+    let total = if n < room { n } else { room }
+    if total == 0 { return 0 }
+    let curve = tempo.has_points()
+    let bpm = tempo.bpm
+    let beat0 = tempo.beat_at_frame(start.to_f64()).to_f32()
+    let beat_inc = bpm / (60.0 * 48000.0)
+    let velc = engine.mathx.clamp(vel, 0.0, 1.0)
+    let c0 = ctl(part, 0, beat0, 0.5)
+    let c1 = ctl(part, 1, beat0, 0.5)
+    let c2 = ctl(part, 2, beat0, 0.3)
+    let hold = len_frames.to_f64() / 48000.0
+    let secs = total.to_f64() / 48000.0
+    let e = players.Ensemble.new(((secs + 0.06) * 1.0e9).to_u64())
+    if instrument == 1 {
+        // Bowed string section: slow bow attack, three detuned chairs and a string pad inside
+        // players.bow. Bridge -> bite of the bridge band; pressure -> bow force; vibrato -> depth.
+        let crest = strings_crest(midi) * (1.20 - 0.50 * velc.to_f64())
+        let cr = if crest > hold * 0.9 { hold * 0.9 } else { crest }
+        let rel = 0.36 * (1.15 - 0.40 * velc.to_f64())
+        let lvl = 20.0 * (velc.max(0.02).pow(1.25) * STR_LEVEL).log10()
+        e.bow(players.Swell { start_s: 0.0, crest_s: cr, hold_s: hold, end_s: hold + rel, hz: engine.mathx.hz(midi).to_f64(), level_db: lvl, pan: pan, c0: c0, c1: c1, c2: c2 })
+    } else if instrument == 18 {
+        // Choir: four singers a note, a little apart in pitch (cents -7 +5 0 +9), in time
+        // (0..30 ms late) and across the stage; half the mix stays mono.
+        let beat_end = if curve { tempo.beat_at_frame((start + len_frames).to_f64()).to_f32() } else { beat0 + len_frames.to_f32() * beat_inc }
+        let va = players.vowel_for(c0)
+        let vb = players.vowel_for(ctl(part, 0, beat_end, c0))
+        let dts: [f64; 4] = [0.0, 0.018, 0.030, 0.010]
+        let cents: [f32; 4] = [-7.0, 5.0, 0.0, 9.0]
+        let pns: [f32; 4] = [-0.5, 0.4, -0.1, 0.7]
+        let crest0 = 0.24f64 * (1.25 - 0.55 * velc.to_f64())
+        let rel = 0.42f64 * (1.10 - 0.30 * velc.to_f64())
+        let lvl = 20.0 * (velc.max(0.02).pow(1.22) * CHOIR_LEVEL).log10()
+        for k in 0..4u64 {
+            let dt = dts[k]
+            let cr = if crest0 > hold * 0.9 { hold * 0.9 } else { crest0 }
+            let pp = engine.mathx.clamp(pan + pns[k] * 0.75, -1.0, 1.0)
+            e.sing(players.Swell { start_s: dt, crest_s: dt + cr, hold_s: dt + hold, end_s: dt + hold + rel, hz: engine.mathx.hz(midi + cents[k] / 100.0).to_f64(), level_db: lvl, pan: pp, c0: c0, c1: c1, c2: c2 }, va, vb)
+        }
+    } else if instrument == 19 {
+        let crest = 0.18 * (1.20 - 0.50 * velc.to_f64())
+        let cr = if crest > hold * 0.9 { hold * 0.9 } else { crest }
+        let rel = 0.30 * (1.10 - 0.30 * velc.to_f64())
+        let lvl = 20.0 * (velc.max(0.02).pow(1.20) * HORN_LEVEL).log10()
+        e.brass(players.Swell { start_s: 0.0, crest_s: cr, hold_s: hold, end_s: hold + rel, hz: engine.mathx.hz(midi).to_f64(), level_db: lvl, pan: pan, c0: c0, c1: c1, c2: c2 }, 0.0, c0)
+    } else if instrument == 10 {
+        // The great drum: size stretches the skin's decay, hit is the stick; pitch picks the drum.
+        let root: f32 = if midi <= 36.0 { 52.0 } else if midi <= 38.0 { 76.0 } else if midi <= 41.0 { 118.0 } else { 42.0 }
+        let decay = (1.3 + 1.7 * c0) * (1.10 - 0.22 * c1)
+        let lvl = 20.0 * ((0.30 + 0.70 * velc) * (0.55 + 0.45 * c1) * DRUM_LEVEL).log10()
+        let hs = seed ^ (midi.to_u64() << 17) ^ (start << 3)
+        e.drum(0.0, root, decay, lvl, hs)
+    } else {
+        return 0
+    }
+    let src = e.track.samples
+    if instrument == 18 {
+        for i in 0..total {
+            let j = 2 * i
+            if j + 1 < src.len() {
+                let xl = src[j]
+                let xr = src[j + 1]
+                let mid = 0.5 * (xl + xr)
+                out_l[start + i] += gain * (0.55 * mid + 0.45 * xl)
+                out_r[start + i] += gain * (0.55 * mid + 0.45 * xr)
+            }
+        }
+    } else {
+        for i in 0..total {
+            let j = 2 * i
+            if j + 1 < src.len() {
+                out_l[start + i] += gain * src[j]
+                out_r[start + i] += gain * src[j + 1]
+            }
+        }
+    }
+    total
+}

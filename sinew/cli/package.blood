@@ -1,0 +1,4 @@
+Package {
+    name: "sinew_cli"
+    deps: [Dep { name: "engine", source: .Path { path: "../engine" }, caps: [] }]
+}

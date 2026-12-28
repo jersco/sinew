@@ -1,0 +1,5 @@
+Package {
+    name: "engine"
+    caps: []
+    deps: [Dep { name: "players", source: .Path { path: "../players" }, caps: [] }, Dep { name: "capture", source: .Path { path: "../capture" }, caps: [] }]
+}

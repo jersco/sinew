@@ -1,0 +1,1413 @@
+/// Learning a struck body from a recording: modes by iterative spectral fitting with band-limited
+/// refinement, decay by regression of the demodulated envelope, then the attack noise left over.
+namespace capture
+
+pub const MAX_MODES: u64 = 120
+pub const NOISE_BANDS: u64 = 24
+pub const NOISE_LO: f64 = 55.0
+pub const NOISE_HI: f64 = 15500.0
+pub const NOISE_DT: f64 = 0.005
+pub const NOISE_POINTS: u64 = 96
+pub const NOISE_MAX_POINTS: u64 = 240
+pub const ANALYSIS_SECONDS: f64 = 6.0
+pub const MODE_T60_MIN: f64 = 0.03
+
+pub struct LearnRequest { pub name: str, pub source: str, pub licence: str, pub kind: str }
+
+pub struct KindGuess { pub kind: str, pub sure: f32, pub reason: str, pub hits: u64 = 1, pub pitch_sure: f32 = 0.5 }
+
+struct Fit { hz: f64, t60: f64, amp: f64, phase: f64, ok: bool }
+
+@derive(Copy)
+struct Peak { hz: f64, mag: f64 }
+
+/// A demodulated, decimated view of the residual: y[m] = sum_j h[j] r[(m*dec)+j] e^{-i w0 ((m*dec)+j)} / sum h.
+struct CSeq { re: Vec<f64>, im: Vec<f64>, dt: f64, end: u64 }
+
+pub fn noise_ratio() -> f64 { (NOISE_HI / NOISE_LO).pow(1.0 / (NOISE_BANDS - 1).to_f64()) }
+
+pub fn noise_center(b: u64) -> f64 {
+    NOISE_LO * (NOISE_HI / NOISE_LO).pow(b.to_f64() / (NOISE_BANDS - 1).to_f64())
+}
+
+/// Where the sound really starts: the first 20 ms block (smoothed over 80 ms) that reaches 0.45 of the
+/// loudest block and stays there for at least 40 ms, walked back down the rising attack to the foot of
+/// that rise (so a click, or quiet pre-roll rumble before a soft hit, is skipped).
+pub fn onset_sample(mono: [f32]) -> u64 {
+    let n = mono.len()
+    if n < 480 { return 0 }
+    let bl = 240u64
+    let nbk = n / bl
+    let env: Vec<f64> = Vec.with_capacity(nbk)
+    for i in 0..nbk {
+        let s: f64 = 0.0
+        for j in 0..bl {
+            let v = mono[i * bl + j].to_f64()
+            s += v * v
+        }
+        env.push((s / bl.to_f64()).sqrt())
+    }
+    let emax: f64 = 0.0
+    for v in env { if v > emax { emax = v } }
+    if emax <= 1e-9 { return 0 }
+    let sm: Vec<f64> = Vec.with_capacity(nbk)
+    for i in 0..nbk {
+        let b = if i + 4 > nbk { nbk } else { i + 4 }
+        let s: f64 = 0.0
+        for j in i..b { s += env[j] }
+        sm.push(s / (b - i).to_f64())
+    }
+    let gap = 8u64
+    // the real start is the main sound, not a quiet pre-roll: wait for a level above 0.45 of the
+    // loudest moment, so rumble or handling noise before the hit (which stays well below that) is skipped
+    let thr = 0.45 * emax
+    let k = 0u64
+    while k < nbk && !(sm[k] > thr && (k + gap >= nbk || sm[k + gap] > 0.8 * sm[k])) { k += 1 }
+    if k >= nbk { return 0 }
+    // walk back along the rising attack only (each earlier block lower than the next), at most 30
+    // blocks (150 ms): flat or falling pre-roll rumble is never walked into
+    let floor = if k > 30 { k - 30 } else { 0 }
+    while k > floor && sm[k - 1] > 0.35 * thr && sm[k - 1] < sm[k] { k -= 1 }
+    let at = k * bl
+    if at > 96 { at - 96 } else { 0 }
+}
+
+/// Peak absolute sample of a slice.
+pub fn peak_of(mono: [f32]) -> f64 {
+    let p: f64 = 0.0
+    for v in mono {
+        if finite32(v) {
+            let d = v.to_f64().abs()
+            if d > p { p = d }
+        }
+    }
+    p
+}
+
+// ---- choosing the kind ----
+
+/// Judge whether a recording is a struck thing or a held tone, with a confidence 0.5..0.98 and why.
+pub fn guess_kind(mono: [f32]) -> KindGuess {
+    let n = mono.len()
+    if n < 2400 {
+        return KindGuess { kind: "struck", sure: 0.7f32, reason: "too short to tell; taken as a hit" }
+    }
+    let fl = 480u64
+    let nf = n / fl
+    let e: Vec<f64> = Vec.with_capacity(nf)
+    for f in 0..nf {
+        let s: f64 = 0.0
+        for i in 0..fl {
+            let v = mono[f * fl + i].to_f64()
+            s += v * v
+        }
+        e.push((s / fl.to_f64()).sqrt())
+    }
+    let peak: f64 = 0.0
+    for v in e { if v > peak { peak = v } }
+    if peak < 1e-6 {
+        return KindGuess { kind: "struck", sure: 0.98f32, reason: "silent" }
+    }
+    let on0 = onset_sample(mono) / fl
+    let on = if on0 < nf { on0 } else { 0 }
+    if on >= nf - 4 {
+        return KindGuess { kind: "struck", sure: 0.7f32, reason: "too short to tell; taken as a hit" }
+    }
+    let span = nf - on
+    let dur = span.to_f64() * 0.01
+    // tail level between 45% and 80% of the sound
+    let ta = on + (span * 45) / 100
+    let tb = on + (span * 80) / 100
+    let tail = if tb > ta {
+        let s: f64 = 0.0
+        let cnt = tb - ta
+        for i in ta..tb { s += e[i] * e[i] }
+        (s / cnt.to_f64()).sqrt()
+    } else { peak }
+    let tail_db = 20.0 * ((if tail > 1e-9 { tail } else { 1e-9 }) / peak).log10()
+    // slope of the log envelope in dB/s from 20% to 95% of the sound
+    let sa = on + (span * 20) / 100
+    let sb = on + (span * 95) / 100
+    let slope = envelope_slope(e, sa, sb)
+    // harmonic content in the middle of the sound: a held tone has harmonics 2, 3, 4... standing
+    // together; a struck bell or bar mostly has one strong partial (or a few inharmonic ones).
+    let x64: Vec<f64> = Vec.with_capacity(n)
+    for v in mono { x64.push(if finite32(v) { v.to_f64() } else { 0.0 }) }
+    let mid0 = on * fl + (span * fl * 30) / 100
+    let mid = if mid0 > n { n } else { mid0 }
+    let (_, harm, upper, rich) = shs_pitch_full(x64, mid, 8192, 50.0, 1200.0)
+    // count fresh attacks (the same robust count that `learn` uses to refuse several hits)
+    let attacks = count_attacks(mono)
+    let s1 = clamp01((tail_db + 14.0) / 8.0)
+    let s2 = clamp01((slope + 10.0) / 8.0)
+    let sr3 = clamp01((upper - 0.04) / 0.16) * clamp01((rich.to_f64() - 1.0) / 3.0)
+    let s3 = clamp01((harm - 0.35) / 0.3) * (0.35 + 0.65 * sr3)
+    let df = if dur >= 0.4 { 1.0 } else { dur / 0.4 }
+    let hs = (0.45 * s1 + 0.25 * s2 + 0.30 * s3) * df
+    // A sound that has already fallen 20 dB or more over this span is a ringing/decaying body, even
+    // when its dense inharmonic cloud makes the middle look sustained (a gong, a tam-tam).
+    let hs = if hs >= 0.5 && tail_db < -20.0 { 0.45 } else { hs }
+    let kind = if hs >= 0.5 { "held" } else { "struck" }
+    let conf = if hs >= 0.5 { 0.5 + (hs - 0.5) * 0.96 } else { 0.5 + (0.5 - hs) * 0.96 }
+    let sure = conf.to_f32()
+    let tdb = (tail_db * 10.0).round() / 10.0
+    let sl = (slope * 10.0).round() / 10.0
+    let hm = (harm * 100.0).round() / 100.0
+    let base = if kind == "held" {
+        "sustained and harmonic (tail $tdb dB, slope $sl dB/s, harmonic share $hm)"
+    } else {
+        "decays after the hit (tail $tdb dB, slope $sl dB/s, harmonic share $hm)"
+    }
+    let mut_sure = sure
+    let mut_msg = base
+    // do the strong partials fit one harmonic, bar or bell family? If not (two families, or no
+    // clean fit), say so in words and lower `sure`: this may be several sounds starting together.
+    let fam = partial_family_verdict(mono)
+    if fam.verdict != "one" {
+        mut_sure = mut_sure * fam.sure_scale
+        mut_msg = "${fam.note}; ${mut_msg}"
+    }
+    if attacks >= 3 {
+        mut_sure = mut_sure * 0.45
+        mut_msg = "several attacks ($attacks) found: this may be several sounds at once; ${mut_msg}"
+    }
+    let pitch_sure: f32 = if fam.verdict == "one" { 0.95f32 } else if fam.verdict == "two" { 0.30f32 } else { 0.45f32 }
+    KindGuess { kind, sure: mut_sure, reason: mut_msg, hits: attacks, pitch_sure }
+}
+
+pub struct FamilyGuess { pub verdict: str, pub sure_scale: f32, pub note: str }
+
+fn fam_count(hz: [f64], f0: f64, ratios: [f64], tol: f64, mut hit: [bool]) -> u64 {
+    let c = 0u64
+    for i in 0..hz.len() {
+        let ok = false
+        for r in ratios {
+            let fr = f0 * r
+            if fr > 0.0 && ((hz[i] / fr) - 1.0).abs() <= tol { ok = true }
+        }
+        hit[i] = ok
+        if ok { c += 1 }
+    }
+    c
+}
+
+/// Do the strong partials of a recording fit one harmonic, bar or bell family, two families, or
+/// neither cleanly? Strong partials are local maxima of the mid-sound spectrum within 22 dB of the
+/// loudest, at most 10, at least 12 Hz or 1.2% apart. A family is anchored on one of those partials:
+/// harmonic (integer multiples 1..32, 1.5%), free-free bar (1 : 2.756 : 5.404 : 8.933 : 13.34),
+/// tuned bar (1 : 4 : 10), xylophone (1 : 3 : 6), or bell (0.5 : 1 : 1.2 : 1.5 : 2 : 2.5 : 3 : 4 : 5 :
+/// 6 : 8 : 10 : 12 : 16, 2%). If one family explains every strong partial, verdict "one". If one
+/// family explains several and at least two strong partials are left well above it (over 4 times its
+/// fundamental), verdict "two": they look like a separate bright source. Otherwise "unclear".
+pub fn partial_family_verdict(mono: [f32]) -> FamilyGuess {
+    let one = FamilyGuess { verdict: "one", sure_scale: 1.0f32, note: "" }
+    let n = mono.len()
+    if n < 6000 { return one }
+    let on = onset_sample(mono)
+    let from = on + 1440
+    if from + 4800 >= n { return one }
+    let x64: Vec<f64> = Vec.with_capacity(n)
+    for v in mono { x64.push(if finite32(v) { v.to_f64() } else { 0.0 }) }
+    let nfft = 32768u64
+    let spec = segment_spectrum(x64, from, 16384, nfft)
+    let half = nfft / 2
+    let binw = 48000.0 / nfft.to_f64()
+    let k_lo = (50.0 / binw).ceil().to_u64()
+    let k_hi0 = (16000.0 / binw).floor().to_u64()
+    let k_hi = if k_hi0 > half - 2 { half - 2 } else { k_hi0 }
+    let top: f64 = 0.0
+    for k in k_lo..=k_hi { if spec[k] > top { top = spec[k] } }
+    if top <= 1e-12 { return one }
+    let thr = top * 0.0794
+    // local maxima above the threshold, strongest first, separated by 12 Hz or 1.2%, at most 10
+    let ch_f: Vec<f64> = []
+    let ch_m: Vec<f64> = []
+    for k in k_lo..=k_hi {
+        let a = spec[k]
+        if a > spec[k - 1] && a >= spec[k + 1] && a > thr {
+            ch_f.push(k.to_f64() * binw)
+            ch_m.push(a)
+        }
+    }
+    let used: Vec<bool> = Vec.with_capacity(ch_f.len())
+    for _ in 0..ch_f.len() { used.push(false) }
+    let pk_f: Vec<f64> = []
+    while pk_f.len() < 10 {
+        let bi: i64 = -1
+        let bm: f64 = -1.0
+        for i in 0..ch_f.len() {
+            if !used[i] && ch_m[i] > bm {
+                bm = ch_m[i]
+                bi = i.to_i64()
+            }
+        }
+        if bi < 0 { break }
+        let ii = bi.to_u64()
+        used[ii] = true
+        let ok = true
+        for j in 0..pk_f.len() {
+            let d = (ch_f[ii] - pk_f[j]).abs()
+            let sep = if 0.012 * pk_f[j] > 12.0 { 0.012 * pk_f[j] } else { 12.0 }
+            if d < sep { ok = false }
+        }
+        if ok { pk_f.push(ch_f[ii]) }
+    }
+    let np = pk_f.len()
+    if np <= 2 { return one }
+    // sort the accepted partials low to high
+    let hz = pk_f.clone()
+    for a in 0..np {
+        for b in (a + 1)..np {
+            if hz[b] < hz[a] {
+                let t = hz[a]
+                hz[a] = hz[b]
+                hz[b] = t
+            }
+        }
+    }
+    let harm: Vec<f64> = Vec.with_capacity(32)
+    for h in 1..=32u64 { harm.push(h.to_f64()) }
+    let bar: [f64; 5] = [1.0, 2.756, 5.404, 8.933, 13.34]
+    let tuned: [f64; 3] = [1.0, 4.0, 10.0]
+    let xylo: [f64; 3] = [1.0, 3.0, 6.0]
+    let bell: [f64; 14] = [0.5, 1.0, 1.2, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 16.0]
+    let best_c = 0u64
+    let best_f0 = 0.0f64
+    let best_hit: Vec<bool> = Vec.with_capacity(np)
+    for _ in 0..np { best_hit.push(false) }
+    let work: Vec<bool> = Vec.with_capacity(np)
+    for _ in 0..np { work.push(false) }
+    for i in 0..np {
+        let a = hz[i]
+        let c1 = fam_count(hz, a, harm, 0.015, mut work)
+        if c1 > best_c {
+            best_c = c1
+            best_f0 = a
+            for j in 0..np { best_hit[j] = work[j] }
+        }
+        let cb = fam_count(hz, a, bar, 0.015, mut work)
+        if cb > best_c { best_c = cb; best_f0 = a; for j in 0..np { best_hit[j] = work[j] } }
+        let ct = fam_count(hz, a, tuned, 0.015, mut work)
+        if ct > best_c { best_c = ct; best_f0 = a; for j in 0..np { best_hit[j] = work[j] } }
+        let cx = fam_count(hz, a, xylo, 0.015, mut work)
+        if cx > best_c { best_c = cx; best_f0 = a; for j in 0..np { best_hit[j] = work[j] } }
+        for r0 in bell {
+            let f0 = a / r0
+            let c3 = fam_count(hz, f0, bell, 0.02, mut work)
+            if c3 > best_c {
+                best_c = c3
+                best_f0 = f0
+                for j in 0..np { best_hit[j] = work[j] }
+            }
+        }
+    }
+    if best_c == np { return one }
+    let un = np - best_c
+    let mut_two = un >= 2 && best_c >= 2
+    if mut_two {
+        for i in 0..np {
+            if !best_hit[i] && !(hz[i] > 4.0 * best_f0) { mut_two = false }
+        }
+    }
+    let f0r = (best_f0 * 10.0).round() / 10.0
+    if mut_two {
+        let far = 1e9f64
+        for i in 0..np {
+            if !best_hit[i] && hz[i] < far { far = hz[i] }
+        }
+        let ffr = (far * 10.0).round() / 10.0
+        return FamilyGuess { verdict: "two", sure_scale: 0.45f32, note: "unsure pitch: strong partials do not fit one harmonic, bar or bell family - one family sits near ${f0r} Hz and a separate bright group above ${ffr} Hz, which may be two sounds starting together" }
+    }
+    FamilyGuess { verdict: "unclear", sure_scale: 0.6f32, note: "unsure pitch: strong partials do not fit one harmonic, bar or bell family cleanly (best family near ${f0r} Hz)" }
+}
+
+fn envelope_slope(e: [f64], a: u64, b: u64) -> f64 {
+    if b <= a + 3 { return 0.0 }
+    let first = a
+    let sum_t: f64 = 0.0
+    let sum_y: f64 = 0.0
+    let sum_tt: f64 = 0.0
+    let sum_ty: f64 = 0.0
+    let cnt: f64 = 0.0
+    for i in a..b {
+        if e[i] > 1e-9 {
+            let t = (i - first).to_f64() * 0.01
+            let y = 20.0 * e[i].log10()
+            sum_t += t
+            sum_y += y
+            sum_tt += t * t
+            sum_ty += t * y
+            cnt += 1.0
+        }
+    }
+    let den = cnt * sum_tt - sum_t * sum_t
+    if cnt < 3.0 || den.abs() < 1e-12 { return 0.0 }
+    (cnt * sum_ty - sum_t * sum_y) / den
+}
+
+
+// ---- band-limited demodulation and fitting ----
+
+/// Decimation for fitting near frequency f0: low modes need a longer kernel so that the mirror
+/// frequency (at -f0) stays far outside the passband, so they use a lower output rate.
+fn pick_dec(n: u64, f0: f64) -> u64 {
+    let want: u64 = if f0 < 120.0 { 384 } else if f0 < 300.0 { 256 } else if f0 < 800.0 { 128 } else { 64 }
+    let d = want
+    while d > 8 && n < d * 30 { d >>= 1 }
+    d
+}
+
+/// Demodulate the real residual by e^{-i w0 t} and low-pass with a Hann^2 kernel of 8*dec taps,
+/// keeping every dec-th sample. The kernel spans 8*dec samples at every rate.
+fn demodulate(r: [f64], f0: f64, dec: u64) -> CSeq {
+    let n = r.len()
+    let blocks = (n + dec - 1) / dec
+    let re: Vec<f64> = Vec.with_capacity(blocks)
+    let im: Vec<f64> = Vec.with_capacity(blocks)
+    let taps = dec * 8
+    let w0 = TAU * f0 / SRF
+    let kr: Vec<f64> = Vec.with_capacity(taps)
+    let ki: Vec<f64> = Vec.with_capacity(taps)
+    let sumw: f64 = 0.0
+    for j in 0..taps {
+        let h0 = 0.5 - 0.5 * (TAU * (j.to_f64() + 0.5) / taps.to_f64()).cos()
+        let w = h0 * h0
+        let ang = w0 * j.to_f64()
+        let (s, c) = ang.sin_cos()
+        kr.push(w * c)
+        ki.push(-w * s)
+        sumw += w
+    }
+    let rotang = -w0 * dec.to_f64()
+    let (rs, rc) = rotang.sin_cos()
+    let rot_r: f64 = 1.0
+    let rot_i: f64 = 0.0
+    for m in 0..blocks {
+        let base = m * dec
+        let br: f64 = 0.0
+        let bi: f64 = 0.0
+        for j in 0..taps {
+            let idx = base + j
+            if idx < n {
+                let xv = r[idx]
+                br += xv * kr[j]
+                bi += xv * ki[j]
+            }
+        }
+        re.push((br * rot_r - bi * rot_i) / sumw)
+        im.push((br * rot_i + bi * rot_r) / sumw)
+        let nr = rot_r * rc - rot_i * rs
+        rot_i = rot_r * rs + rot_i * rc
+        rot_r = nr
+    }
+    let end = if blocks > 16 { blocks - 8 } else { blocks }
+    CSeq { re, im, dt: dec.to_f64() / SRF, end }
+}
+
+fn corr_power(y: CSeq, sigma: f64, dw: f64) -> f64 {
+    let sr = (-sigma * y.dt).exp()
+    let (ss, cc) = (TAU * dw * y.dt).sin_cos()
+    let step_r = sr * cc
+    let step_i = sr * ss
+    let ur: f64 = 1.0
+    let ui: f64 = 0.0
+    let nr: f64 = 0.0
+    let ni: f64 = 0.0
+    let den: f64 = 0.0
+    for k in 0..y.end {
+        let yr = y.re[k]
+        let yi = y.im[k]
+        nr += yr * ur + yi * ui
+        ni += yi * ur - yr * ui
+        den += ur * ur + ui * ui
+        let tr = ur * step_r - ui * step_i
+        ui = ur * step_i + ui * step_r
+        ur = tr
+    }
+    if den <= 0.0 { return 0.0 }
+    (nr * nr + ni * ni) / den
+}
+
+struct Corr { power: f64, nr: f64, ni: f64, den: f64 }
+
+fn corr_value(y: CSeq, sigma: f64, dw: f64) -> Corr {
+    let sr = (-sigma * y.dt).exp()
+    let (ss, cc) = (TAU * dw * y.dt).sin_cos()
+    let step_r = sr * cc
+    let step_i = sr * ss
+    let ur: f64 = 1.0
+    let ui: f64 = 0.0
+    let nr: f64 = 0.0
+    let ni: f64 = 0.0
+    let den: f64 = 0.0
+    for k in 0..y.end {
+        let yr = y.re[k]
+        let yi = y.im[k]
+        nr += yr * ur + yi * ui
+        ni += yi * ur - yr * ui
+        den += ur * ur + ui * ui
+        let tr = ur * step_r - ui * step_i
+        ui = ur * step_i + ui * step_r
+        ur = tr
+    }
+    let power = if den > 0.0 { (nr * nr + ni * ni) / den } else { 0.0 }
+    Corr { power, nr, ni, den }
+}
+
+fn ln_pos(x: f64) -> f64 {
+    if x < 1e-5 { 1e-5f64.ln() } else { x.ln() }
+}
+
+/// Golden-section search for the decay rate in log space.
+fn opt_sigma(y: CSeq, dw: f64, lo: f64, hi: f64) -> f64 {
+    let a = ln_pos(lo)
+    let b = ln_pos(hi)
+    if b <= a { return a.exp() }
+    let grid = 8u64
+    let bx: f64 = a
+    let bv = corr_power(y, a.exp(), dw)
+    let step = (b - a) / grid.to_f64()
+    for i in 1..=grid {
+        let x = a + step * i.to_f64()
+        let v = corr_power(y, x.exp(), dw)
+        if v > bv {
+            bv = v
+            bx = x
+        }
+    }
+    let glo = if bx - step > a { bx - step } else { a }
+    let ghi = if bx + step < b { bx + step } else { b }
+    let phi = 0.6180339887498949
+    let c = ghi - phi * (ghi - glo)
+    let d = glo + phi * (ghi - glo)
+    let fc = corr_power(y, c.exp(), dw)
+    let fd = corr_power(y, d.exp(), dw)
+    let x0 = glo
+    let x1 = ghi
+    for _ in 0..10u64 {
+        if fc > fd {
+            x1 = d
+            d = c
+            fd = fc
+            c = x1 - phi * (x1 - x0)
+            fc = corr_power(y, c.exp(), dw)
+        } else {
+            x0 = c
+            c = d
+            fc = fd
+            d = x0 + phi * (x1 - x0)
+            fd = corr_power(y, d.exp(), dw)
+        }
+    }
+    (0.5 * (x0 + x1)).exp()
+}
+
+/// Golden-section search for the frequency offset.
+fn opt_dw(y: CSeq, sigma: f64, lo: f64, hi: f64) -> f64 {
+    if hi <= lo { return lo }
+    let grid = 8u64
+    let step = (hi - lo) / grid.to_f64()
+    let bx: f64 = lo
+    let bv = corr_power(y, sigma, lo)
+    for i in 1..=grid {
+        let x = lo + step * i.to_f64()
+        let v = corr_power(y, sigma, x)
+        if v > bv {
+            bv = v
+            bx = x
+        }
+    }
+    let glo = if bx - step > lo { bx - step } else { lo }
+    let ghi = if bx + step < hi { bx + step } else { hi }
+    let phi = 0.6180339887498949
+    let c = ghi - phi * (ghi - glo)
+    let d = glo + phi * (ghi - glo)
+    let fc = corr_power(y, sigma, c)
+    let fd = corr_power(y, sigma, d)
+    let x0 = glo
+    let x1 = ghi
+    for _ in 0..10u64 {
+        if fc > fd {
+            x1 = d
+            d = c
+            fd = fc
+            c = x1 - phi * (x1 - x0)
+            fc = corr_power(y, sigma, c)
+        } else {
+            x0 = c
+            c = d
+            fc = fd
+            d = x0 + phi * (x1 - x0)
+            fd = corr_power(y, sigma, d)
+        }
+    }
+    0.5 * (x0 + x1)
+}
+
+/// Complex response of the demodulation kernel at the fitted decay and frequency offset.
+fn kernel_response(sigma: f64, dw: f64, dec: u64) -> (f64, f64) {
+    let taps = dec * 8
+    let sr = (-sigma / SRF).exp()
+    let w = dw * TAU / SRF
+    let kr: f64 = 0.0
+    let ki: f64 = 0.0
+    let sw: f64 = 0.0
+    let amp_a: f64 = 1.0
+    for j in 0..taps {
+        let h0 = 0.5 - 0.5 * (TAU * (j.to_f64() + 0.5) / taps.to_f64()).cos()
+        let h = h0 * h0
+        let (s, c) = (w * j.to_f64()).sin_cos()
+        kr += h * amp_a * c
+        ki += h * amp_a * s
+        sw += h
+        amp_a *= sr
+    }
+    (kr / sw, ki / sw)
+}
+
+/// Fit one decaying sinusoid near f0 (within +-range Hz) to the decimated view y.
+fn fit_y(y: CSeq, f0: f64, range: f64, dec: u64) -> Fit {
+    let ns = 9u64
+    let nd = 12u64
+    let s_lo = 0.25
+    let s_hi = 230.0
+    let bs: f64 = 1.0
+    let bd: f64 = 0.0
+    let bp: f64 = -1.0
+    for i in 0..ns {
+        let sigma = s_lo * (s_hi / s_lo).pow(i.to_f64() / (ns - 1).to_f64())
+        for j in 0..=nd {
+            let dw = -range + 2.0 * range * j.to_f64() / nd.to_f64()
+            let p = corr_power(y, sigma, dw)
+            if p > bp {
+                bp = p
+                bs = sigma
+                bd = dw
+            }
+        }
+    }
+    let s_step = (s_hi / s_lo).pow(1.0 / (ns - 1).to_f64())
+    let d_step = 2.0 * range / nd.to_f64()
+    let sigma1 = opt_sigma(y, bd, bs / s_step.sqrt(), bs * s_step.sqrt())
+    let dw1 = opt_dw(y, sigma1, clampf(bd - d_step, -range, range), clampf(bd + d_step, -range, range))
+    let sigma2 = opt_sigma(y, dw1, sigma1 / 1.7, sigma1 * 1.7)
+    let dw2 = opt_dw(y, sigma2, clampf(dw1 - d_step * 0.3, -range, range), clampf(dw1 + d_step * 0.3, -range, range))
+    let sigma3 = opt_sigma(y, dw2, sigma2 / 1.4, sigma2 * 1.4)
+    let dw3 = opt_dw(y, sigma3, clampf(dw2 - d_step * 0.08, -range, range), clampf(dw2 + d_step * 0.08, -range, range))
+    let cv = corr_value(y, sigma3, dw3)
+    if cv.den <= 0.0 { return Fit { hz: f0, t60: 1.0, amp: 0.0, phase: 0.0, ok: false } }
+    let (k_re, k_im) = kernel_response(sigma3, dw3, dec)
+    let km = k_re * k_re + k_im * k_im
+    // A mode that dies inside one kernel window cannot be told from a glitch: reject it.
+    if km < 0.04 || sigma3 > 235.0 || sigma3 < 0.02 {
+        return Fit { hz: f0, t60: 1.0, amp: 0.0, phase: 0.0, ok: false }
+    }
+    // real residual: half the amplitude sits at +f and half at -f, so double the fitted phasor
+    let r_re = 2.0 * cv.nr / cv.den
+    let r_im = 2.0 * cv.ni / cv.den
+    let c_re = (r_re * k_re + r_im * k_im) / km
+    let c_im = (r_im * k_re - r_re * k_im) / km
+    let amp = (c_re * c_re + c_im * c_im).sqrt()
+    let phase = c_im.atan2(c_re)
+    let hz = f0 + dw3
+    let t60 = T60_TO_SIGMA / sigma3
+    let ok = finite(hz) && finite(t60) && finite(amp) && finite(phase) && hz > 5.0
+    Fit { hz, t60, amp, phase, ok }
+}
+
+fn fit_mode(r: [f64], f0: f64, range: f64) -> Fit {
+    let n = r.len()
+    let dec = pick_dec(n, f0)
+    if n < dec * 12 {
+        return Fit { hz: f0, t60: 0.2, amp: 0.0, phase: 0.0, ok: false }
+    }
+    let y = demodulate(r, f0, dec)
+    fit_y(y, f0, range, dec)
+}
+
+/// Raised-cosine rise from silence to full level over `rise` seconds.
+pub fn rise_ramp(t: f64, rise: f64) -> f64 {
+    if rise <= 1e-6 || t >= rise { 1.0 } else { 0.5 - 0.5 * (PI * t / rise).cos() }
+}
+
+/// Add (+1) or subtract (-1) one rising, decaying sinusoid from the real residual.
+fn add_mode(mut r: [f64], hz: f64, t60: f64, rise: f64, amp: f64, phase: f64, sign: f64) {
+    if t60 <= 0.0 || t60 > 1e6 || !finite(hz) || !finite(amp) { return }
+    let sigma = T60_TO_SIGMA / t60
+    let w = TAU * hz / SRF
+    let sr = (-sigma / SRF).exp()
+    let (s, c) = w.sin_cos()
+    let cr = sr * c
+    let ci = sr * s
+    let a = amp * sign
+    let (ps, pc) = phase.sin_cos()
+    let zr = a * pc
+    let zi = a * ps
+    let n_rise = if rise > 1e-6 { (rise * SRF).ceil().to_u64() } else { 0u64 }
+    let n = r.len()
+    for i in 0..n {
+        let t = i.to_f64() / SRF
+        let g = if i < n_rise { rise_ramp(t, rise) } else { 1.0 }
+        r[i] += zr * g
+        let nr = zr * cr - zi * ci
+        zi = zr * ci + zi * cr
+        zr = nr
+    }
+}
+
+/// Trimmed trial rise times (seconds) for the onset pass.
+const RISE_TRIALS: [f64; 16] = [0.0005, 0.001, 0.0017, 0.0026, 0.004, 0.0055, 0.0075, 0.010, 0.013, 0.017, 0.022, 0.028, 0.036, 0.046, 0.060, 0.078]
+
+/// Fit the rise time, gain and phase of one mode on the first `n_on` samples of `res` (which holds
+/// this mode plus the leftover of everything else). Returns (rise, gain, phase, explained energy).
+fn fit_mode_rise(res: [f64], m: Mode, n_on: u64) -> (f64, f64, f64, f64) {
+    let sigma = T60_TO_SIGMA / m.t60
+    let w = TAU * m.hz
+    let env: Vec<f64> = Vec.with_capacity(n_on)
+    let cc: Vec<f64> = Vec.with_capacity(n_on)
+    let ss: Vec<f64> = Vec.with_capacity(n_on)
+    for i in 0..n_on {
+        let t = i.to_f64() / SRF
+        env.push((-sigma * t).exp())
+        let (sn, cs) = (w * t).sin_cos()
+        cc.push(cs)
+        ss.push(sn)
+    }
+    let best_e: f64 = -1.0
+    let best_T: f64 = 0.0
+    let best_a: f64 = 0.0
+    let best_b: f64 = 0.0
+    for ti in 0..RISE_TRIALS.len() {
+        let trial = RISE_TRIALS[ti]
+        let ru: f64 = 0.0
+        let rv: f64 = 0.0
+        let uu: f64 = 0.0
+        let uv: f64 = 0.0
+        let vv: f64 = 0.0
+        for i in 0..n_on {
+            let t = i.to_f64() / SRF
+            let rc = if t < trial { 0.5 - 0.5 * (PI * t / trial).cos() } else { 1.0 }
+            let a = env[i] * rc
+            let u = a * cc[i]
+            let v = a * ss[i]
+            let r = res[i]
+            ru += r * u
+            rv += r * v
+            uu += u * u
+            uv += u * v
+            vv += v * v
+        }
+        let det = uu * vv - uv * uv
+        if det <= 1e-30 { continue }
+        let a = (ru * vv - rv * uv) / det
+        let b = (rv * uu - ru * uv) / det
+        let expl = a * ru + b * rv
+        if expl > best_e {
+            best_e = expl
+            best_T = trial
+            best_a = a
+            best_b = b
+        }
+    }
+    // refine around the best trial with four intermediate values
+    if best_T > 0.0 {
+        let lo = if best_T > RISE_TRIALS[0] { best_T * 0.82 } else { best_T * 0.7 }
+        let hi = best_T * 1.22
+        for k in 0..4u64 {
+            let trial = lo + (hi - lo) * (k.to_f64() + 0.5) / 4.0
+            let ru: f64 = 0.0
+            let rv: f64 = 0.0
+            let uu: f64 = 0.0
+            let uv: f64 = 0.0
+            let vv: f64 = 0.0
+            for i in 0..n_on {
+                let t = i.to_f64() / SRF
+                let rc = if t < trial { 0.5 - 0.5 * (PI * t / trial).cos() } else { 1.0 }
+                let a = env[i] * rc
+                let u = a * cc[i]
+                let v = a * ss[i]
+                let r = res[i]
+                ru += r * u
+                rv += r * v
+                uu += u * u
+                uv += u * v
+                vv += v * v
+            }
+            let det = uu * vv - uv * uv
+            if det <= 1e-30 { continue }
+            let a = (ru * vv - rv * uv) / det
+            let b = (rv * uu - ru * uv) / det
+            let expl = a * ru + b * rv
+            if expl > best_e {
+                best_e = expl
+                best_T = trial
+                best_a = a
+                best_b = b
+            }
+        }
+    }
+    let gain = (best_a * best_a + best_b * best_b).sqrt()
+    let phase = (-best_b).atan2(best_a)
+    (best_T, gain, phase, best_e)
+}
+
+/// Learn each strong mode's rise time (and its gain and phase with it) from the onset.
+fn learn_rises(x: [f64], move modes: Vec<Mode>, peak: f64) -> Vec<Mode> {
+    let n = x.len()
+    let n_on0 = (0.16 * SRF).round().to_u64()
+    let n_on = if n < n_on0 { n } else { n_on0 }
+    let nm = modes.len()
+    if nm == 0 { return modes }
+    let gmax: f64 = 0.001 * peak
+    let res: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n { res.push(x[i]) }
+    for k in 0..nm {
+        let m = modes[k]
+        add_mode(mut res, m.hz, m.t60, m.rise, m.gain, m.phase, -1.0)
+    }
+    // candidates: the strongest modes, by gain, up to 40
+    let order: Vec<u64> = Vec.with_capacity(nm)
+    for k in 0..nm { order.push(k) }
+    let i: u64 = 1
+    while i < nm {
+        let v = order[i]
+        let gv = modes[v].gain
+        let j = i
+        while j > 0 && modes[order[j - 1]].gain < gv {
+            order[j] = order[j - 1]
+            j -= 1
+        }
+        order[j] = v
+        i += 1
+    }
+    let n_cand0 = if nm < 40 { nm } else { 40 }
+    let mut_cand = n_cand0
+    let _ = mut_cand
+    let n_cand = n_cand0
+    for pass in 0..2 {
+        for oi in 0..n_cand {
+            let k = order[oi]
+            let m = modes[k]
+            if m.gain < gmax || m.t60 < 0.02 { continue }
+            add_mode(mut res, m.hz, m.t60, m.rise, m.gain, m.phase, 1.0)
+            let (rise, gain, phase, _e) = fit_mode_rise(res, Mode { hz: m.hz, t60: m.t60, gain: m.gain, phase: m.phase, rise: m.rise }, n_on)
+            if finite(rise) && finite(gain) && gain > 0.0 && gain < m.gain * 4.0 + gmax && rise <= 0.1 {
+                modes[k] = Mode { hz: m.hz, t60: m.t60, gain, phase, rise }
+            }
+            let m2 = modes[k]
+            add_mode(mut res, m2.hz, m2.t60, m2.rise, m2.gain, m2.phase, -1.0)
+        }
+    }
+    modes
+}
+
+struct PairOut { j: f64, a1r: f64, a1i: f64, a2r: f64, a2i: f64 }
+
+/// Least-squares fit of two decaying complex exponentials to the demodulated sequence:
+/// y[m] = a1 p1[m] + a2 p2[m], p_k[m] = exp((-s_k + i dw_k) m dt).
+fn pair_eval(y: CSeq, dw1: f64, s1: f64, dw2: f64, s2: f64) -> PairOut {
+    let dt = y.dt
+    let p1r: f64 = 1.0
+    let p1i: f64 = 0.0
+    let p2r: f64 = 1.0
+    let p2i: f64 = 0.0
+    let a1 = (-s1 * dt).exp()
+    let (sn1, cs1) = (TAU * dw1 * dt).sin_cos()
+    let st1r = a1 * cs1
+    let st1i = a1 * sn1
+    let a2 = (-s2 * dt).exp()
+    let (sn2, cs2) = (TAU * dw2 * dt).sin_cos()
+    let st2r = a2 * cs2
+    let st2i = a2 * sn2
+    let b1r: f64 = 0.0
+    let b1i: f64 = 0.0
+    let b2r: f64 = 0.0
+    let b2i: f64 = 0.0
+    let g11: f64 = 0.0
+    let g22: f64 = 0.0
+    let g12r: f64 = 0.0
+    let g12i: f64 = 0.0
+    for k in 0..y.end {
+        let yr = y.re[k]
+        let yi = y.im[k]
+        b1r += yr * p1r + yi * p1i
+        b1i += yi * p1r - yr * p1i
+        b2r += yr * p2r + yi * p2i
+        b2i += yi * p2r - yr * p2i
+        g11 += p1r * p1r + p1i * p1i
+        g22 += p2r * p2r + p2i * p2i
+        g12r += p2r * p1r + p2i * p1i
+        g12i += p2i * p1r - p2r * p1i
+        let n1r = p1r * st1r - p1i * st1i
+        p1i = p1r * st1i + p1i * st1r
+        p1r = n1r
+        let n2r = p2r * st2r - p2i * st2i
+        p2i = p2r * st2i + p2i * st2r
+        p2r = n2r
+    }
+    let det = g11 * g22 - (g12r * g12r + g12i * g12i)
+    if det <= 1e-18 {
+        return PairOut { j: -1.0, a1r: 0.0, a1i: 0.0, a2r: 0.0, a2i: 0.0 }
+    }
+    let a1r = (b1r * g22 - (b2r * g12r - b2i * g12i)) / det
+    let a1i = (b1i * g22 - (b2r * g12i + b2i * g12r)) / det
+    let a2r = (g11 * b2r - (g12r * b1r + g12i * b1i)) / det
+    let a2i = (g11 * b2i - (g12r * b1i - g12i * b1r)) / det
+    let j = a1r * b1r + a1i * b1i + a2r * b2r + a2i * b2i
+    PairOut { j, a1r, a1i, a2r, a2i }
+}
+
+/// Coordinate search for the best two-mode fit, starting from (fa, ta) and (fb, tb).
+fn fit_pair(r: [f64], f_center: f64, fa: f64, ta: f64, fb: f64, tb: f64, max_span: f64) -> (Mode, Mode, bool) {
+    let n = r.len()
+    let dec = pick_dec(n, f_center)
+    if n < dec * 12 {
+        return (Mode { hz: fa, t60: ta, gain: 0.0, phase: 0.0 }, Mode { hz: fb, t60: tb, gain: 0.0, phase: 0.0 }, false)
+    }
+    let y = demodulate(r, f_center, dec)
+    let dw1 = clampf(fa - f_center, -max_span, max_span)
+    let dw2 = clampf(fb - f_center, -max_span, max_span)
+    let ls1 = ln_pos(clampf(T60_TO_SIGMA / ta, 0.25, 230.0))
+    let ls2 = ln_pos(clampf(T60_TO_SIGMA / tb, 0.25, 230.0))
+    let cur = pair_eval(y, dw1, ls1.exp(), dw2, ls2.exp())
+    let hdw: f64 = 0.6
+    let hls: f64 = 0.45
+    let rounds = 16u64
+    for rr in 0..rounds {
+        let scale = 1.0 / 2.0f64.pow(rr.to_f64() * 0.5)
+        let st = hdw * scale
+        let sl = hls * scale
+        // dw1
+        let p0 = pair_eval(y, dw1, ls1.exp(), dw2, ls2.exp())
+        let pm = pair_eval(y, dw1 - st, ls1.exp(), dw2, ls2.exp())
+        let pp = pair_eval(y, dw1 + st, ls1.exp(), dw2, ls2.exp())
+        if pm.j >= p0.j && pm.j >= pp.j {
+            cur = pm
+            dw1 = clampf(dw1 - st, -max_span, max_span)
+        } else if pp.j > p0.j {
+            cur = pp
+            dw1 = clampf(dw1 + st, -max_span, max_span)
+        } else {
+            cur = p0
+        }
+        // dw2
+        let p0b = pair_eval(y, dw1, ls1.exp(), dw2, ls2.exp())
+        let pmb = pair_eval(y, dw1, ls1.exp(), dw2 - st, ls2.exp())
+        let ppb = pair_eval(y, dw1, ls1.exp(), dw2 + st, ls2.exp())
+        if pmb.j >= p0b.j && pmb.j >= ppb.j {
+            cur = pmb
+            dw2 = clampf(dw2 - st, -max_span, max_span)
+        } else if ppb.j > p0b.j {
+            cur = ppb
+            dw2 = clampf(dw2 + st, -max_span, max_span)
+        } else {
+            cur = p0b
+        }
+        // decay 1
+        let p0c = pair_eval(y, dw1, ls1.exp(), dw2, ls2.exp())
+        let pmc = pair_eval(y, dw1, (ls1 - sl).exp(), dw2, ls2.exp())
+        let ppc = pair_eval(y, dw1, (ls1 + sl).exp(), dw2, ls2.exp())
+        if pmc.j >= p0c.j && pmc.j >= ppc.j {
+            cur = pmc
+            ls1 = clampf(ls1 - sl, ln_pos(0.25), ln_pos(230.0))
+        } else if ppc.j > p0c.j {
+            cur = ppc
+            ls1 = clampf(ls1 + sl, ln_pos(0.25), ln_pos(230.0))
+        } else {
+            cur = p0c
+        }
+        // decay 2
+        let p0d = pair_eval(y, dw1, ls1.exp(), dw2, ls2.exp())
+        let pmd = pair_eval(y, dw1, ls1.exp(), dw2, (ls2 - sl).exp())
+        let ppd = pair_eval(y, dw1, ls1.exp(), dw2, (ls2 + sl).exp())
+        if pmd.j >= p0d.j && pmd.j >= ppd.j {
+            cur = pmd
+            ls2 = clampf(ls2 - sl, ln_pos(0.25), ln_pos(230.0))
+        } else if ppd.j > p0d.j {
+            cur = ppd
+            ls2 = clampf(ls2 + sl, ln_pos(0.25), ln_pos(230.0))
+        } else {
+            cur = p0d
+        }
+    }
+    let s1 = ls1.exp()
+    let s2 = ls2.exp()
+    let out = pair_eval(y, dw1, s1, dw2, s2)
+    let (k1r, k1i) = kernel_response(s1, dw1, dec)
+    let (k2r, k2i) = kernel_response(s2, dw2, dec)
+    let km1 = k1r * k1r + k1i * k1i
+    let km2 = k2r * k2r + k2i * k2i
+    if km1 < 0.04 || km2 < 0.04 || out.j <= 0.0 || s1 > 235.0 || s2 > 235.0 || s1 < 0.02 || s2 < 0.02 {
+        return (Mode { hz: fa, t60: ta, gain: 0.0, phase: 0.0 }, Mode { hz: fb, t60: tb, gain: 0.0, phase: 0.0 }, false)
+    }
+    // real residual: the phasor at +f is half the amplitude
+    let a1r = 2.0 * out.a1r
+    let a1i = 2.0 * out.a1i
+    let a2r = 2.0 * out.a2r
+    let a2i = 2.0 * out.a2i
+    let c1r = (a1r * k1r + a1i * k1i) / km1
+    let c1i = (a1i * k1r - a1r * k1i) / km1
+    let c2r = (a2r * k2r + a2i * k2i) / km2
+    let c2i = (a2i * k2r - a2r * k2i) / km2
+    let g1 = (c1r * c1r + c1i * c1i).sqrt()
+    let g2 = (c2r * c2r + c2i * c2i).sqrt()
+    let p1 = c1i.atan2(c1r)
+    let p2 = c2i.atan2(c2r)
+    let hz1 = f_center + dw1
+    let hz2 = f_center + dw2
+    let t1 = T60_TO_SIGMA / s1
+    let t2 = T60_TO_SIGMA / s2
+    let ok = finite(hz1) && finite(hz2) && finite(t1) && finite(t2) && finite(g1) && finite(g2) && (hz1 - hz2).abs() > 0.15
+    (Mode { hz: hz1, t60: t1, gain: g1, phase: p1 }, Mode { hz: hz2, t60: t2, gain: g2, phase: p2 }, ok)
+}
+
+
+// ---- spectra and peaks ----
+
+fn spectrum_hann(r: [f64], nw: u64, nfft: u64) -> Vec<f64> {
+    let re: Vec<f64> = Vec.filled(nfft, 0.0)
+    let im: Vec<f64> = Vec.filled(nfft, 0.0)
+    let den = if nw > 1 { (nw - 1).to_f64() } else { 1.0 }
+    for i in 0..nw {
+        let h = 0.5 - 0.5 * (TAU * i.to_f64() / den).cos()
+        re[i] = r[i] * h * h
+        im[i] = 0.0
+    }
+    fft(mut re, mut im, false)
+    let half = nfft / 2 + 1
+    let out: Vec<f64> = Vec.with_capacity(half)
+    for k in 0..half { out.push((re[k] * re[k] + im[k] * im[k]).sqrt()) }
+    out
+}
+
+fn top_peaks(spec: [f64], nfft: u64, thresh: f64, keep: u64) -> Vec<Peak> {
+    let top: Vec<Peak> = Vec.with_capacity(keep)
+    let binw = SRF / nfft.to_f64()
+    let kmin = (20.0 / binw).floor().to_u64()
+    let half = nfft / 2
+    let k_hi_f = (20000.0 / binw).floor()
+    let kmax = if k_hi_f > (half - 2).to_f64() { half - 2 } else { k_hi_f.to_u64() }
+    let k: u64 = kmin
+    while k <= kmax && k >= 1 {
+        let a = spec[k]
+        if a > thresh && a > spec[k - 1] && a >= spec[k + 1] {
+            // parabolic interpolation on log magnitudes
+            let l0 = (spec[k - 1] + 1e-30).ln()
+            let l1 = (a + 1e-30).ln()
+            let l2 = (spec[k + 1] + 1e-30).ln()
+            let den = l0 - 2.0 * l1 + l2
+            let delta = if den.abs() > 1e-12 { clampf(0.5 * (l0 - l2) / den, -0.5, 0.5) } else { 0.0 }
+            let hz = (k.to_f64() + delta) * binw
+            if top.len() < keep {
+                top.push(Peak { hz, mag: a })
+                let j = top.len() - 1
+                bubble_up(mut top, j)
+            } else if a > top[keep - 1].mag {
+                top[keep - 1] = Peak { hz, mag: a }
+                bubble_up(mut top, keep - 1)
+            }
+        }
+        k += 1
+    }
+    top
+}
+
+fn bubble_up(mut top: Vec<Peak>, from: u64) {
+    let j = from
+    while j > 0 && top[j].mag > top[j - 1].mag {
+        let t = top[j]
+        top[j] = top[j - 1]
+        top[j - 1] = t
+        j -= 1
+    }
+}
+
+struct Cand { hz: f64, score: f64 }
+
+/// Peaks of the residual from two views: a 0.5 s window (slow modes, good frequency accuracy)
+/// and a 0.15 s window (fast modes that die before the long window opens). Ranked by amplitude estimate.
+/// `peak` is the original signal's peak: candidates must promise at least about -60 dB of it.
+fn detect_peaks(residual: [f64], n: u64, peak: f64, keep: u64) -> Vec<Peak> {
+    let cands: Vec<Cand> = Vec.with_capacity(64)
+    let floor = peak * 1.2e-4
+    for view in 0..2u64 {
+        let nw0 = if view == 0 { 24000 } else { 7200 }
+        let nw = if n > nw0 { nw0 } else { n }
+        if nw < 512 { continue }
+        let raw_fft = next_pow2(if 2 * nw > 65536 { 2 * nw } else { 65536 })
+        let nfft = if raw_fft > (1u64 << 20) { 1u64 << 20 } else { raw_fft }
+        let spec = spectrum_hann(residual, nw, nfft)
+        let thresh = floor * nw.to_f64()
+        let peaks = top_peaks(spec, nfft, thresh, 12)
+        for pk in peaks {
+            let score = pk.mag / nw.to_f64()
+            if score <= 0.0 { continue }
+            let found = false
+            for i in 0..cands.len() {
+                if (cands[i].hz - pk.hz).abs() < 0.5 {
+                    if score > cands[i].score { cands[i] = Cand { hz: pk.hz, score } }
+                    found = true
+                    break
+                }
+            }
+            if !found { cands.push(Cand { hz: pk.hz, score }) }
+        }
+    }
+    let nc = cands.len()
+    let i: u64 = 1
+    while i < nc {
+        let v = cands[i]
+        let j = i
+        while j > 0 && cands[j - 1].score < v.score {
+            cands[j] = cands[j - 1]
+            j -= 1
+        }
+        cands[j] = v
+        i += 1
+    }
+    let out: Vec<Peak> = Vec.with_capacity(keep)
+    for i in 0..nc {
+        if i >= keep { break }
+        out.push(Peak { hz: cands[i].hz, mag: cands[i].score })
+    }
+    out
+}
+
+// ---- attack noise ----
+
+fn band_bins(center: f64, ratio: f64, nfft: u64) -> (u64, u64) {
+    let binw = SRF / nfft.to_f64()
+    let lo = center / ratio.sqrt()
+    let hi = center * ratio.sqrt()
+    let k0 = (lo / binw).ceil().to_u64()
+    let k1 = (hi / binw).floor().to_u64()
+    let half = nfft / 2
+    let a = if k0 < 1 { 1 } else { k0 }
+    let b = if k1 > half - 1 { half - 1 } else { k1 }
+    (a, b)
+}
+
+fn hann_energy(nfft: u64) -> f64 {
+    let s: f64 = 0.0
+    let den = if nfft > 1 { (nfft - 1).to_f64() } else { 1.0 }
+    for i in 0..nfft {
+        let w = 0.5 - 0.5 * (TAU * i.to_f64() / den).cos()
+        s += w * w
+    }
+    s
+}
+
+/// Per-band RMS envelopes of the residual for the whole analysed sound: 24 log bands, at least
+/// 5 ms per point and at most NOISE_MAX_POINTS points (about 25 ms for a 6 s sound). Each band/frame
+/// is weighted by its spectral flatness so only the dense, noise-like part of the residual is kept:
+/// clear peaks and mismatched ringing are left to the modes, dense gong-like clouds become a bed.
+fn learn_noise(residual: [f64], ref_amp: f64) -> (Vec<NoiseBand>, f64) {
+    let n = residual.len()
+    let nb = NOISE_BANDS
+    let ratio = noise_ratio()
+    let hop_min = (NOISE_DT * SRF).round().to_u64()
+    let raw_min = (n + hop_min - 1) / hop_min
+    let hop = if raw_min <= NOISE_MAX_POINTS { hop_min } else { (n + NOISE_MAX_POINTS - 1) / NOISE_MAX_POINTS }
+    let hop = if hop < 1 { 1 } else { hop }
+    let raw_frames = (n + hop - 1) / hop
+    let frames = if raw_frames < NOISE_POINTS { if raw_frames < 1 { 1 } else { raw_frames } } else { if raw_frames > NOISE_MAX_POINTS { NOISE_MAX_POINTS } else { raw_frames } }
+    let envs: Vec<Vec<f64>> = Vec.with_capacity(nb)
+    for _ in 0..nb { envs.push(Vec.filled(frames, 0.0)) }
+    let nfft = 4096u64
+    let w2 = hann_energy(nfft)
+    let scale = 2.0 / (nfft.to_f64() * w2)
+    let re: Vec<f64> = Vec.filled(nfft, 0.0)
+    let im: Vec<f64> = Vec.filled(nfft, 0.0)
+    let w: Vec<f64> = Vec.with_capacity(nfft)
+    let den = (nfft - 1).to_f64()
+    for i in 0..nfft { w.push(0.5 - 0.5 * (TAU * i.to_f64() / den).cos()) }
+    let half = nfft / 2
+    for m in 0..frames {
+        let base = m.to_i64() * hop.to_i64() - (nfft / 2).to_i64()
+        let ni = n.to_i64()
+        for i in 0..nfft {
+            let idx = base + i.to_i64()
+            if idx >= 0 && idx < ni {
+                re[i] = residual[idx.to_u64()] * w[i]
+            } else {
+                re[i] = 0.0
+            }
+            im[i] = 0.0
+        }
+        fft(mut re, mut im, false)
+        for b in 0..nb {
+            let (k0, k1) = band_bins(noise_center(b), ratio, nfft)
+            if k1 < k0 || k0 > half - 1 { continue }
+            let kk1 = if k1 > half - 1 { half - 1 } else { k1 }
+            let pw: f64 = 0.0
+            let logs: f64 = 0.0
+            let cnt = (kk1 - k0 + 1).to_f64()
+            for k in k0..=kk1 {
+                let p = re[k] * re[k] + im[k] * im[k]
+                pw += p
+                logs += (p + 1e-30).ln()
+            }
+            let amp = (pw * scale).sqrt()
+            let ar = pw / cnt
+            let flat = if ar > 1e-30 { (logs / cnt).exp() / ar } else { 0.0 }
+            let wgt = clamp01((flat - 0.02) / 0.13)
+            envs[b][m] = amp * wgt.sqrt()
+        }
+    }
+    let out: Vec<NoiseBand> = Vec.with_capacity(nb)
+    let tiny = ref_amp * 1e-4
+    for b in 0..nb {
+        let src = envs[b]
+        let mx: f64 = 0.0
+        for v in src { if v > mx { mx = v } }
+        let env: Vec<f32> = Vec.with_capacity(frames)
+        for v in src {
+            let val = if mx < tiny || !finite(v) { 0.0 } else { v }
+            env.push(val.to_f32())
+        }
+        out.push(NoiseBand { hz: noise_center(b), env })
+    }
+    (out, hop.to_f64() / SRF)
+}
+
+fn modes_by_hz(move modes: Vec<Mode>) -> Vec<Mode> {
+    let n = modes.len()
+    let i: u64 = 1
+    while i < n {
+        let v = modes[i]
+        let j = i
+        while j > 0 && modes[j - 1].hz > v.hz {
+            modes[j] = modes[j - 1]
+            j -= 1
+        }
+        modes[j] = v
+        i += 1
+    }
+    modes
+}
+
+// ---- struck ----
+/// Learn a struck body: modes and attack noise of a mono 48 kHz recording.
+pub fn learn_struck(mono: [f32], name: str, source: str, licence: str, sure: f32) -> Body fails { CaptureError } {
+    let n0 = mono.len()
+    if n0 < 2400 {
+        fail .Fail { text: "the recording is too short to learn from: 0.05 s or more is needed" }
+    }
+    let x0: Vec<f64> = Vec.with_capacity(n0)
+    for v in mono {
+        let d = if finite32(v) { v.to_f64() } else { 0.0 }
+        x0.push(d)
+    }
+    let mean: f64 = 0.0
+    for v in x0 { mean += v }
+    let mean = mean / n0.to_f64()
+    for i in 0..n0 { x0[i] -= mean }
+    // onset: where the sound's energy really starts (quiet rumble before is skipped), keeping 2 ms before
+    let start = onset_sample(mono)
+    let maxlen = (ANALYSIS_SECONDS * SRF).round().to_u64()
+    let avail = n0 - start
+    let n = if avail > maxlen { maxlen } else { avail }
+    if n < 2400 {
+        fail .Fail { text: "the recording has less than 0.05 s of sound: too short to learn from" }
+    }
+    let residual: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n { residual.push(x0[start + i]) }
+    let peak: f64 = 0.0
+    for v in residual { if v.abs() > peak { peak = v.abs() } }
+    if peak < 1e-5 {
+        fail .Fail { text: "the recording is silent: there is no sound to learn from" }
+    }
+    let x_orig = residual.clone()
+    let ref_amp = peak
+    let amp_min = peak * db_to_lin(-44.0)
+    let amp_min2: f64 = 1e-4
+    let modes: Vec<Mode> = []
+    let rounds: u64 = 0
+    while rounds < MAX_MODES && modes.len() < MAX_MODES {
+        // One new mode per round: after subtracting it the residual is viewed again, so its leakage
+        // and leftover never pose as other modes.
+        let peaks = detect_peaks(residual, n, peak, 24)
+        if peaks.len() == 0 { break }
+        let added: u64 = 0
+        for pk in peaks {
+            if modes.len() >= MAX_MODES { break }
+            let floor = if modes.len() > 0 { amp_min2 } else { amp_min }
+            // Is this peak close to a mode already kept? Then it may be the other half of a close
+            // pair (or just leftover): try a joint two-mode fit with that mode put back in.
+            let near = -1i64
+            for j in 0..modes.len() {
+                let d = (modes[j].hz - pk.hz).abs()
+                if d < 6.0 && (near < 0 || d < (modes[near.to_u64()].hz - pk.hz).abs()) { near = j.to_i64() }
+            }
+            if near >= 0 {
+                let k = near.to_u64()
+                let m = modes[k]
+                if (m.hz - pk.hz).abs() < 0.5 { continue }
+                add_mode(mut residual, m.hz, m.t60, m.rise, m.gain, m.phase, 1.0)
+                let fc = 0.5 * (m.hz + pk.hz)
+                let (pa, pb, okp) = fit_pair(residual, fc, m.hz, m.t60, pk.hz, m.t60, 8.0)
+                if okp && pa.gain > floor * 0.6 && pb.gain > floor * 0.6 && pa.gain < ref_amp * 2.0 && pb.gain < ref_amp * 2.0 {
+                    // replace the old mode by the pair
+                    let last = modes.len() - 1
+                    modes[k] = modes[last]
+                    let dropped = modes.pop() catch { _ => m }
+                    let _ = dropped
+                    let ta = clampf(pa.t60, MODE_T60_MIN, 1000.0)
+                    let tb = clampf(pb.t60, MODE_T60_MIN, 1000.0)
+                    modes.push(Mode { hz: pa.hz, t60: ta, gain: pa.gain, phase: pa.phase })
+                    modes.push(Mode { hz: pb.hz, t60: tb, gain: pb.gain, phase: pb.phase })
+                    add_mode(mut residual, pa.hz, ta, 0.0, pa.gain, pa.phase, -1.0)
+                    add_mode(mut residual, pb.hz, tb, 0.0, pb.gain, pb.phase, -1.0)
+                    let fl = (if pa.gain > pb.gain { pa.gain } else { pb.gain }) * db_to_lin(-44.0)
+                    if fl > amp_min2 { amp_min2 = fl }
+                    added = 1
+                    break
+                } else {
+                    // not a pair: undo the put-back and try the next candidate peak
+                    add_mode(mut residual, m.hz, m.t60, m.rise, m.gain, m.phase, -1.0)
+                    continue
+                }
+            }
+            let f = fit_mode(residual, pk.hz, 3.0)
+            if !f.ok || f.amp < floor || f.amp > ref_amp * 2.0 { continue }
+            let t60 = clampf(f.t60, MODE_T60_MIN, 1000.0)
+            modes.push(Mode { hz: f.hz, t60, gain: f.amp, phase: f.phase })
+            if modes.len() == 1 {
+                let fl = f.amp * db_to_lin(-44.0)
+                if fl > amp_min2 { amp_min2 = fl }
+            }
+            add_mode(mut residual, f.hz, t60, 0.0, f.amp, f.phase, -1.0)
+            added = 1
+            break
+        }
+        if added == 0 { break }
+        rounds += 1
+    }
+    // Refine every mode against the others: moderately first, then narrow to polish.
+    for sweep in 0..3u64 {
+        let range = if sweep == 0 { 0.5 } else if sweep == 1 { 0.25 } else { 0.12 }
+        for k in 0..modes.len() {
+            let m = modes[k]
+            add_mode(mut residual, m.hz, m.t60, m.rise, m.gain, m.phase, 1.0)
+            let f = fit_mode(residual, m.hz, range)
+            if f.ok && (f.hz - m.hz).abs() <= range * 1.01 && f.amp > amp_min * 0.4 && f.amp < m.gain * 8.0 + amp_min {
+                modes[k] = Mode { hz: f.hz, t60: clampf(f.t60, MODE_T60_MIN, 1000.0), gain: f.amp, phase: f.phase, rise: m.rise }
+            }
+            let m2 = modes[k]
+            add_mode(mut residual, m2.hz, m2.t60, m2.rise, m2.gain, m2.phase, -1.0)
+        }
+    }
+    let modes = learn_rises(x_orig, move modes, peak)
+    let modes = modes_by_hz(move modes)
+    // root: frequency of the most energetic mode
+    let root = if modes.len() > 0 {
+        let best_e: f64 = -1.0
+        let best_f: f64 = 440.0
+        for m in modes {
+            let e = m.gain * m.gain * (if m.t60 < 4.0 { m.t60 } else { 4.0 })
+            if e > best_e {
+                best_e = e
+                best_f = m.hz
+            }
+        }
+        midi_of(best_f)
+    } else { 60.0 }
+    // put the residual back together with the final modes (rises included) for the attack noise
+    for i in 0..n { residual[i] = x_orig[i] }
+    for m in modes { add_mode(mut residual, m.hz, m.t60, m.rise, m.gain, m.phase, -1.0) }
+    let (noise, noise_dt) = learn_noise(residual, ref_amp)
+    Body { name: name.clone(), kind: "struck", root, source: source.clone(), licence: licence.clone(), sure, modes, noise, noise_dt, held: .None, dense: true, hits: count_attacks(mono), pitch_sure: pitch_sure_of(mono) }
+}
+
+/// How clear the pitch is, 0..1, judged from whether the strong partials fit one harmonic, bar or
+/// bell family. Kept apart from `sure` so a single inharmonic hit (anvil, gong) can be one hit with
+/// an unclear pitch instead of "several sounds at once".
+pub fn pitch_sure_of(mono: [f32]) -> f32 {
+    let fam = partial_family_verdict(mono)
+    if fam.verdict == "one" { return 0.95f32 }
+    if fam.verdict == "two" { return 0.30f32 }
+    0.45f32
+}
+
+/// Number of separate attacks in a recording: 10 ms blocks whose level more than doubles the loudest
+/// of the previous 200 ms (and is 2% of the loudest block above it) and reaches 30% of the loudest
+/// block, at least 150 ms apart.
+pub fn count_attacks(mono: [f32]) -> u64 {
+    let n = mono.len()
+    let bl = 480u64
+    let nb = n / bl
+    if nb < 4 { return 1 }
+    let env: Vec<f64> = Vec.with_capacity(nb)
+    for i in 0..nb {
+        let s: f64 = 0.0
+        for j in 0..bl {
+            let v = mono[i * bl + j].to_f64()
+            s += v * v
+        }
+        env.push((s / bl.to_f64()).sqrt())
+    }
+    let emax: f64 = 0.0
+    for v in env { if v > emax { emax = v } }
+    if emax <= 1e-9 { return 0 }
+    let count: u64 = 0
+    let last: i64 = -1000
+    for i in 0..nb {
+        let lo = if i > 20 { i - 20 } else { 0 }
+        let pm: f64 = 0.0
+        for j in lo..i { if env[j] > pm { pm = env[j] } }
+        if env[i] > 2.0 * pm + 0.02 * emax && env[i] > 0.3 * emax && i.to_i64() - last >= 15 {
+            count += 1
+            last = i.to_i64()
+        }
+    }
+    count
+}
+
+pub fn learn(mono: [f32], req: LearnRequest) -> Body fails { CaptureError } {
+    let attacks = count_attacks(mono)
+    if attacks >= 2 {
+        fail .Fail { text: "this recording has ${attacks} separate attacks: it is more than one sound, so learn one hit or one note at a time" }
+    }
+    let auto = req.kind == "" || req.kind == "auto" || req.kind == "guess"
+    let g = guess_kind(mono)
+    let kind = if auto { g.kind.clone() } else { req.kind.clone() }
+    if kind != "struck" && kind != "held" {
+        fail .Fail { text: "unknown kind '${kind}': use struck or held" }
+    }
+    let sure = if auto { g.sure } else { 1.0f32 }
+    if kind == "held" {
+        return learn_held(mono, req.name.clone(), req.source.clone(), req.licence.clone(), sure.clone())?
+    }
+    learn_struck(mono, req.name, req.source, req.licence, sure)?
+}
+
+/// The part of a recording that learning uses: from 2 ms before the onset, at most 6 s.
+pub fn trimmed_span(mono: [f32]) -> (u64, u64) {
+    let n = mono.len()
+    if n == 0 { return (0, 0) }
+    let start = onset_sample(mono)
+    let avail = n - start
+    let maxlen = (ANALYSIS_SECONDS * SRF).round().to_u64()
+    let len = if avail > maxlen { maxlen } else { avail }
+    (start, len)
+}
+
+/// The rebuild difference that `learn` prints: the learned body played at its root, at velocity 0.7,
+/// for as long as the analysed part of the recording, compared with that part at the same loudness.
+pub fn rebuilt_difference(b: Body, mono: [f32]) -> f64 {
+    let (start, n) = trimmed_span(mono)
+    if n < 64 { return 0.0 }
+    let orig = mono[start..start + n]
+    let secs = n.to_f64() / SRF
+    let st = note(b, b.root.to_f32(), 0.7f32, secs.to_f32(), Change.plain())
+    let rb: Vec<f32> = Vec.with_capacity(n)
+    for i in 0..n {
+        if i < st.left.len() {
+            rb.push((st.left[i] + st.right[i]) * 0.5)
+        } else {
+            rb.push(0.0)
+        }
+    }
+    spectrogram_diff(orig, rb)
+}
+

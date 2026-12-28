@@ -1,0 +1,68 @@
+/// Dirt: an even-tempered overload in parallel. A part stays as it is, with a saturated copy of
+/// itself added beside it: tanh((1 + 6 dirt) x + 0.25), the 0.25 bias making the swing lopsided so
+/// even harmonics appear as well as odd (the tanh(0.25) offset is taken out first so silence stays
+/// silent and nothing clicks), high-passed at 30 Hz and low-passed at 5 kHz. The mix is trimmed by
+/// one gain so the part's loudness stays where it was (within 1.5 dB, in fact level with the dry part).
+namespace engine.dirt
+
+const HP_HZ: f32 = 30.0
+const LP_HZ: f32 = 5000.0
+const BIAS: f32 = 0.25
+
+priv fn tanh_f(x: f32) -> f32 {
+    if x > 9.0 { 1.0 } else if x < -9.0 { -1.0 } else {
+        let e = (2.0 * x).exp()
+        (e - 1.0) / (e + 1.0)
+    }
+}
+
+/// The filtered saturated copy of `x` (n samples) written to `out`.
+priv fn overload(mut out: [f32], x: [f32], n: u64, drive: f32, tb: f32) {
+    let ah = 1.0 - (-engine.mathx.TAU * HP_HZ / engine.mathx.SRF).exp()
+    let al = 1.0 - (-engine.mathx.TAU * LP_HZ / engine.mathx.SRF).exp()
+    let hl1: f32 = 0.0
+    let hl2: f32 = 0.0
+    let lp1: f32 = 0.0
+    let lp2: f32 = 0.0
+    for i in 0..n {
+        let s = tanh_f(drive * x[i] + BIAS) - tb
+        // High-pass at 30 Hz: two one-poles subtracted from the signal, 12 dB an octave.
+        hl1 += ah * (s - hl1)
+        let h1 = s - hl1
+        hl2 += ah * (h1 - hl2)
+        let h2 = h1 - hl2
+        // Low-pass at 5 kHz: two one-poles, 12 dB an octave.
+        lp1 += al * (h2 - lp1)
+        lp2 += al * (lp1 - lp2)
+        out[i] = lp2
+    }
+}
+
+/// Apply `amount` (0..1) of dirt in place to a stereo part. 0 leaves every sample untouched.
+pub fn apply(mut left: [f32], mut right: [f32], amount: f32) {
+    let d = engine.mathx.clamp(amount, 0.0, 1.0)
+    if d <= 0.0 { return }
+    let n = if left.len() < right.len() { left.len() } else { right.len() }
+    if n == 0 { return }
+    let l0 = engine.measure.k_rms_db(left[0..n], right[0..n])
+    if !(l0 > -190.0) { return }
+    let drive = 1.0 + 6.0 * d
+    let tb = tanh_f(BIAS)
+    let wl: Vec<f32> = Vec.filled(n, 0.0)
+    let wr: Vec<f32> = Vec.filled(n, 0.0)
+    overload(mut wl.view_of_mut(), left, n, drive, tb)
+    overload(mut wr.view_of_mut(), right, n, drive, tb)
+    for i in 0..n {
+        left[i] += d * wl[i]
+        right[i] += d * wr[i]
+    }
+    // One gain keeps the mixed part's loudness where the dry part's was.
+    let l1 = engine.measure.k_rms_db(left[0..n], right[0..n])
+    if l1 > -190.0 {
+        let g = engine.mathx.exp10((l0 - l1) / 20.0)
+        for i in 0..n {
+            left[i] *= g
+            right[i] *= g
+        }
+    }
+}

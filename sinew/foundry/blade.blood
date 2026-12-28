@@ -1,0 +1,481 @@
+/// Steel blade, edge chatter and the small sounds a place is made of.
+/// - `chatter`: the edge does not meet once; a burst of Hanning contact pulses a few ms apart.
+/// - `blade` body: a steel bar held at one end: bending modes (square) and twisting modes (even), each mode a
+///   close pair (two-stage decay: most of it gone in ~50 ms, a small part ringing 0.3..0.6 s).
+/// - `rub`: stick-slip draw through a moving resonance (a blade scraped along another).
+/// - `whoosh`: a passing band of air (arrow, swing, gust).
+/// - `noise`: filtered noise burst or bed (crack, snap, hiss, gated rattle).
+/// - `pops`: many small chirped pops (wet flesh, drips, bubbles).
+/// - `partials`: a handful of damped sine partials (clang, ring, wooden modes).
+/// - `thump`: a damped sine whose pitch drops or climbs, with optional waver or buzz (thud, tone, shiver).
+namespace foundry
+
+// ---------------------------------------------------------------------------
+// helpers shared by the new sources
+
+priv fn peak_norm(mut x: [f32], target: f32) {
+    let pk: f32 = 0.0
+    for i in 0..x.len() {
+        let a = x[i].abs()
+        if a > pk { pk = a }
+    }
+    if pk > 1e-9 {
+        let g = target / pk
+        for i in 0..x.len() { x[i] *= g }
+    }
+}
+
+priv fn rng_normal(mut rng: Rng) -> f32 {
+    // variance-1, bounded: sum of three uniform bipolars (each variance 1/3)
+    let a = rng.bip()
+    let b = rng.bip()
+    let c = rng.bip()
+    a + b + c
+}
+
+// ---------------------------------------------------------------------------
+// chatter: contact pulses
+
+pub fn exc_chatter(cfg: ChatterCfg, n: u64, laws: Laws, mut rng: Rng, vary: f32, mut out: [f32]) {
+    let _ = laws
+    let count = cfg.count
+    let spread = maxf(cfg.spread.at(0.0) * (1.0 + vary * 0.45 * rng.bip()), 0.0002)
+    let width = clampf(cfg.width.at(0.0) * (1.0 + vary * 0.25 * rng.bip()), 0.00003, 0.02)
+    let w0 = maxf((width * SRF).round(), 1.0).to_u64()
+    let plen = 2 * w0 + 1
+    // contact times: one at 0, then `count` exponential gaps (sorted)
+    let ts: Vec<f32> = []
+    ts.push(0.0)
+    let acc: f32 = 0.0
+    for _c in 0..count {
+        let u = clampf(rng.unit(), 0.0000001, 0.999999)
+        acc += -u.ln() * spread
+        ts.push(acc)
+    }
+    for i in 1..ts.len() {
+        let key = ts[i]
+        let j = i
+        while j > 0 && ts[j - 1] > key {
+            ts[j] = ts[j - 1]
+            j -= 1
+        }
+        ts[j] = key
+    }
+    // Hanning pulse, unit area
+    let u: Vec<f32> = Vec.filled(plen, 0.0)
+    let usum: f32 = 0.0
+    for j in 0..plen {
+        let v = 0.5 - 0.5 * (TAU * j.to_f32() / (2 * w0).to_f32()).cos()
+        u[j] = v
+        usum += v
+    }
+    if usum > 1e-9 {
+        for j in 0..plen { u[j] /= usum }
+    }
+    for i in 0..ts.len() {
+        let amp = rng.range(0.45, 1.0) * if i == 0 { 0.8 } else { 1.0 }
+        let k0 = (ts[i] * SRF).round().to_u64()
+        if k0 < n {
+            let cnt = if k0 + plen < n { plen } else { n - k0 }
+            for j in 0..cnt { out[k0 + j] += u[j] * amp }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// blade: bending (square) and twisting (linear) modes, each a close pair, two-stage decay
+
+struct BladeTable { freq: Vec<f32>, amp: Vec<f32>, dec: Vec<f32> }
+
+priv fn build_blade(f1: f32, damp: f32, cfg: BladeCfg, mut rng: Rng, mean_pitch: f32) -> BladeTable {
+    let freq: Vec<f32> = []
+    let amp: Vec<f32> = []
+    let dec: Vec<f32> = []
+    let lo = cfg.lo.at(0.0)
+    let hi = minf(cfg.hi.at(0.0), 19500.0)
+    let peak = maxf(cfg.peak.at(0.0), 50.0)
+    let twist = cfg.twist.at(0.0)
+    let want = cfg.modes
+    // the bending family and the twisting family, in the sketch's order
+    let cand: Vec<f32> = []
+    let k: u32 = 1
+    while k < 40 && cand.len() < want {
+        let r = (k.to_f32() + 0.5) / 1.5
+        let f = f1 * r * r
+        if f > lo && f < hi { cand.push(f * rng.range(0.985, 1.015)) }
+        k += 1
+    }
+    k = 1
+    while k < 16 && cand.len() < want {
+        let f = f1 * twist * k.to_f32()
+        if f > lo && f < hi { cand.push(f * rng.range(0.985, 1.015)) }
+        k += 1
+    }
+    let plo = cfg.pair_lo.at(0.0)
+    let phi = maxf(cfg.pair_hi.at(0.0), plo)
+    let fast = maxf(cfg.fast.at(0.0), 0.01)
+    let slow = maxf(cfg.slow.at(0.0), 0.05)
+    let fmix = cfg.fast_mix.at(0.0)
+    let smix = cfg.slow_mix.at(0.0)
+    for c in 0..cand.len() {
+        let f = cand[c] * mean_pitch
+        if f < 20.0 || f > 19500.0 { continue }
+        let tau = damp * (1100.0 / maxf(f, 1.0)).pow(0.4) * rng.range(0.6, 1.25)
+        let lf = (f / peak).ln()
+        let a = rng.range(0.35, 1.0) * (-0.5 * (lf / 0.72) * (lf / 0.72)).exp()
+        let q = 1.0 + rng.range(plo, phi)
+        let idx: u32 = 0
+        while idx < 2 {
+            // close pair: the frequency partner
+            let fq = if idx == 0 { f } else { f * q }
+            if fq < 19500.0 {
+                freq.push(fq)
+                amp.push(0.5 * a * fmix)
+                dec.push(1.0 / maxf(fast * tau, 0.0005))
+                freq.push(fq)
+                amp.push(0.5 * a * smix)
+                dec.push(1.0 / maxf(slow * tau, 0.001))
+            }
+            idx += 1
+        }
+    }
+    BladeTable { freq, amp, dec }
+}
+
+pub fn body_blade(cfg: BladeCfg, input: [f32], laws: Laws, mut rng: Rng, vary: f32, in_scale: f32, mut out: [f32]) {
+    let n = input.len()
+    let f1 = maxf(cfg.f1.at(0.0), 1.0)
+    let damp = maxf(cfg.damp.at(0.0), 0.002)
+    // coherent pitch shift with vary (about +-6 % at vary 0.6) so variations are a little apart in pitch
+    let mean_pitch = 1.0 + vary * 0.11 * rng.bip()
+    let t1 = build_blade(f1, damp, cfg, mut rng, mean_pitch)
+    let freq: Vec<f32> = t1.freq.clone()
+    let amp: Vec<f32> = t1.amp.clone()
+    let dec: Vec<f32> = t1.dec.clone()
+    let sec = cfg.second.at(0.0)
+    if sec > 0.0001 {
+        let f1b = f1 * rng.range(cfg.second_lo.at(0.0), maxf(cfg.second_hi.at(0.0), cfg.second_lo.at(0.0)))
+        let tb = build_blade(f1b, damp * cfg.second_damp.at(0.0), cfg, mut rng, mean_pitch)
+        for j in 0..tb.freq.len() {
+            freq.push(tb.freq[j])
+            amp.push(tb.amp[j] * sec)
+            dec.push(tb.dec[j])
+        }
+    }
+    let n_osc = freq.len()
+    let _ = in_scale
+    if n_osc == 0 { return }
+    let a1: Vec<f32> = Vec.filled(n_osc, 0.0)
+    let a2: Vec<f32> = Vec.filled(n_osc, 0.0)
+    let drv: Vec<f32> = Vec.filled(n_osc, 0.0)
+    let y1: Vec<f32> = Vec.filled(n_osc, 0.0)
+    let y2: Vec<f32> = Vec.filled(n_osc, 0.0)
+    let b: u64 = 0
+    while b < n {
+        let bend = if b + 32 < n { b + 32 } else { n }
+        let t = b.to_f32() / SRF
+        let lf = law_frame(laws, false, cfg.damp, t)
+        for k in 0..n_osc {
+            let f = freq[k] * lf.fscale
+            let sd = dec[k] / maxf(lf.damp, 0.0001)
+            if f < 10.0 || f > 19500.0 {
+                a1[k] = 0.0
+                a2[k] = 0.0
+                drv[k] = 0.0
+            } else {
+                let th = TAU * f / SRF
+                let r = (-minf(sd, 6000.0) / SRF).exp()
+                a1[k] = 2.0 * r * th.cos()
+                a2[k] = r * r
+                drv[k] = amp[k]
+            }
+        }
+        let a1v = a1.view_of()
+        let a2v = a2.view_of()
+        let dv = drv.view_of()
+        for i in b..bend {
+            let xin = input[i]
+            let acc: f32 = 0.0
+            for k in 0..n_osc {
+                let old = y1[k]
+                let y = a1v[k] * old - a2v[k] * y2[k] + dv[k] * xin
+                y2[k] = old
+                y1[k] = y
+                acc += y
+            }
+            out[i] = acc
+        }
+        b = bend
+    }
+    if cfg.norm { peak_norm(mut out, 1.0) }
+}
+
+// ---------------------------------------------------------------------------
+// rub: a slip through a moving resonance
+
+pub fn exc_rub(cfg: RubCfg, n: u64, laws: Laws, mut rng: Rng, vary: f32, mut out: [f32]) {
+    let _ = laws
+    let dur = maxf(cfg.dur.at(0.0), 0.004)
+    let f0 = maxf(cfg.f0.at(0.0) * (1.0 + vary * 0.08 * rng.bip()), 20.0)
+    let f1 = maxf(cfg.f1.at(0.0) * (1.0 + vary * 0.08 * rng.bip()), 20.0)
+    let slip0 = maxf(cfg.slip.at(0.0) * (1.0 + vary * 0.2 * rng.bip()), 1.0)
+    let slip1 = slip0 * 1.529
+    let depth = clampf(cfg.slip_depth.at(0.0), 0.0, 1.0)
+    let q = clampf(cfg.q.at(0.0), 0.01, 0.95)
+    let attack = maxf(cfg.attack.at(0.0), 0.0001)
+    let a: f32 = 0.0
+    let b: f32 = 0.0
+    let phase: f32 = 0.0
+    for i in 0..n {
+        let t = i.to_f32() / SRF
+        let u = clampf(t / dur, 0.0, 1.0)
+        let env = clampf(t / attack, 0.0, 1.0) * (-maxf(t - 0.5 * dur, 0.0) / (0.35 * dur)).exp()
+        let fs = slip0 + (slip1 - slip0) * clampf(t / dur, 0.0, 1.0)
+        phase += TAU * fs / SRF
+        let sl = 0.45 + depth * phase.sin().abs().pow(3.0)
+        let x = rng_normal(mut rng) * env * sl
+        let f = clampf(f0 * (f1 / f0).pow(u), 20.0, SRF / 7.0)
+        let F = 2.0 * (PI * f / SRF).sin()
+        b += F * a
+        let h = x - b - q * a
+        a += F * h
+        out[i] = a
+    }
+    peak_norm(mut out, 1.0)
+}
+
+// ---------------------------------------------------------------------------
+// whoosh: a band of air moving past
+
+pub fn exc_whoosh(cfg: WhooshCfg, n: u64, laws: Laws, mut rng: Rng, vary: f32, mut out: [f32]) {
+    let _ = laws
+    let center = maxf(cfg.center.at(0.0), 0.001)
+    let width = maxf(cfg.width.at(0.0), 0.002)
+    let f0 = maxf(cfg.f0.at(0.0) * (1.0 + vary * 0.05 * rng.bip()), 20.0)
+    let f1 = maxf(cfg.f1.at(0.0) * (1.0 + vary * 0.05 * rng.bip()), 20.0)
+    let qd = clampf(cfg.q.at(0.0), 0.05, 0.95)
+    let am_hz = cfg.am_hz.at(0.0)
+    let am_depth = clampf(cfg.am_depth.at(0.0), 0.0, 1.0)
+    let p: f32 = 0.0
+    let q: f32 = 0.0
+    for i in 0..n {
+        let t = i.to_f32() / SRF
+        let d = (t - center) / width
+        let a = (-0.5 * d * d).exp()
+        let d2 = (t - center) / (width * 0.8)
+        let c = clampf(f0 + (f1 - f0) * (-0.5 * d2 * d2).exp(), 20.0, SRF / 7.0)
+        let F = 2.0 * (PI * c / SRF).sin()
+        q += F * p
+        let h = rng.bip() - q - qd * p
+        p += F * h
+        let am = if am_hz > 0.001 { (1.0 - am_depth) + am_depth * (TAU * am_hz * t).sin() } else { 1.0 }
+        out[i] = p * a * am
+    }
+    peak_norm(mut out, 1.0)
+}
+
+// ---------------------------------------------------------------------------
+// noise: filtered noise with fast + slow decay, optional square gate, attack
+
+struct NoiseBQ { b0: f32, b1: f32, b2: f32, a1: f32, a2: f32 }
+
+priv fn noise_bq_hp(f: f32) -> NoiseBQ {
+    let w = TAU * clampf(f, 10.0, SRF * 0.45) / SRF
+    let c = w.cos()
+    let al = w.sin() / (2.0 * 0.70710678)
+    let a0 = 1.0 + al
+    NoiseBQ { b0: (1.0 + c) * 0.5 / a0, b1: -(1.0 + c) / a0, b2: (1.0 + c) * 0.5 / a0, a1: -2.0 * c / a0, a2: (1.0 - al) / a0 }
+}
+
+priv fn noise_bq_lp(f: f32) -> NoiseBQ {
+    let w = TAU * clampf(f, 20.0, SRF * 0.45) / SRF
+    let c = w.cos()
+    let al = w.sin() / (2.0 * 0.70710678)
+    let a0 = 1.0 + al
+    NoiseBQ { b0: (1.0 - c) * 0.5 / a0, b1: (1.0 - c) / a0, b2: (1.0 - c) * 0.5 / a0, a1: -2.0 * c / a0, a2: (1.0 - al) / a0 }
+}
+
+pub fn exc_noise(cfg: NoiseCfg, n: u64, laws: Laws, mut rng: Rng, vary: f32, mut out: [f32]) {
+    let _ = laws
+    let order = clampf(cfg.order.to_f32(), 1.0, 4.0).to_u64()
+    let fc_lo = maxf(cfg.lo.at(0.0), 8.0) * (1.0 + vary * 0.04 * rng.bip())
+    let fc_hi = maxf(cfg.hi.at(0.0), fc_lo * 1.05) * (1.0 + vary * 0.04 * rng.bip())
+    let hp = noise_bq_hp(fc_lo)
+    let lp = noise_bq_lp(fc_hi)
+    let hx1: Vec<f32> = Vec.filled(order, 0.0)
+    let hx2: Vec<f32> = Vec.filled(order, 0.0)
+    let hy1: Vec<f32> = Vec.filled(order, 0.0)
+    let hy2: Vec<f32> = Vec.filled(order, 0.0)
+    let lx1: Vec<f32> = Vec.filled(order, 0.0)
+    let lx2: Vec<f32> = Vec.filled(order, 0.0)
+    let ly1: Vec<f32> = Vec.filled(order, 0.0)
+    let ly2: Vec<f32> = Vec.filled(order, 0.0)
+    let gph: f32 = 0.0
+    for i in 0..n {
+        let t = i.to_f32() / SRF
+        let v = rng.bip()
+        for s in 0..order {
+            let y = hp.b0 * v + hp.b1 * hx1[s] + hp.b2 * hx2[s] - hp.a1 * hy1[s] - hp.a2 * hy2[s]
+            hx2[s] = hx1[s]
+            hx1[s] = v
+            hy2[s] = hy1[s]
+            hy1[s] = y
+            v = y
+        }
+        for s in 0..order {
+            let y = lp.b0 * v + lp.b1 * lx1[s] + lp.b2 * lx2[s] - lp.a1 * ly1[s] - lp.a2 * ly2[s]
+            lx2[s] = lx1[s]
+            lx1[s] = v
+            ly2[s] = ly1[s]
+            ly1[s] = y
+            v = y
+        }
+        let att = cfg.attack.at(t)
+        let env = if att > 0.000001 { 1.0 - (-t / att).exp() } else { 1.0 }
+        let tau = cfg.tau.at(t)
+        let dec = if tau > 0.000001 { (-t / tau).exp() } else { 1.0 }
+        let m2 = cfg.mix2.at(t)
+        let tau2 = cfg.tau2.at(t)
+        if m2 > 0.000001 && tau2 > 0.000001 {
+            dec += m2 * (-t / tau2).exp()
+        }
+        env *= dec
+        let ghz = cfg.gate_hz.at(t)
+        let gt = cfg.gate.at(t)
+        if ghz > 0.001 && gt > 0.0001 {
+            gph += TAU * ghz / SRF
+            let sq: f32 = if gph.sin() >= 0.0 { 1.0 } else { -1.0 }
+            env *= (1.0 - gt) + gt * (0.5 + 0.5 * sq)
+        }
+        out[i] = v * env
+    }
+    if cfg.norm { peak_norm(mut out, 1.0) }
+}
+
+// ---------------------------------------------------------------------------
+// pops: many small chirped sine pops, Poisson in time, dense at first
+
+pub fn exc_pops(cfg: PopsCfg, n: u64, laws: Laws, mut rng: Rng, vary: f32, mut out: [f32]) {
+    let _ = laws
+    let _ = vary
+    let dur = maxf(cfg.dur.at(0.0), 0.002)
+    let lo = minf(cfg.lo.at(0.0), cfg.hi.at(0.0))
+    let hi = maxf(cfg.lo.at(0.0), cfg.hi.at(0.0))
+    let llo = maxf(cfg.len_lo.at(0.0), 0.001)
+    let lhi = maxf(cfg.len_hi.at(0.0), llo)
+    let flo = cfg.fall_lo.at(0.0)
+    let fhi = cfg.fall_hi.at(0.0)
+    let ftau = maxf(cfg.fall_tau.at(0.0), 0.0002)
+    let dec = maxf(cfg.decay.at(0.0), 0.0005)
+    let at = cfg.amp_tau.at(0.0)
+    let amp_tau = if at > 0.0001 { at } else { 2.0 * dur }
+    for _c in 0..cfg.count {
+        let u = clampf(rng.unit(), 0.000001, 0.999999)
+        let k = -u.ln() * dur
+        let u2 = clampf(rng.unit(), 0.000001, 0.999999)
+        let k2 = -u2.ln() * dur
+        let kk = maxf(k, k2)
+        let i0 = (kk * SRF).round().to_u64()
+        if i0 >= n { continue }
+        let ulen = maxf(rng.range(llo, lhi), 0.001)
+        let m = maxf((ulen * SRF).round(), 4.0).to_u64()
+        let f0 = rng.range(lo, hi)
+        let fall = rng.range(flo, fhi)
+        let a = rng.range(0.15, 1.0) * (-kk / amp_tau).exp()
+        let ph: f32 = 0.0
+        for j in 0..m {
+            if i0 + j >= n { break }
+            let tj = j.to_f32() / SRF
+            let f = f0 * (1.0 + fall * (-tj / ftau).exp())
+            ph += TAU * f / SRF
+            let w = 0.5 - 0.5 * (TAU * j.to_f32() / m.to_f32()).cos()
+            out[i0 + j] += a * w * (-tj / dec).exp() * ph.sin()
+        }
+    }
+    peak_norm(mut out, 1.0)
+}
+
+// ---------------------------------------------------------------------------
+// partials: a handful of damped sine partials
+
+pub fn exc_partials(cfg: PartialsCfg, n: u64, laws: Laws, mut rng: Rng, vary: f32, mut out: [f32]) {
+    let _ = laws
+    let att = maxf(cfg.attack.at(0.0), 0.00005)
+    let det = maxf(cfg.detune.at(0.0), 0.0)
+    let jit = 1.0 + vary * 0.03 * rng.bip()
+    for k in 0..cfg.partials.len() {
+        let p = cfg.partials[k]
+        let f = p.hz * jit * rng.range(1.0 - det, 1.0 + det)
+        let ph = if cfg.random_phase { rng.unit() * TAU } else { 0.0 }
+        let d = (-1.0 / (maxf(p.tau, 0.002) * SRF)).exp()
+        let e: f32 = p.amp
+        for i in 0..n {
+            let t = i.to_f32() / SRF
+            let a = 1.0 - (-t / att).exp()
+            out[i] += e * a * (TAU * f * t + ph).sin()
+            e *= d
+        }
+    }
+    if cfg.norm { peak_norm(mut out, 1.0) }
+}
+
+// ---------------------------------------------------------------------------
+// thump: a damped sine with pitch drop/climb, waver or a buzzy gate
+
+pub fn exc_thump(cfg: ThumpCfg, n: u64, laws: Laws, mut rng: Rng, vary: f32, mut out: [f32]) {
+    let _ = laws
+    let jit = 1.0 + vary * cfg.vary_pitch.at(0.0) * rng.bip()
+    let f0 = maxf(cfg.hz.at(0.0) * jit, 5.0)
+    let hz_const = cfg.hz.is_const()
+    let drop = cfg.drop.at(0.0)
+    let dtau = maxf(cfg.drop_tau.at(0.0), 0.0005)
+    let tau = maxf(cfg.tau.at(0.0), 0.001)
+    let rise = maxf(cfg.rise.at(0.0), 0.00002)
+    let am_hz = cfg.am_hz.at(0.0)
+    let am_depth = clampf(cfg.am_depth.at(0.0), 0.0, 1.0)
+    let buzz_depth = clampf(cfg.buzz_depth.at(0.0), 0.0, 1.0)
+    let ph: f32 = 0.0
+    let bph: f32 = 0.0
+    for i in 0..n {
+        let t = i.to_f32() / SRF
+        let base = if hz_const { f0 } else { maxf(cfg.hz.at(t) * jit, 5.0) }
+        let f = clampf(base * (1.0 + drop * (-t / dtau).exp()), 1.0, 0.45 * SRF)
+        ph += TAU * f / SRF
+        let v = ph.sin() * (-t / tau).exp() * (1.0 - (-t / rise).exp())
+        if am_hz > 0.001 && am_depth > 0.0 {
+            v *= (1.0 - am_depth) + am_depth * (TAU * am_hz * t).sin()
+        }
+        if buzz_depth > 0.0 {
+            let bh = cfg.buzz_hz.at(t)
+            bph += TAU * bh / SRF
+            // a smooth buzzy gate (fundamental + a little third and fifth harmonic): no cusp to click on
+            let g = bph.sin() + 0.25 * (3.0 * bph).sin() + 0.08 * (5.0 * bph).sin()
+            v *= (1.0 - buzz_depth) + buzz_depth * g
+        }
+        out[i] = v
+    }
+    if cfg.norm { peak_norm(mut out, 1.0) }
+}
+
+test "blade: chatter makes several contacts and the blade rings short then long" {
+    let n: u64 = 48000
+    let ex: Vec<f32> = Vec.filled(n, 0.0)
+    let cc = ChatterCfg { count: 8, spread: CV.const(0.006), width: CV.const(0.00014) }
+    exc_chatter(cc, n, Laws.none(), mut Rng.from(7, 1, 1), 0.6, mut ex)
+    let sum: f32 = 0.0
+    let first: f32 = 0.0
+    for i in 0..960 { sum += ex[i].abs(); first += ex[i] }
+    assert sum > 0.5 && first > 0.1
+    let bc = BladeCfg { f1: CV.const(17.0), damp: CV.const(0.32), modes: 60, lo: CV.const(420.0), hi: CV.const(9500.0), peak: CV.const(2700.0), twist: CV.const(9.3), pair_lo: CV.const(0.0008), pair_hi: CV.const(0.003), fast: CV.const(0.16), slow: CV.const(1.0), fast_mix: CV.const(0.86), slow_mix: CV.const(0.14), second: CV.const(0.8), second_lo: CV.const(1.12), second_hi: CV.const(1.24), second_damp: CV.const(0.8), norm: true }
+    let y: Vec<f32> = Vec.filled(n, 0.0)
+    body_blade(bc, ex, Laws.none(), mut Rng.from(7, 1, 2), 0.6, 1.0, mut y)
+    let pk: f32 = 0.0
+    for i in 0..n { if y[i].abs() > pk { pk = y[i].abs() } }
+    assert pk > 0.95 && pk < 1.05
+    let e_early: f32 = 0.0
+    let e_late: f32 = 0.0
+    for i in 0..4800 { e_early += y[i] * y[i] }
+    for i in 24000..28800 { e_late += y[i] * y[i] }
+    // two-stage decay: most of the energy is early, but a small part is still ringing at 0.5 s
+    assert e_early > e_late * 8.0 && e_late > 0.0001
+}

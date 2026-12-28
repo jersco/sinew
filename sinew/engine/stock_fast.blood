@@ -1,0 +1,439 @@
+/// A fast single-note path for the keyboard (`sinew_note`): Capture's stock bodies played through
+/// Capture's own `note` / `tune` renderers, rendering only the frames the keyboard buffer asks for
+/// and only the bodies that blend into the note. Parts still use `capture.stock_render` whole.
+namespace engine.stock_fast
+
+const STOCK_RMS: f64 = 0.06
+const HELD_RELEASE: f64 = 0.08
+const SR: f64 = 48000.0
+const SRF: f32 = 48000.0
+const PI: f64 = 3.141592653589793
+const TAU: f64 = 6.283185307179586
+
+fn ix_of(inst: u64) -> i64 {
+    if inst >= 12 && inst <= 17 { (inst - 12).to_i64() }
+    else if inst == 20 { 6 } else if inst == 21 { 7 } else if inst == 22 { 8 } else { -1 }
+}
+
+fn eff_dur(d: f64) -> f64 { if d > 0.02 { d } else { 0.02 } }
+
+fn blend_weight(midi: f64, body_idx: u64, roots: [f64], nb: u64) -> f64 {
+    if nb == 0 { return 0.0 }
+    if nb == 1 { if body_idx == 0 { return 1.0 } else { return 0.0 } }
+    if midi <= roots[0] { if body_idx == 0 { return 1.0 } else { return 0.0 } }
+    if midi >= roots[nb - 1] { if body_idx == nb - 1 { return 1.0 } else { return 0.0 } }
+    for i in 0..(nb - 1) {
+        if midi >= roots[i] && midi <= roots[i + 1] {
+            let span = roots[i + 1] - roots[i]
+            let t = if span > 1e-9 { (midi - roots[i]) / span } else { 1.0 }
+            if body_idx == i { return 1.0 - t }
+            if body_idx == i + 1 { return t }
+            return 0.0
+        }
+    }
+    0.0
+}
+
+fn unit(seed: u64, midi: f32, salt: u64) -> f64 {
+    let mb = (midi.to_f64() * 100.0).round().to_i64()
+    let h = capture.mix64(seed ^ capture.mix64(1u64) ^ capture.mix64(salt + 0x51ed270bu64) ^ capture.mix64((mb + 20000).to_u64()))
+    let rr = capture.Rng.from(h)
+    rr.unit()
+}
+
+fn salt(ix: i64, k: u64) -> u64 { (ix.to_u64() + 1u64) * 0x100u64 + k }
+
+fn scale_noise(b: capture.Body, f: f64) -> capture.Body {
+    let nb: Vec<capture.NoiseBand> = Vec.with_capacity(b.noise.len())
+    for band in b.noise {
+        let env: Vec<f32> = Vec.with_capacity(band.env.len())
+        for v in band.env { env.push((v.to_f64() * f).to_f32()) }
+        nb.push(capture.NoiseBand { hz: band.hz, env })
+    }
+    capture.Body { name: b.name.clone(), kind: b.kind.clone(), root: b.root, source: b.source.clone(), licence: b.licence.clone(), sure: b.sure, modes: b.modes.clone(), noise: nb, noise_dt: b.noise_dt, held: b.held.clone() }
+}
+
+fn scale_rough(b: capture.Body, f: f64) -> capture.Body {
+    if b.held is .Some(hd) {
+        let h = hd.clone()
+        h.roughness = capture.clampf(h.roughness.to_f64() * f, 0.0, 1.0).to_f32()
+        return capture.Body { name: b.name.clone(), kind: b.kind.clone(), root: b.root, source: b.source.clone(), licence: b.licence.clone(), sure: b.sure, modes: b.modes.clone(), noise: b.noise.clone(), noise_dt: b.noise_dt, held: .Some(h) }
+    }
+    b.clone()
+}
+
+fn scale_t60(b: capture.Body, f: f64) -> capture.Body {
+    let ms: Vec<capture.Mode> = Vec.with_capacity(b.modes.len())
+    for m in b.modes { ms.push(capture.Mode { t60: m.t60 * f, ..m }) }
+    capture.Body { name: b.name.clone(), kind: b.kind.clone(), root: b.root, source: b.source.clone(), licence: b.licence.clone(), sure: b.sure, modes: ms, noise: b.noise.clone(), noise_dt: b.noise_dt, held: b.held.clone() }
+}
+
+fn prep_held(ix: i64, b: capture.Body, c0: f64, c1: f64) -> capture.Body {
+    if ix == 1 {
+        let nf = if c0 < 0.5 { capture.lerp(0.05, 1.0, c0 / 0.5) } else { capture.lerp(1.0, 3.2, (c0 - 0.5) / 0.5) }
+        return scale_noise(b, nf)
+    }
+    if ix == 3 {
+        let rf = if c1 < 0.5 { capture.lerp(0.25, 1.0, c1 / 0.5) } else { capture.lerp(1.0, 2.8, (c1 - 0.5) / 0.5) }
+        return scale_rough(b, rf)
+    }
+    if ix == 4 {
+        let nf = if c1 < 0.5 { capture.lerp(0.12, 1.0, c1 / 0.5) } else { capture.lerp(1.0, 3.5, (c1 - 0.5) / 0.5) }
+        return scale_noise(b, nf)
+    }
+    if ix == 6 {
+        let nf = if c0 < 0.5 { capture.lerp(0.45, 1.0, c0 / 0.5) } else { capture.lerp(1.0, 1.8, (c0 - 0.5) / 0.5) }
+        return scale_noise(b, nf)
+    }
+    if ix == 8 {
+        let rf = if c0 < 0.5 { capture.lerp(0.25, 1.0, c0 / 0.5) } else { capture.lerp(1.0, 2.6, (c0 - 0.5) / 0.5) }
+        let nf = if c0 < 0.5 { capture.lerp(0.35, 1.0, c0 / 0.5) } else { capture.lerp(1.0, 2.4, (c0 - 0.5) / 0.5) }
+        let b1 = scale_noise(b, nf)
+        return scale_rough(b1, rf)
+    }
+    b.clone()
+}
+
+fn held_change(ix: i64, c0: f64, c1: f64) -> capture.Change {
+    let c = capture.Change.plain()
+    c.release = HELD_RELEASE.to_f32()
+    c.legato = true
+    if ix == 1 {
+        c.hardness = capture.clampf(0.5 - 0.7 * (c1 - 0.5), 0.0, 1.0).to_f32()
+        c.drive = 0.0f32
+    } else if ix == 3 {
+        c.hardness = capture.clampf(0.5 + 0.9 * (c0 - 0.5) - 0.10 * (c1 - 0.5), 0.0, 1.0).to_f32()
+        let d0 = if c0 > 0.5 { (c0 - 0.5) * 2.0 } else { 0.0 }
+        let d1 = if c1 > 0.5 { (c1 - 0.5) * 2.0 } else { 0.0 }
+        c.drive = capture.clampf(0.45 * d0 + 0.40 * d1, 0.0, 1.0).to_f32()
+        c.size = capture.clampf(1.25 - 0.5 * c0, 0.25, 4.0).to_f32()
+        c.attack = 0.06f32
+    } else if ix == 4 {
+        c.hardness = capture.clampf(0.5 + 0.8 * (c0 - 0.5) + 0.10 * (c1 - 0.5), 0.0, 1.0).to_f32()
+        let d0 = if c0 > 0.5 { (c0 - 0.5) * 2.0 } else { 0.0 }
+        let d1 = if c1 > 0.5 { (c1 - 0.5) * 2.0 } else { 0.0 }
+        c.drive = capture.clampf(0.32 * d0 + 0.30 * d1, 0.0, 1.0).to_f32()
+        c.attack = 0.06f32
+    } else if ix == 6 {
+        let hb = 0.5 + 0.75 * (c0 - 0.5)
+        c.hardness = capture.clampf(hb + 0.35 - 0.70 * c1, 0.0, 1.0).to_f32()
+        let d0 = if c0 > 0.5 { (c0 - 0.5) * 2.0 } else { 0.0 }
+        c.drive = capture.clampf(0.35 * d0, 0.0, 1.0).to_f32()
+        let vd = if c1 < 0.5 { capture.lerp(0.0, 8.0, c1 / 0.5) } else { capture.lerp(8.0, 32.0, (c1 - 0.5) / 0.5) }
+        let vr = 5.0 + 0.7 * c1
+        c.vibrato = vd.to_f32()
+        c.vibrato_hz = vr.to_f32()
+    } else if ix == 8 {
+        c.hardness = capture.clampf(0.5 + 0.5 * (c0 - 0.5), 0.0, 1.0).to_f32()
+        c.drive = 0.0f32
+        c.size = capture.clampf(1.5 - c1, 0.25, 4.0).to_f32()
+    }
+    c
+}
+
+fn prep_struck(ix: i64, b: capture.Body, c0: f64, c1: f64) -> capture.Body {
+    if ix == 0 || ix == 2 {
+        let f = if c1 < 0.5 { capture.lerp(1.4, 1.0, c1 / 0.5) } else { capture.lerp(1.0, 0.18, (c1 - 0.5) / 0.5) }
+        return scale_t60(b, f)
+    }
+    b.clone()
+}
+
+fn struck_change(ix: i64, c0: f64, c1: f64, place_off: f64) -> capture.Change {
+    let c = capture.Change.plain()
+    if ix == 5 || ix == 7 {
+        c.hardness = capture.clampf(c0 + 0.14 * (0.5 - c1), 0.0, 1.0).to_f32()
+        let d0 = if c0 > 0.5 { (c0 - 0.5) * 2.0 } else { 0.0 }
+        c.drive = capture.clampf(0.55 * d0, 0.0, 1.0).to_f32()
+        c.size = capture.clampf(0.72 + 0.56 * c1, 0.25, 4.0).to_f32()
+        c.place = capture.clampf(0.5 + place_off * 0.5, 0.0, 1.0).to_f32()
+    } else {
+        c.hardness = capture.clampf(c0 + 0.25 * (0.5 - c1), 0.0, 1.0).to_f32()
+        let d0 = if c0 > 0.5 { (c0 - 0.5) * 2.0 } else { 0.0 }
+        c.drive = capture.clampf((if ix == 0 { 0.55 } else { 0.20 }) * d0, 0.0, 1.0).to_f32()
+        c.size = 1.0f32
+        c.place = capture.clampf(0.5 + place_off, 0.0, 1.0).to_f32()
+    }
+    c
+}
+
+fn highpass_f32(mut x: [f32], n: u64) {
+    let w0 = TAU * 20.0 / SR
+    let (sn, cs) = w0.sin_cos()
+    let alpha = sn / (2.0 * 0.70710678)
+    let a0 = 1.0 + alpha
+    let b0 = (1.0 + cs) * 0.5 / a0
+    let b1 = -(1.0 + cs) / a0
+    let b2 = b0
+    let a1 = -2.0 * cs / a0
+    let a2 = (1.0 - alpha) / a0
+    let x1 = 0.0f64
+    let x2 = 0.0f64
+    let y1 = 0.0f64
+    let y2 = 0.0f64
+    for i in 0..n {
+        if i >= x.len() { break }
+        let xi = x[i].to_f64()
+        let y = b0 * xi + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+        x2 = x1
+        x1 = xi
+        y2 = y1
+        y1 = y
+        x[i] = y.to_f32()
+    }
+}
+
+/// Render one held stock note into `left`/`right` (length out_n), centred and before part gain.
+fn render_held(ix: i64, inst: u64, midi: f32, vel: f32, dur: f64, c0: f64, c1: f64, seed: u64, mut left: [f32], mut right: [f32]) {
+    let out_n = left.len()
+    if out_n == 0 { return }
+    let roots = capture.stock_roots(inst)
+    let nb = roots.len()
+    let vb = capture.clamp01(vel.to_f64())
+    let h1 = unit(seed, midi, salt(ix, 1))
+    let vdb = (h1 - 0.5) * 0.5
+    let v = capture.clamp01(vb * capture.db_to_lin(vdb))
+    let vnev: Vec<capture.NoteEv> = []
+    vnev.push(capture.NoteEv { at: 0.0, dur, midi, vel: v.to_f32() })
+    let change = held_change(ix, c0, c1)
+    let vl: Vec<f64> = Vec.filled(out_n, 0.0)
+    let vr: Vec<f64> = Vec.filled(out_n, 0.0)
+    let weights: Vec<f64> = Vec.with_capacity(nb)
+    for j in 0..nb { weights.push(blend_weight(midi.to_f64(), j, roots, nb)) }
+    for j in 0..nb {
+        let w = weights[j]
+        if w <= 0.0 { continue }
+        let js = capture.stock_body_json(inst, j)
+        if js.is_empty() { continue }
+        let body = capture.Body.from_json(js) catch { _ => continue }
+        let prep = prep_held(ix, body, c0, c1)
+        let st = capture.tune(prep, vnev, change)
+        let cnt0 = if st.left.len() < st.right.len() { st.left.len() } else { st.right.len() }
+        let cnt = if cnt0 < out_n { cnt0 } else { out_n }
+        for i in 0..cnt {
+            vl[i] += st.left[i].to_f64() * w
+            vr[i] += st.right[i].to_f64() * w
+        }
+    }
+    // Per-note level, read over the same 0.25..0.88 of the note as capture.stock_held.
+    let w0a = 0.25 * dur
+    let w0 = if w0a < dur - 0.01 { w0a } else { 0.02 }
+    let w1a = 0.88 * dur
+    let w1b = if w1a < dur - 0.005 { w1a } else { dur - 0.01 }
+    let w1 = if w1b > w0 + 0.01 { w1b } else { w0 + 0.02 }
+    let i0 = (w0 * SR).round().to_u64()
+    let i1a = (w1 * SR).round().to_u64()
+    let i1 = if i1a < out_n { i1a } else { out_n }
+    let s2: f64 = 0.0
+    let c: f64 = 0.0
+    if i1 > i0 {
+        for i in i0..i1 {
+            s2 += vl[i] * vl[i] + vr[i] * vr[i]
+            c += 2.0
+        }
+    }
+    let meas = if c > 0.0 { (s2 / c).sqrt() } else { 0.0 }
+    let target = STOCK_RMS * (vb / 0.7).pow(1.5) * capture.db_to_lin(vdb)
+    let gain = if meas > 1e-9 { capture.clampf(target / meas, 0.02, 50.0) } else { 1.0 }
+    for i in 0..out_n {
+        left[i] = (vl[i] * gain).to_f32()
+        right[i] = (vr[i] * gain).to_f32()
+    }
+    // hurdy-gurdy buzz and growl dirt waveshaping
+    let buzz = if ix == 3 { c1 } else if ix == 8 { c0 } else { 0.0 }
+    if buzz > 0.001 {
+        let pk0 = 1e-9f64
+        for i in 0..out_n {
+            let al = left[i].to_f64().abs()
+            let ar = right[i].to_f64().abs()
+            if al > pk0 { pk0 = al }
+            if ar > pk0 { pk0 = ar }
+        }
+        let kk = if ix == 3 { 6.0 * c1 * c1.sqrt() } else { 7.0 * c0 * c0 }
+        for i in 0..out_n {
+            let ul = left[i].to_f64() / pk0
+            let ur = right[i].to_f64() / pk0
+            let yl = ul * (1.0 + kk) / (1.0 + kk * ul.abs()) * pk0
+            let yr = ur * (1.0 + kk) / (1.0 + kk * ur.abs()) * pk0
+            left[i] = yl.to_f32()
+            right[i] = yr.to_f32()
+        }
+    }
+    // wheel wobble
+    if ix == 3 && c0 > 0.01 {
+        let rate = 1.3 + 5.2 * c0
+        let depth = 0.08 + 0.14 * c0
+        for i in 0..out_n {
+            let t = i.to_f64() / SR
+            let g = (1.0 - depth + depth * (TAU * rate * t).cos()).to_f32()
+            left[i] *= g
+            right[i] *= g
+        }
+    }
+    highpass_f32(mut left, out_n)
+    highpass_f32(mut right, out_n)
+    let fl = 480u64
+    if out_n >= fl {
+        for j in 0..fl {
+            let g = (0.5 + 0.5 * (PI * j.to_f64() / (fl - 1).to_f64()).cos()).to_f32()
+            let at = out_n - fl + j
+            left[at] *= g
+            right[at] *= g
+        }
+    }
+}
+
+/// Render one struck stock note into `left`/`right` (length out_n), centred and before part gain.
+fn render_struck(ix: i64, inst: u64, midi: f32, vel: f32, dur: f64, c0: f64, c1: f64, seed: u64, mut left: [f32], mut right: [f32]) {
+    let out_n = left.len()
+    if out_n == 0 { return }
+    let roots = capture.stock_roots(inst)
+    let nb = roots.len()
+    let vb = capture.clamp01(vel.to_f64())
+    let h1 = unit(seed, midi, salt(ix, 1))
+    let h2 = unit(seed, midi, salt(ix, 2))
+    let vdb = (h1 - 0.5) * 0.5
+    let place_off = (h2 - 0.5) * 0.03
+    let vadj = capture.clamp01(vb * capture.db_to_lin(vdb))
+    let change = struck_change(ix, c0, c1, place_off)
+    let note_l: Vec<f64> = Vec.filled(out_n, 0.0)
+    let note_r: Vec<f64> = Vec.filled(out_n, 0.0)
+    // Extra 0.02 s moves Capture's own end fade past the buffer the keyboard reads.
+    let note_secs = (out_n.to_f64() / SR) + 0.02
+    for j in 0..nb {
+        let w = blend_weight(midi.to_f64(), j, roots, nb)
+        if w <= 0.0001 { continue }
+        let js = capture.stock_body_json(inst, j)
+        if js.is_empty() { continue }
+        let body = capture.Body.from_json(js) catch { _ => continue }
+        let prep = prep_struck(ix, body, c0, c1)
+        let st = capture.note(prep, midi, vadj.to_f32(), note_secs.to_f32(), change)
+        let cnt0 = if st.left.len() < st.right.len() { st.left.len() } else { st.right.len() }
+        let cnt = if cnt0 < out_n { cnt0 } else { out_n }
+        for k in 0..cnt {
+            note_l[k] += st.left[k].to_f64() * w
+            note_r[k] += st.right[k].to_f64() * w
+        }
+    }
+    // struck tilt / damp control
+    if ix == 0 || ix == 2 || ix == 5 || ix == 7 {
+        let g0 = if c0 < 0.5 { capture.lerp(-0.45, 0.0, c0 / 0.5) } else { capture.lerp(0.0, 0.9, (c0 - 0.5) / 0.5) }
+        let g1 = if ix == 5 || ix == 7 { 0.0 } else { (0.5 - c1) * 0.8 }
+        let g = g0 + g1
+        if g.abs() > 1e-6 {
+            let a_lp = (-TAU * 700.0 / SR).exp()
+            let mut_lp_l = 0.0f64
+            let mut_lp_r = 0.0f64
+            for k in 0..out_n {
+                let xl = note_l[k]
+                let xr = note_r[k]
+                mut_lp_l = a_lp * mut_lp_l + (1.0 - a_lp) * xl
+                mut_lp_r = a_lp * mut_lp_r + (1.0 - a_lp) * xr
+                note_l[k] = xl + g * (xl - mut_lp_l)
+                note_r[k] = xr + g * (xr - mut_lp_r)
+            }
+        }
+    }
+    // dulcimer quill click removal at mallet 0..0.5
+    if ix == 2 && c0 <= 0.5 {
+        let a_lp = (-TAU * 2500.0 / SR).exp()
+        let mut_l1 = 0.0f64
+        let mut_l2 = 0.0f64
+        let mut_r1 = 0.0f64
+        let mut_r2 = 0.0f64
+        let hold_n = (0.010 * SR).round().to_u64()
+        let fade_n = (0.008 * SR).round().to_u64()
+        for k in 0..out_n {
+            let xl = note_l[k]
+            let xr = note_r[k]
+            mut_l1 = a_lp * mut_l1 + (1.0 - a_lp) * xl
+            mut_l2 = a_lp * mut_l2 + (1.0 - a_lp) * mut_l1
+            mut_r1 = a_lp * mut_r1 + (1.0 - a_lp) * xr
+            mut_r2 = a_lp * mut_r2 + (1.0 - a_lp) * mut_r1
+            if k < hold_n {
+                note_l[k] = mut_l2
+                note_r[k] = mut_r2
+            } else if k < hold_n + fade_n {
+                let u = (k - hold_n).to_f64() / fade_n.to_f64()
+                let s = 0.5 - 0.5 * (PI * u).cos()
+                note_l[k] = mut_l2 * (1.0 - s) + xl * s
+                note_r[k] = mut_r2 * (1.0 - s) + xr * s
+            }
+        }
+    }
+    // soft swell
+    if ix == 0 || ix == 2 {
+        let tau_ms = if ix == 2 {
+            if c0 < 0.5 { capture.lerp(7.0, 4.0, c0 / 0.5) } else { capture.lerp(4.0, 1.5, (c0 - 0.5) / 0.5) }
+        } else {
+            if c0 < 0.5 { capture.lerp(4.0, 2.5, c0 / 0.5) } else { capture.lerp(2.5, 1.0, (c0 - 0.5) / 0.5) }
+        }
+        let tau = tau_ms / 1000.0
+        for k in 0..out_n {
+            let t = (k.to_f64() / SR) / tau
+            let env = 1.0 - (-(t * t)).exp()
+            note_l[k] *= env
+            note_r[k] *= env
+        }
+    }
+    // per-note level
+    let i0a = (0.05 * SR).round().to_u64()
+    let i0max = if out_n > 0 { out_n - 1 } else { 0 }
+    let i0 = if i0a < i0max { i0a } else { i0max }
+    let i1a = (0.55 * SR).round().to_u64()
+    let i1 = if i1a < out_n { i1a } else { out_n }
+    let s2: f64 = 0.0
+    let c: f64 = 0.0
+    if i1 > i0 {
+        for k in i0..i1 {
+            s2 += note_l[k] * note_l[k] + note_r[k] * note_r[k]
+            c += 2.0
+        }
+    }
+    let meas = if c > 0.0 { (s2 / c).sqrt() } else { 0.0 }
+    let target = STOCK_RMS * (vb / 0.7).pow(1.5) * capture.db_to_lin(vdb)
+    let sc = if meas > 1e-9 { capture.clampf(target / meas, 0.01, 100.0) } else { 1.0 }
+    for k in 0..out_n {
+        note_l[k] *= sc
+        note_r[k] *= sc
+    }
+    // final fade 120 ms and peak safety
+    let fl = 5760u64
+    if out_n >= fl {
+        for j in 0..fl {
+            let g = 0.5 + 0.5 * (PI * j.to_f64() / (fl - 1).to_f64()).cos()
+            let at = out_n - fl + j
+            note_l[at] *= g
+            note_r[at] *= g
+        }
+    }
+    let mut_pk = 0.0f64
+    for i in 0..out_n {
+        if !capture.finite(note_l[i]) { note_l[i] = 0.0 }
+        if !capture.finite(note_r[i]) { note_r[i] = 0.0 }
+        let al = note_l[i].abs()
+        let ar = note_r[i].abs()
+        if al > mut_pk { mut_pk = al }
+        if ar > mut_pk { mut_pk = ar }
+    }
+    let gpk = if mut_pk > 0.98 { 0.98 / mut_pk } else { 1.0 }
+    for i in 0..out_n {
+        left[i] = (note_l[i] * gpk).to_f32()
+        right[i] = (note_r[i] * gpk).to_f32()
+    }
+}
+
+/// Render one stock note into `left`/`right` (their length is what the caller reads).
+pub fn render_note(inst: u64, midi: f32, vel: f32, dur: f64, c0: f32, c1: f32, seed: u64, mut left: [f32], mut right: [f32]) {
+    let ix = ix_of(inst)
+    if ix < 0 || left.len() != right.len() || left.len() == 0 { return }
+    let d = eff_dur(dur)
+    let a = capture.clamp01(c0.to_f64())
+    let b = capture.clamp01(c1.to_f64())
+    if engine.stock.is_held(inst) {
+        render_held(ix, inst, midi, vel, d, a, b, seed, mut left, mut right)
+    } else {
+        render_struck(ix, inst, midi, vel, d, a, b, seed, mut left, mut right)
+    }
+    let _ = SRF
+}

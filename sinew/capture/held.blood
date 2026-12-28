@@ -1,0 +1,611 @@
+/// Learning a held sound (voice, wind, bowed, growl): a source (pitch line, harmonics, roughness,
+/// breath) and a body (tube reflections as an all-pole filter from linear prediction).
+namespace capture
+
+pub const HELD_SECONDS: f64 = 3.5
+pub const LPC_ORDER: u64 = 72
+pub const HELD_MAX_HARMONICS: u64 = 96
+
+/// Autocorrelation pitch of one frame: returns (Hz, confidence 0..1).
+fn acf_pitch(seg: [f64], lo_hz: f64, hi_hz: f64) -> (f64, f64) {
+    let n = seg.len()
+    if n < 256 { return (0.0, 0.0) }
+    let nfft = next_pow2(2 * n)
+    let re: Vec<f64> = Vec.with_capacity(nfft)
+    let im: Vec<f64> = Vec.with_capacity(nfft)
+    let mean: f64 = 0.0
+    for v in seg { mean += v }
+    let mean = mean / n.to_f64()
+    for i in 0..n {
+        let w = 0.5 - 0.5 * (TAU * i.to_f64() / (n - 1).to_f64()).cos()
+        re.push((seg[i] - mean) * w)
+        im.push(0.0)
+    }
+    while re.len() < nfft {
+        re.push(0.0)
+        im.push(0.0)
+    }
+    fft(mut re, mut im, false)
+    for k in 0..nfft {
+        let p = re[k] * re[k] + im[k] * im[k]
+        re[k] = p
+        im[k] = 0.0
+    }
+    fft(mut re, mut im, true)
+    if re[0] <= 1e-20 { return (0.0, 0.0) }
+    let r: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n { r.push(re[i] / re[0]) }
+    let lo0 = (48000.0 / hi_hz).floor().to_u64()
+    let lo = if lo0 < 8 { 8 } else { lo0 }
+    let hi0 = (48000.0 / lo_hz).ceil().to_u64()
+    let hi = if hi0 > n - 2 { n - 2 } else { hi0 }
+    if hi <= lo + 2 { return (0.0, 0.0) }
+    // deepest dip after zero lag, then the first peak that is nearly as high as the best one
+    let d = lo
+    while d < hi && r[d] > 0.25 { d += 1 }
+    if d >= hi - 1 { return (0.0, 0.0) }
+    let best: f64 = 0.0
+    for i in d..hi { if r[i] > best { best = r[i] } }
+    if best < 0.3 { return (0.0, 0.0) }
+    let mut_i = d
+    while mut_i < hi - 1 && r[mut_i] < 0.9 * best { mut_i += 1 }
+    let mut_i2 = mut_i
+    while mut_i2 < hi - 1 && r[mut_i2 + 1] >= r[mut_i2] { mut_i2 += 1 }
+    let i = mut_i2
+    let lag = i.to_f64()
+    let (y0, y1, y2) = (r[i - 1], r[i], r[i + 1])
+    let den = y0 - 2.0 * y1 + y2
+    let delta = if den.abs() > 1e-12 { clampf(0.5 * (y0 - y2) / den, -0.5, 0.5) } else { 0.0 }
+    let lagf = lag + delta
+    if lagf <= 1.0 { return (0.0, 0.0) }
+    (48000.0 / lagf, clamp01(r[i]))
+}
+
+fn median_of(move v: Vec<f64>) -> f64 {
+    if v.len() == 0 { return 0.0 }
+    let n = v.len()
+    let i: u64 = 1
+    while i < n {
+        let x = v[i]
+        let j = i
+        while j > 0 && v[j - 1] > x {
+            v[j] = v[j - 1]
+            j -= 1
+        }
+        v[j] = x
+        i += 1
+    }
+    v[n / 2]
+}
+
+/// Pitch line of a trimmed held note: pairs [seconds, ratio to the median pitch], plus the median Hz.
+fn track_held_pitch(x: [f64], n: u64, f0_hint: f64) -> (Vec<f32>, f64) {
+    let win = 4096u64
+    let hop = 960u64
+    let ts: Vec<f64> = []
+    let fs: Vec<f64> = []
+    if n > win {
+        let i = 0u64
+        while i + win <= n {
+            let seg: Vec<f64> = Vec.with_capacity(win)
+            for j in 0..win { seg.push(x[i + j]) }
+            let (f, c) = acf_pitch(seg, if f0_hint > 0.0 { f0_hint * 0.7 } else { 45.0 }, if f0_hint > 0.0 { f0_hint * 1.45 } else { 1200.0 })
+            if c > 0.25 && finite(f) && f > 30.0 {
+                ts.push((i + win / 2).to_f64() / SRF)
+                fs.push(f / f0_hint)
+            }
+            i += hop
+        }
+    }
+    let med = median_of(move fs.clone())
+    let out: Vec<f32> = Vec.with_capacity(120)
+    if fs.len() == 0 { return (out, f0_hint) }
+    // keep points within a quarter of the median pitch (drops octave jumps), then smooth and thin
+    let kept: Vec<f64> = Vec.with_capacity(fs.len())
+    let kept_t: Vec<f64> = Vec.with_capacity(fs.len())
+    for j in 0..fs.len() {
+        if (fs[j] / med).abs() > 0.75 && (fs[j] / med).abs() < 1.33 {
+            kept.push(fs[j] / med)
+            kept_t.push(ts[j])
+        }
+    }
+    let m = kept.len()
+    if m == 0 { return (out, f0_hint) }
+    let step = if m > 40 { m / 40 } else { 1 }
+    let j = 0u64
+    while j < m {
+        let a = if j >= 1 { j - 1 } else { 0 }
+        let b = if j + 1 < m { j + 1 } else { m - 1 }
+        let s = kept[a] + kept[j] + kept[b]
+        let v = s / 3.0
+        out.push(kept_t[j].to_f32())
+        out.push(v.to_f32())
+        j += step
+    }
+    // the note's own pitch: median of the kept ratios times the hint
+    (out, f0_hint * median_of(move kept))
+}
+
+/// Mean power spectrum of the steady middle of the note, with Hann windows of 16384.
+fn steady_power(x: [f64], n: u64) -> Vec<f64> {
+    let nfft = 65536u64
+    let win = 16384u64
+    let acc: Vec<f64> = Vec.filled(nfft / 2 + 1, 0.0)
+    let cnt: u64 = 0
+    let a0 = (n.to_f64() * 0.18).round().to_u64()
+    let b0 = (n.to_f64() * 0.72).round().to_u64()
+    let start = if a0 + win <= b0 || a0 + win <= n { a0 } else if n > win { n - win } else { 0 }
+    let end = if b0 > start + win { b0 } else { if n > start + win { start + win } else { n } }
+    let mut_i = start
+    while mut_i + win <= end && cnt < 12 {
+        let re: Vec<f64> = Vec.filled(nfft, 0.0)
+        let im: Vec<f64> = Vec.filled(nfft, 0.0)
+        for i in 0..win {
+            let w = 0.5 - 0.5 * (TAU * i.to_f64() / (win - 1).to_f64()).cos()
+            re[i] = x[mut_i + i] * w
+            im[i] = 0.0
+        }
+        fft(mut re, mut im, false)
+        for k in 0..nfft / 2 + 1 {
+            acc[k] += re[k] * re[k] + im[k] * im[k]
+        }
+        cnt += 1
+        mut_i += win / 2
+    }
+    if cnt == 0 { return acc }
+    for k in 0..acc.len() { acc[k] /= cnt.to_f64() }
+    acc
+}
+
+/// All-pole tube from a power envelope: Levinson-Durbin on the envelope's autocorrelation.
+fn lpc_from_power(penv: [f64], order: u64, nfft: u64) -> Vec<f32> {
+    let half = nfft / 2
+    let re: Vec<f64> = Vec.filled(nfft, 0.0)
+    let im: Vec<f64> = Vec.filled(nfft, 0.0)
+    for k in 0..=half {
+        re[k] = if k < penv.len() { penv[k] } else { 0.0 }
+        im[k] = 0.0
+    }
+    for k in 1..half {
+        re[nfft - k] = re[k]
+    }
+    fft(mut re, mut im, true)
+    let r: Vec<f64> = Vec.with_capacity(order + 1)
+    for m in 0..=order { r.push(re[m]) }
+    if r[0] <= 1e-30 { return Vec.new() }
+    r[0] *= 1.01
+    let a: Vec<f64> = Vec.with_capacity(order + 1)
+    a.push(1.0)
+    for _ in 0..order { a.push(0.0) }
+    let e: f64 = r[0]
+    for i in 1..=order {
+        let acc: f64 = r[i]
+        for j in 1..i { acc -= a[j] * r[i - j] }
+        let kk = clampf(acc / e, -0.995, 0.995)
+        // update in place using the previous coefficients
+        let prev = a.clone()
+        a[i] = kk
+        for j in 1..i { a[j] = prev[j] - kk * prev[i - j] }
+        e *= 1.0 - kk * kk
+        if e <= 1e-20 { break }
+    }
+    let out: Vec<f32> = Vec.with_capacity(order)
+    let be: f64 = 0.997
+    let bw: f64 = 1.0
+    for k in 1..=order {
+        out.push((a[k] * bw).to_f32())
+        bw *= be
+    }
+    out
+}
+
+/// Magnitude of the all-pole tube response |1 / A(e^{jw})| at frequency hz.
+pub fn lpc_response(lpc: [f32], hz: f64, rate: f64) -> f64 {
+    let w = TAU * hz / rate
+    let re: f64 = 1.0
+    let im: f64 = 0.0
+    // A(e^{jw}) = 1 - sum a_k e^{-j w k}
+    for k in 0..lpc.len() {
+        // e^{-j w (k+1)}
+        let ang = -w * (k.to_f64() + 1.0)
+        let (sn, cs) = ang.sin_cos()
+        re -= lpc[k].to_f64() * cs
+        im -= lpc[k].to_f64() * sn
+    }
+    let mag = (re * re + im * im).sqrt()
+    if mag < 1e-9 { 1e9 } else { 1.0 / mag }
+}
+
+
+/// Breath noise: the energy of the recording between the harmonics (harmonic bins masked out), in
+/// 24 log bands with a fine envelope.
+fn learn_breath(x: [f64], f0: f64, n_harm: u64, dt: f64, points: u64, ref_amp: f64) -> Vec<NoiseBand> {
+    let n = x.len()
+    let nb = NOISE_BANDS
+    let ratio = noise_ratio()
+    let nfft = 4096u64
+    let half = nfft / 2
+    let w2 = hann_energy2(nfft)
+    let scale = 2.0 / (nfft.to_f64() * w2)
+    let hop = (dt * SRF).round().to_u64()
+    let raw_frames = (n + hop - 1) / hop
+    let frames = if raw_frames < points { if raw_frames < 1 { 1 } else { raw_frames } } else { points }
+    let envs: Vec<Vec<f64>> = Vec.with_capacity(nb)
+    for _ in 0..nb { envs.push(Vec.filled(frames, 0.0)) }
+    let w: Vec<f64> = Vec.with_capacity(nfft)
+    for i in 0..nfft { w.push(0.5 - 0.5 * (TAU * i.to_f64() / (nfft - 1).to_f64()).cos()) }
+    let blo: Vec<u64> = Vec.with_capacity(nb)
+    let bhi: Vec<u64> = Vec.with_capacity(nb)
+    for b in 0..nb {
+        let (k0, k1) = band_bins(noise_center(b), ratio, nfft)
+        blo.push(k0)
+        bhi.push(k1)
+    }
+    // harmonic mask (bins near multiples of f0 up to the harmonic count and Nyquist)
+    let mask: Vec<bool> = Vec.filled(half + 1, false)
+    let nh1 = if n_harm < 1 { 1 } else { n_harm }
+    for k in 1..=nh1 {
+        let fk = f0 * k.to_f64()
+        if fk > 20000.0 { break }
+        let wd = (fk * 0.025).max(40.0)
+        let a0 = (fk - wd) / (48000.0 / nfft.to_f64())
+        let a = if a0 <= 0.0 { 0 } else { a0.floor().to_u64() }
+        let b0 = (fk + wd) / (48000.0 / nfft.to_f64())
+        let b1 = b0.ceil().to_u64()
+        let b = if b1 > half { half } else { b1 }
+        for j in a..=b { mask[j] = true }
+    }
+    let ni = n.to_i64()
+    let re: Vec<f64> = Vec.filled(nfft, 0.0)
+    let im: Vec<f64> = Vec.filled(nfft, 0.0)
+    for m in 0..frames {
+        let ctr = m.to_f64() * hop.to_f64()
+        let base = ctr.round().to_i64() - (nfft / 2).to_i64()
+        for i in 0..nfft {
+            let idx = base + i.to_i64()
+            re[i] = if idx >= 0 && idx < ni { x[idx.to_u64()] * w[i] } else { 0.0 }
+            im[i] = 0.0
+        }
+        fft(mut re, mut im, false)
+        for b in 0..nb {
+            let k0 = blo[b]
+            let k1 = bhi[b]
+            if k1 < k0 || k0 > half - 1 { continue }
+            let pw: f64 = 0.0
+            for k in k0..=k1 {
+                if k <= half && !mask[k] { pw += re[k] * re[k] + im[k] * im[k] }
+            }
+            envs[b][m] = (pw * scale).sqrt()
+        }
+    }
+    let out: Vec<NoiseBand> = Vec.with_capacity(nb)
+    let tiny = ref_amp * 1e-4
+    for b in 0..nb {
+        let mx: f64 = 0.0
+        for v in envs[b] { if v > mx { mx = v } }
+        let env: Vec<f32> = Vec.with_capacity(frames)
+        for i in 0..frames {
+            let v = envs[b][i]
+            env.push(if mx < tiny || !finite(v) { 0.0 } else { v.to_f32() })
+        }
+        out.push(NoiseBand { hz: noise_center(b), env })
+    }
+    out
+}
+
+fn hann_energy2(nfft: u64) -> f64 {
+    let s: f64 = 0.0
+    let den = (nfft - 1).to_f64()
+    for i in 0..nfft {
+        let w = 0.5 - 0.5 * (TAU * i.to_f64() / den).cos()
+        s += w * w
+    }
+    s
+}
+
+fn raised(t: f64, T: f64) -> f64 {
+    if t >= T { 1.0 } else { 0.5 - 0.5 * (PI * t / T).cos() }
+}
+
+/// What ears/like.py would call the rise of a raised-cosine attack lasting T seconds, when the top is
+/// taken over the first 0.6 s.
+fn rise_of_attack(T: f64) -> f64 {
+    let top = raised(0.6, T)
+    let i = 0u64
+    while i <= 600 {
+        let t = i.to_f64() * 0.001
+        if raised(t, T) > 0.70710678 * top { return t }
+        i += 1
+    }
+    0.6
+}
+
+/// Choose the attack length T whose like.py rise is `target` seconds (small T corrected for the
+/// shared 1 ms onset ramp and breath noise).
+fn attack_for_rise(target: f64) -> f64 {
+    let best_T: f64 = 0.01
+    let best_e: f64 = 1e9
+    let i = 0u64
+    while i <= 400 {
+        let T = 0.003 * (2000.0f64).pow(i.to_f64() / 400.0)
+        let e = (rise_of_attack(T) - target).abs()
+        if e < best_e { best_e = e; best_T = T }
+        i += 1
+    }
+    if best_T < 0.06 { best_T * 0.66 } else { best_T }
+}
+
+/// Rise as ears/like.py measures it: from the 10 ms RMS crossing 5% of its maximum (the onset) until
+/// the 2 ms RMS first passes 70.7% of its top in the first 0.6 s.
+fn like_rise_seconds(mono: [f32]) -> f64 {
+    let n = mono.len()
+    if n < 480 { return 0.02 }
+    // 10 ms box RMS to find the onset like like.py's cut()
+    let bl = 480u64
+    let nb = n / bl
+    let k: Vec<f64> = Vec.with_capacity(nb)
+    let kmax: f64 = 0.0
+    for i in 0..nb {
+        let s: f64 = 0.0
+        for j in 0..bl {
+            let v = mono[i * bl + j].to_f64()
+            s += v * v
+        }
+        let r = (s / bl.to_f64()).sqrt()
+        k.push(r)
+        if r > kmax { kmax = r }
+    }
+    if kmax <= 1e-9 { return 0.02 }
+    let mut_b = 0u64
+    while mut_b < nb && k[mut_b] <= 0.05 * kmax { mut_b += 1 }
+    let on0 = mut_b * bl
+    let on = if on0 > 48 { on0 - 48 } else { 0 }
+    // 2 ms RMS from there over the first 0.6 s
+    let win = 96u64
+    let len0 = n - on
+    let len = if len0 < 28800 { len0 } else { 28800 }
+    if len < win + 2 { return 0.02 }
+    let e: Vec<f64> = Vec.with_capacity(len)
+    for i in 0..len {
+        let a = if i > win / 2 { i - win / 2 } else { 0 }
+        let b = if i + win / 2 < len { i + win / 2 } else { len }
+        let s: f64 = 0.0
+        for j in a..b {
+            let v = mono[on + j].to_f64()
+            s += v * v
+        }
+        e.push((s / (b - a).to_f64()).sqrt())
+    }
+    let top: f64 = 0.0
+    for v in e { if v > top { top = v } }
+    if top <= 0.0 { return 0.02 }
+    for i in 0..len {
+        if e[i] > top * 0.70710678 { return i.to_f64() / SRF }
+    }
+    0.02
+}
+
+/// Learn a held body from a mono 48 kHz recording.
+pub fn learn_held(mono: [f32], name: str, source: str, licence: str, sure: f32) -> Body fails { CaptureError } {
+    let n0 = mono.len()
+    if n0 < 4800 { fail .Fail { text: "the recording is too short for a held sound: 0.1 s or more is needed" } }
+    let x0: Vec<f64> = Vec.with_capacity(n0)
+    for v in mono { x0.push(if finite32(v) { v.to_f64() } else { 0.0 }) }
+    let mean: f64 = 0.0
+    for v in x0 { mean += v }
+    let mean = mean / n0.to_f64()
+    for i in 0..n0 { x0[i] -= mean }
+    let start = onset_sample(mono)
+    let maxlen = (HELD_SECONDS * SRF).round().to_u64()
+    let avail = n0 - start
+    let n = if avail > maxlen { maxlen } else { avail }
+    if n < 4800 { fail .Fail { text: "the recording has less than 0.1 s of sound after the silence: too short for a held sound" } }
+    let x: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n { x.push(x0[start + i]) }
+    let peak: f64 = 0.0
+    for v in x { if v.abs() > peak { peak = v.abs() } }
+    if peak < 1e-5 { fail .Fail { text: "the recording is silent: there is no sound to learn from" } }
+
+    // coarse pitch first, then the pitch line around it
+    let (f1, c1) = acf_pitch(x[0..(if n < 16384 { n } else { 16384 })], 45.0, 1200.0)
+    let mid0 = (n / 3)
+    let segm: Vec<f64> = Vec.with_capacity(16384)
+    let take = if mid0 + 16384 <= n { 16384 } else { n - mid0 }
+    for i in 0..take { segm.push(x[mid0 + i]) }
+    let (fm, cm) = acf_pitch(segm, 45.0, 1200.0)
+    let hint = if cm > 0.25 && cm >= c1 { fm } else if c1 > 0.25 { f1 } else { 0.0 }
+    if !(hint > 0.0) { fail .Fail { text: "no steady pitch was found: this sound has no held note to learn" } }
+    let (pitch_line, f0_med) = track_held_pitch(x, n, hint)
+    if !(f0_med > 0.0) { fail .Fail { text: "no steady pitch was found: this sound has no held note to learn" } }
+    let root = midi_of(f0_med)
+    let f0 = hz(root)
+
+    // steady spectrum
+    let nfft = 65536u64
+    let power = steady_power(x, n)
+    let binw = 48000.0 / nfft.to_f64()
+    // harmonic amplitudes
+    let km0 = (15000.0 / f0).floor().to_u64()
+    let km1 = if km0 < HELD_MAX_HARMONICS { km0 } else { HELD_MAX_HARMONICS }
+    let k_max = if km1 < 1 { 1 } else { km1 }
+    let h_amp: Vec<f64> = Vec.with_capacity(k_max)
+    for k in 1..=k_max {
+        let fk = f0 * k.to_f64()
+        let w = (fk * 0.01).max(3.0 * binw)
+        let lo0 = (fk - w) / binw
+        let lo1 = if lo0 <= 0.0 { 1 } else { lo0.floor().to_u64() }
+        let lo = if lo1 < 1 { 1 } else { lo1 }
+        let hi0 = (fk + w) / binw
+        let hi1 = hi0.ceil().to_u64()
+        let hi = if hi1 > power.len() - 1 { power.len() - 1 } else { hi1 }
+        let p: f64 = 0.0
+        for j in lo..=hi { if power[j] > p { p = power[j] } }
+        h_amp.push(p.sqrt())
+    }
+    // Smooth spectral envelope: interpolate the harmonic amplitudes onto a 1024-point frequency grid,
+    // lifter the cepstrum to remove the harmonic ripple, then fit an all-pole tube of order 72.
+    let menv = 1024u64
+    let mhalf = menv / 2
+    let re: Vec<f64> = Vec.filled(menv, 0.0)
+    let im: Vec<f64> = Vec.filled(menv, 0.0)
+    let lh: Vec<f64> = Vec.with_capacity(h_amp.len())
+    for v in h_amp { lh.push((v + 1e-12).ln()) }
+    let kh = lh.len()
+    for j in 0..=mhalf {
+        let f = j.to_f64() * 48000.0 / menv.to_f64()
+        let u = f / f0
+        let l: f64 = if kh == 0 { 0.0 } else if u <= 1.0 { lh[0] } else if u >= kh.to_f64() { lh[kh - 1] } else {
+            let i0 = u.floor().to_u64()
+            let fr = u - i0.to_f64()
+            lh[i0 - 1] * (1.0 - fr) + lh[i0] * fr
+        }
+        re[j] = l
+        if j > 0 && j < mhalf { re[menv - j] = l }
+    }
+    fft(mut re, mut im, true)
+    let qm0 = (SRF / (1.9 * f0)).floor().to_u64()
+    let qm1 = if qm0 < 8 { 8 } else { qm0 }
+    let qmax = if qm1 > menv / 4 { menv / 4 } else { qm1 }
+    let cep: Vec<f64> = re.clone()
+    for q in 0..menv {
+        let d = if q <= menv / 2 { q } else { menv - q }
+        let df = d.to_f64()
+        let qf = qmax.to_f64()
+        let g = if df <= qf * 0.6 { 1.0 } else if d < qmax { 0.5 + 0.5 * (PI * (df - qf * 0.6) / (qf * 0.4)).cos() } else { 0.0 }
+        re[q] = cep[q] * g
+        im[q] = 0.0
+    }
+    fft(mut re, mut im, false)
+    let penv: Vec<f64> = Vec.with_capacity(mhalf + 1)
+    for k in 0..=mhalf {
+        penv.push((2.0 * re[k]).exp())
+    }
+    // the tube from the envelope
+    let lpc = lpc_from_power(penv, LPC_ORDER, menv)
+    if lpc.len() < 4 { fail .Fail { text: "could not fit a tube (linear prediction) to this recording" } }
+    // source harmonic strengths: measured harmonics divided by what the tube passes at those frequencies
+    let src: Vec<f64> = Vec.with_capacity(h_amp.len())
+    let mut_smax: f64 = 0.0
+    for k in 1..=h_amp.len() {
+        let fk = f0 * k.to_f64()
+        let hres = lpc_response(lpc, fk, 48000.0)
+        let v = h_amp[k - 1] / hres.max(1e-4)
+        src.push(v)
+        if v > mut_smax { mut_smax = v }
+    }
+    let smax = if mut_smax > 0.0 { mut_smax } else { 1.0 }
+    let harmonics: Vec<f32> = Vec.with_capacity(src.len())
+    for v in src {
+        harmonics.push(clampf(v / smax, 0.0, 1.0).to_f32())
+    }
+    // envelope shape: attack, release, roughness
+    let fl = 96u64
+    let nf = n / fl
+    let env: Vec<f64> = Vec.with_capacity(nf)
+    for f in 0..nf {
+        let s: f64 = 0.0
+        for i in 0..fl {
+            let v = x[f * fl + i]
+            s += v * v
+        }
+        env.push((s / fl.to_f64()).sqrt())
+    }
+    let a1 = nf / 3
+    let b1 = nf - a1
+    let steady = median_of(move env[a1..b1].to_vec())
+    let steady = if steady > 1e-9 { steady } else { peak }
+    let mut_att = 0u64
+    while mut_att < nf - 1 && env[mut_att] < 0.9 * steady { mut_att += 1 }
+    // our raised-cosine envelope passes 5% at 0.143 T and 70.7% at 0.636 T, a like.py rise of 0.493 T
+    let rise_like = like_rise_seconds(mono)
+    let attack = clampf(attack_for_rise(rise_like), 0.002, 2.0)
+    let _ = mut_att
+    // release: if the recording fades at its end
+    let mut_last = 0u64
+    for f in 0..nf { if env[f] >= 0.9 * steady { mut_last = f } }
+    let tail_s = (nf - 1 - mut_last).to_f64() * fl.to_f64() / SRF
+    let release = if tail_s > 0.02 && tail_s < 1.5 && env[nf - 1] < 0.4 * steady { clampf(tail_s, 0.02, 0.5) } else { 0.06 }
+    // roughness: wobble of the short envelope about its smooth trend
+    let mut_var: f64 = 0.0
+    let mut_cnt: f64 = 0.0
+    for f in 2..nf - 2 {
+        let loc = (env[f - 2] + env[f - 1] + env[f] + env[f + 1] + env[f + 2]) / 5.0
+        if loc > 0.3 * steady {
+            let d = (env[f] - loc) / loc
+            mut_var += d * d
+            mut_cnt += 1.0
+        }
+    }
+    let roughness = clamp01((if mut_cnt > 0.0 { (mut_var / mut_cnt).sqrt() } else { 0.0 }) * 2.0)
+    // vibrato from the pitch line
+    let mut_pmean: f64 = 0.0
+    let np = pitch_line.len() / 2
+    for j in 0..np { mut_pmean += pitch_line[2 * j + 1].to_f64() }
+    let pmean = if np > 0 { mut_pmean / np.to_f64() } else { 1.0 }
+    let mut_pvar: f64 = 0.0
+    for j in 0..np {
+        let d = pitch_line[2 * j + 1].to_f64() - pmean
+        mut_pvar += d * d
+    }
+    let pstd = if np > 1 { (mut_pvar / np.to_f64()).sqrt() } else { 0.0 }
+    let vib_cents = pstd * 1732.0 * 1.4
+    let durb = if np > 1 { pitch_line[2 * (np - 1)].to_f64() - pitch_line[0].to_f64() } else { 0.1 }
+    let vib_hz = if vib_cents > 4.0 && durb > 0.1 {
+        let mut_cross = 0u64
+        for j in 1..np {
+            let a = pitch_line[2 * (j - 1) + 1].to_f64() - pmean
+            let b = pitch_line[2 * j + 1].to_f64() - pmean
+            if (a <= 0.0 && b > 0.0) || (a >= 0.0 && b < 0.0) { mut_cross += 1 }
+        }
+        clampf(mut_cross.to_f64() / 2.0 / durb, 0.0, 9.0).to_f32()
+    } else { 0.0f32 }
+
+    let mut_hd = HeldData {
+        h0: f0.to_f32(),
+        duration: (n.to_f64() / SRF).to_f32(),
+        pitch: pitch_line,
+        harmonics: harmonics.clone(),
+        lpc,
+        vibrato_hz: vib_hz,
+        vibrato_cents: vib_cents.to_f32(),
+        roughness: roughness.to_f32(),
+        attack: attack.to_f32(),
+        release: release.to_f32(),
+        level: 1.0f32,
+        noise_dt: 0.02f32,
+    }
+    // level: the RMS of the recording; a plain rendering at velocity 0.7 is scaled to it
+    let orig_rms: f64 = 0.0
+    for v in x { orig_rms += v * v }
+    let orig_rms = (orig_rms / n.to_f64()).sqrt()
+    mut_hd.level = orig_rms.to_f32()
+    // breath: the recording's energy between the harmonics (not the phase-cancelled difference,
+    // which would double the harmonic energy)
+    let nh_count = harmonics.len()
+    let noise = learn_breath(x, f0, nh_count, 0.02, 96, peak)
+    // calibrate the attack on the rendered sound itself (with its breath): scan a few nearby values,
+    // because the measured rise moves in steps of a waveform period, and keep the one that lands nearest
+    let secs0 = n.to_f64() / SRF
+    let a_start = mut_hd.attack.to_f64()
+    let scan: [f64; 12] = [1.0, 0.9, 1.1, 0.8, 1.2, 0.7, 1.3, 0.6, 1.45, 0.5, 1.6, 0.4]
+    let best_a = mut_hd.attack
+    let best_err: f64 = 1e9
+    let tol = if rise_like * 0.12 > 0.0015 { rise_like * 0.12 } else { 0.0015 }
+    for si in 0..12 {
+        mut_hd.attack = clampf(a_start * scan[si], 0.002, 3.0).to_f32()
+        let probe = Body { name: name.clone(), kind: "held", root, source: source.clone(), licence: licence.clone(), sure, modes: [], noise: noise.clone(), noise_dt: 0.02f64, held: .Some(mut_hd.clone()) }
+        let probe_st = note(probe, root.to_f32(), 0.7f32, secs0.to_f32(), Change.plain())
+        let pn2 = if probe_st.left.len() < probe_st.right.len() { probe_st.left.len() } else { probe_st.right.len() }
+        let probe_mono: Vec<f32> = Vec.with_capacity(pn2)
+        for i in 0..pn2 { probe_mono.push((probe_st.left[i] + probe_st.right[i]) * 0.5) }
+        let meas = like_rise_seconds(probe_mono)
+        let err = (meas - rise_like).abs()
+        if err < best_err {
+            best_err = err
+            best_a = mut_hd.attack
+        }
+        if err < tol { break }
+    }
+    mut_hd.attack = best_a
+    Body { name: name.clone(), kind: "held", root, source: source.clone(), licence: licence.clone(), sure, modes: [], noise, noise_dt: 0.02f64, held: .Some(mut_hd.clone()), dense: false, hits: count_attacks(mono), pitch_sure: pitch_sure_of(mono) }
+}

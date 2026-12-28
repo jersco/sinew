@@ -1,0 +1,130 @@
+{
+ "name": "arrow_hit",
+ "seconds": 0.8,
+ "seed": 23,
+ "lufs": -20.0,
+ "set": "fight",
+ "heavy": false,
+ "dirt": 0.11429,
+ "dirt_clean": 0.6667,
+ "layers": [
+  {
+   "at": 0.0,
+   "gain": 2.15,
+   "pan": 0.0,
+   "exciter": {
+    "type": "partials",
+    "partials": [
+     [
+      118,
+      0.8,
+      0.09
+     ],
+     [
+      165,
+      1.0,
+      0.13
+     ],
+     [
+      248,
+      0.8,
+      0.11
+     ],
+     [
+      330,
+      0.55,
+      0.08
+     ],
+     [
+      478,
+      0.35,
+      0.05
+     ],
+     [
+      640,
+      0.4,
+      0.035
+     ],
+     [
+      910,
+      0.4,
+      0.03
+     ],
+     [
+      1450,
+      0.3,
+      0.02
+     ],
+     [
+      2050,
+      0.2,
+      0.014
+     ]
+    ],
+    "attack": 0.0015,
+    "detune": 0.03,
+    "random_phase": true
+   }
+  },
+  {
+   "at": 0.0,
+   "gain": 0.9,
+   "pan": 0.0,
+   "exciter": {
+    "type": "noise",
+    "lo": 450,
+    "hi": 2400,
+    "order": 2,
+    "attack": 0.0006,
+    "tau": 0.004,
+    "tau2": 0.05,
+    "mix2": 0.12
+   }
+  },
+  {
+   "at": 0.0,
+   "gain": 0.26,
+   "pan": 0.0,
+   "exciter": {
+    "type": "thump",
+    "hz": 312,
+    "drop": 0.0,
+    "tau": 0.16,
+    "rise": 0.01,
+    "buzz_hz": [
+     [
+      0,
+      27.0
+     ],
+     [
+      0.8,
+      40.5
+     ]
+    ],
+    "buzz_depth": 1.0,
+    "vary_pitch": 0.0
+   },
+   "dur": 0.8
+  },
+  {
+   "at": 0.0,
+   "gain": 0.22,
+   "pan": 0.0,
+   "exciter": {
+    "type": "noise",
+    "lo": 5200,
+    "hi": 9500,
+    "order": 2,
+    "attack": 0.0004,
+    "tau": 0.008
+   },
+   "dur": 0.08,
+   "skip_dirt": true
+  }
+ ],
+ "space": {
+  "room": 0.22,
+  "room_decay": 0.7,
+  "width": 1.0
+ }
+}

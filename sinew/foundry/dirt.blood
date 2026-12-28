@@ -1,0 +1,201 @@
+/// Dirt: distortion with a physical cause.
+///
+/// A body is driven a little past what it can take:
+/// - the stop: the low and middle part of its swing (below ~1.1 kHz, a steep 4-pole split) runs into a
+///   lopsided soft stop (`tanh(D*u + bias)`): one side of the swing hits sooner than the other, so the
+///   distortion is lopsided and makes even harmonics as well as odd. The top of the swing does not enter
+///   the stop at all; it is carried straight through and rolled off more as the dirt grows, so nothing fizzes.
+/// - the loose rivet: a small resonance at 1.9 kHz, rung by the side of the swing that hits the stop.
+/// A DC blocker keeps the lopsided stop from leaving an offset. Everything here is memoryless plus
+/// one-pole sections, so nothing aliases: the driven part is band-limited before the nonlinearity and
+/// low-passed after it.
+namespace foundry
+
+/// One sample of the raw lopsided stop: tanh(drive * x + bias) - tanh(bias).
+pub fn dirt_curve(x: f32, drive: f32, bias: f32) -> f32 {
+    tanh_f(drive * x + bias) - tanh_f(bias)
+}
+
+fn tanh_f(x: f32) -> f32 {
+    if x > 9.0 { 1.0 } else if x < -9.0 { -1.0 } else {
+        let e = (2.0 * x).exp()
+        (e - 1.0) / (e + 1.0)
+    }
+}
+
+/// Dirt amount a: 0 is clean, 1 is a hard stop, more drives the stop further.
+/// Mutates `out` in place and returns the peak swing of the driven part (0 when there was nothing to drive).
+pub fn apply_dirt(mut out: [f32], dirt: CV, seed: u64) -> f32 {
+    let n = out.len()
+    if n == 0 || dirt.max() <= 0.0005 { return 0.0 }
+    let ac = 1.0 - (-TAU * 2600.0 / SRF).exp()
+    let pc = 1.0 - (-TAU * 6500.0 / SRF).exp()
+    let hc = 1.0 - (-TAU * 5200.0 / SRF).exp()
+    let dc = 1.0 - (-TAU * 18.0 / SRF).exp()
+    // 4-pole low split: lo is the mass that hits the stop, hi is the rolled-off top
+    let lo: Vec<f32> = Vec.filled(n, 0.0)
+    let pk: f32 = 0.0
+    let l1: f32 = 0.0
+    let l2: f32 = 0.0
+    let l3: f32 = 0.0
+    let l4: f32 = 0.0
+    for i in 0..n {
+        l1 += ac * (out[i] - l1)
+        l2 += ac * (l1 - l2)
+        l3 += ac * (l2 - l3)
+        l4 += ac * (l3 - l4)
+        lo[i] = l4
+        pk = maxf(pk, l4.abs())
+    }
+    if pk < 1e-7 { return 0.0 }
+    let bias: f32 = 0.45
+    let tb = tanh_f(bias)
+    let g0 = 1.0 - tb * tb
+    // rivet state (2-pole resonator at 1900 Hz, 140 Hz band)
+    let rr = (-PI * 140.0 / SRF).exp()
+    let rc = 2.0 * rr * (TAU * 1900.0 / SRF).cos()
+    let rg = (1.0 - rr) * 2.0
+    // filter states
+    let d1: f32 = 0.0
+    let p1: f32 = 0.0
+    let p2: f32 = 0.0
+    let h1: f32 = 0.0
+    let h2: f32 = 0.0
+    let r1: f32 = 0.0
+    let r2: f32 = 0.0
+    let _ = seed
+    for i in 0..n {
+        let t = i.to_f32() / SRF
+        let a = clampf(dirt.at(t), 0.0, 2.0)
+        let w = clampf(a, 0.0, 1.0)
+        let d = 1.0 + 7.0 * a
+        let u = lo[i] / pk
+        let sat = (tanh_f(d * u + bias) - tb) * (g0 / d)
+        let yl = (1.0 - w) * lo[i] + w * pk * sat
+        // DC blocker (the lopsided stop would otherwise leave an offset)
+        d1 += dc * (yl - d1)
+        yl -= d1
+        // post low-pass of the driven part (keeps harmonics below the rolled-off top)
+        p1 += pc * (yl - p1)
+        p2 += pc * (p1 - p2)
+        // top: straight through, rolled off more as dirt grows
+        let hi = out[i] - lo[i]
+        let hs = hi * (1.0 - 0.5 * w)
+        h1 += hc * (hs - h1)
+        h2 += hc * (h1 - h2)
+        let hif = (1.0 - w) * hs + w * h2
+        // loose rivet: rung by the side of the swing that hits the stop
+        let gate = maxf(0.0, u - 0.5)
+        let r0 = gate + rc * r1 - rr * rr * r2
+        r2 = r1
+        r1 = r0
+        let riv = rg * (r0 - r1) * 0.5 * 0.5
+        out[i] = p2 + hif + pk * w * riv
+    }
+    pk
+}
+
+priv fn dirt_harm_db(x: [f32], n: u64, k: u64, f0: f32) -> f32 {
+    let re: f32 = 0.0
+    let im: f32 = 0.0
+    for i in 0..n {
+        let w = 0.5 - 0.5 * (TAU * i.to_f32() / (n - 1).to_f32()).cos()
+        let ph = TAU * (f0 * k.to_f32()) * (i.to_f32() / SRF)
+        re += x[i] * w * ph.cos()
+        im += x[i] * w * ph.sin()
+    }
+    20.0 * ((re * re + im * im).sqrt() / (n.to_f32() * 0.25) + 1e-12).log10()
+}
+
+/// Energy above 8 kHz, by a 4th-order difference (its response is flat-ish in the top octave).
+priv fn dirt_hi_energy(x: [f32], n: u64) -> f64 {
+    let s: f64 = 0.0
+    for i in 4..n {
+        let h = 0.5 * (x[i] - 4.0 * x[i - 1] + 6.0 * x[i - 2] - 4.0 * x[i - 3] + x[i - 4])
+        s += h.to_f64() * h.to_f64()
+    }
+    s
+}
+
+test "dirt: more dirt gives more harmonics, even ones too, without fizz" {
+    let n: u64 = 24000
+    let mk: f32 = 220.0
+    // a 220 Hz tone with a little broadband air on top (so the top has something to lose)
+    let air: Vec<f32> = Vec.filled(n, 0.0)
+    let rng = Rng.from(7, 1, 1)
+    let lp: f32 = 0.0
+    for i in 0..n {
+        lp += 0.35 * (rng.bip() - lp)
+        air[i] = lp
+    }
+    let base: Vec<f32> = Vec.filled(n, 0.0)
+    for i in 0..n {
+        let tt = i.to_f32() / SRF
+        base[i] = 0.8 * (TAU * mk * tt).sin() * (-tt / 0.5).exp() + 0.25 * air[i] * (-tt / 0.3).exp()
+    }
+    let amounts: Vec<f32> = []
+    amounts.push(0.0)
+    amounts.push(0.25)
+    amounts.push(0.5)
+    amounts.push(0.75)
+    amounts.push(1.0)
+    let odd: Vec<f32> = []
+    let even: Vec<f32> = []
+    let hi: Vec<f64> = []
+    let fund: Vec<f32> = []
+    for j in 0..amounts.len() {
+        let y = base.clone()
+        apply_dirt(mut y, CV.const(amounts[j]), 1)
+        fund.push(dirt_harm_db(y, n, 1, mk))
+        let os: f32 = 0.0
+        let es: f32 = 0.0
+        for k in 2..21 {
+            let h = dirt_harm_db(y, n, k, mk)
+            if k % 2 == 0 { es += 10.0f32.pow(h / 10.0) } else { os += 10.0f32.pow(h / 10.0) }
+        }
+        // harmonics against the fundamental: odd and even both climb as the dirt grows
+        odd.push(10.0 * os.log10() - fund[j])
+        even.push(10.0 * (es + 1e-12).log10() - fund[j])
+        hi.push(dirt_hi_energy(y, n))
+    }
+    for j in 1..amounts.len() {
+        assert odd[j] > odd[j - 1] + 1.0
+        assert even[j] > even[j - 1] + 1.0
+    }
+    // even harmonics are really there: only a lopsided stop makes them
+    assert even[4] > -40.0
+    assert odd[4] > -30.0
+    // no fizz: the energy over 8 kHz never grows by more than 3 dB (it falls as the top is rolled off)
+    let three_db = 10.0f64.pow(0.3)
+    for j in 1..amounts.len() {
+        assert hi[j] <= hi[0] * three_db
+        assert hi[j] <= hi[j - 1] * three_db
+    }
+}
+
+test "dirt: loud tone above the driven band passes clean, no aliasing at 48 kHz" {
+    // a 13.5 kHz tone is far above the driven low band; if the drive wrapped around 48 kHz its 3rd
+    // harmonic (40.5 kHz) would fold back to 7.5 kHz
+    let n: u64 = 24000
+    let hi: Vec<f32> = Vec.filled(n, 0.0)
+    for i in 0..n {
+        hi[i] = 0.8 * (TAU * 13500.0 * (i.to_f32() / SRF)).sin()
+    }
+    apply_dirt(mut hi, CV.const(1.0), 1)
+    let re7: f32 = 0.0
+    let im7: f32 = 0.0
+    let re13: f32 = 0.0
+    let im13: f32 = 0.0
+    for i in 0..n {
+        let ph7 = TAU * 7500.0 * (i.to_f32() / SRF)
+        let ph13 = TAU * 13500.0 * (i.to_f32() / SRF)
+        re7 += hi[i] * ph7.cos()
+        im7 += hi[i] * ph7.sin()
+        re13 += hi[i] * ph13.cos()
+        im13 += hi[i] * ph13.sin()
+    }
+    let alias = (re7 * re7 + im7 * im7).sqrt()
+    let keep = (re13 * re13 + im13 * im13).sqrt()
+    assert keep > 300.0
+    assert alias < keep * 0.001
+}

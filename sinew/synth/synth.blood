@@ -1,0 +1,184 @@
+/// Synth: Sinew's sound engine in the browser. It renders score parts with `engine.wasm` in a pool of workers, plays
+/// them with Web Audio, draws scopes and stems from the analysers, and exports WAV files.
+namespace synth
+
+/// What an app can ask for.
+@derive(native.Calls)
+pub enum Call {
+    /// Gives the views the page's look as JSON (colours, hairlines, type faces), so Blood and the canvases share one
+    /// set of numbers, written in `look.blood`.
+    @native.Calls(silent: true)
+    Look { palette: str }
+    /// Checks the score, renders every part whose content changed, and answers `Ready` with the piece's length.
+    Load { score: str }
+    /// Starts playing at `from` seconds (0 starts at the beginning).
+    @native.Calls(silent: true)
+    Play { from: f64 }
+    /// Stops playing where it is.
+    @native.Calls(silent: true)
+    Pause
+    /// Moves to `at` seconds, playing on from there if it was playing.
+    @native.Calls(silent: true)
+    Seek { at: f64 }
+    /// Sets the level of one instrument, 0 to 1.
+    @native.Calls(silent: true)
+    Level { instrument: i64, gain: f64 }
+    /// Mutes or unmutes one instrument.
+    @native.Calls(silent: true)
+    Mute { instrument: i64, on: bool }
+    /// Solos one instrument, or stops soloing it.
+    @native.Calls(silent: true)
+    Solo { instrument: i64, on: bool }
+    /// Loops one scene, or all of the piece when `scene` is -1.
+    @native.Calls(silent: true)
+    Loop { scene: i64 }
+    /// Plays one note on an instrument at once, with its three controls `a`, `b` and `c`.
+    @native.Calls(silent: true)
+    Note { instrument: i64, midi: f64, velocity: f64, a: f64, b: f64, c: f64 }
+    /// A control of the instrument playing now was changed while the music plays: that one instrument's part of
+    /// this scene is rendered again with the control at `value` and cross-faded in where the old one is, no gap.
+    @native.Calls(silent: true)
+    Control { instrument: i64, k: i64, value: f64 }
+    /// Puts one played note into the score text: `score`'s scene `scene`, part of `instrument`, at `beat` for
+    /// `beats` beats, MIDI `midi`, `velocity`; `a`, `b`, `c` are the panel's controls if the part has to be made.
+    /// Answers `Recorded` with the whole score text, formatted.
+    Record { score: str, scene: i64, instrument: i64, beat: f64, beats: f64, midi: f64, velocity: f64, a: f64, b: f64, c: f64 }
+    /// Exports `what`: "mix", "stems", "loop" or "loop_stems" (the last two for `scene`) as a download, and answers
+    /// `Exported` with the file's name.
+    Export { what: str, scene: i64 }
+    /// Saves `text` as a file named after `name` (the score's title) in the browser's downloads, and answers `Exported`.
+    SaveScore { text: str, name: str }
+    /// Asks for a score file from the device; answered with `Opened`, or a cancelled `Failed` when nothing was chosen.
+    OpenScore
+    /// Reads `assets/sounds/manifest.json` (and leaves it ready for the `Sound` views), answering `Sounds` with its text.
+    LoadSounds
+    /// Plays one sound of the manifest, at a variation of it chosen here; `dry` picks its dry version when it has one.
+    @native.Calls(silent: true)
+    PlaySound { name: str, dry: bool }
+    /// Saves one sound of the manifest as a WAV (`file` 0 is its base file, 1.. its variations; `dry`: its dry version);
+    /// answers `Exported`.
+    ExportSound { name: str, file: i64, dry: bool }
+    /// Saves every sound of the manifest as one uncompressed zip; answers `Exported`.
+    ExportSounds
+    /// Asks for a folder holding a Foundry pack (`manifest.json` and its WAV files) and remembers it for this browser;
+    /// answered with `Sounds` carrying the folder's manifest.
+    ImportPack
+    /// Forgets the imported pack and goes back to the sounds shipped with the build; answers `Sounds`.
+    ForgetPack
+    /// Changes one note of the score text in a scene's part for an instrument: `action` is "add" (a new note, with
+    /// `a`, `b`, `c` the controls if the part has to be made), "set" (note `index` moved, lengthened or louder) or
+    /// "delete" (note `index` gone). Answers `Edited` with the whole new score text.
+    EditNote { score: str, scene: i64, instrument: i64, action: str, index: i64, beat: f64, beats: f64, midi: f64, velocity: f64, a: f64, b: f64, c: f64 }
+    /// The same for several notes at once (the song view's groups): `action` is "set" (data: [[index, beat, beats,
+    /// midi, velocity], ...]), "delete" (data: [index, ...]) or "add" (data: [[beat, beats, midi, velocity], ...],
+    /// for a paste). Answers `Edited` with the whole new score text.
+    EditMany { score: str, scene: i64, instrument: i64, action: str, data: str }
+    /// Picks a sound file (wav, mp3 or ogg); the browser decodes it and answers `Take`.
+    PickSound
+    /// Starts recording from the microphone (only ever sent by the Record key); answered later with `Take` or `Failed`.
+    @native.Calls(silent: true)
+    MicStart
+    /// Stops the microphone recording; the take is answered with `Take`.
+    @native.Calls(silent: true)
+    MicStop
+    /// Learns a body from the take between `start` and `end` seconds; answers `Learned` with plain words about it.
+    CaptureLearn { start: f64, end: f64 }
+    /// Adds the learned sound to the score as a new part (its body and `change` JSON saved inside the score) with a
+    /// name and a colour; answers `Edited` with the whole new score text.
+    CaptureAdd { score: str, scene: i64, name: str, color: str, change: str }
+    /// Plays one note on a learned instrument at once (its note path), with its `change` JSON.
+    @native.Calls(silent: true)
+    CaptureNote { slot: i64, midi: f64, velocity: f64, seconds: f64, change: str }
+    /// A control of a learned instrument changed: the `change` JSON replaces the part's change, the part is rendered
+    /// again and swapped in while playing, and the score text carries the new change (answered with `CaptureSet`).
+    @native.Calls(silent: true)
+    CaptureControl { slot: i64, change: str }
+    /// Plays the cut of the recording being turned into an instrument (the sound as it was picked or recorded).
+    @native.Calls(silent: true)
+    CaptureHearCut { start: f64, end: f64 }
+    /// Plays the learned body rebuilt from the cut (neutral change, one note at its root), to compare with the cut.
+    @native.Calls(silent: true)
+    CaptureHearRebuilt { start: f64, end: f64 }
+}
+
+/// What the synth tells the app.
+@derive(native.Events)
+pub enum Event {
+    /// Parts rendered so far, out of those that had changed.
+    Rendering { done: i64, total: i64 }
+    /// The score is checked and every part is rendered; `seconds` is how long the piece is, tail included.
+    Ready { seconds: f64 }
+    /// Where playback is, about ten times a second while playing.
+    At { seconds: f64 }
+    /// Playback reached the end.
+    Ended
+    /// A file was downloaded under this name.
+    Exported { name: str }
+    /// A score file was chosen: its `name` and the `score` text it holds.
+    Opened { name: str, score: str }
+    /// What could not be done.
+    Failed(native.Error)
+    /// The sounds manifest, as JSON text.
+    Sounds { json: str }
+    /// A sounds window was clicked in the browser: the `Sound` view handles its own pointer and says so.
+    Played { name: str }
+    /// A card was clicked in the browser: the `Stem` view handles its own pointer and says so; open this instrument.
+    Picked { instrument: i64 }
+    /// The timeline's bar strip was clicked or dragged: go to this second.
+    Scrubbed { seconds: f64 }
+    /// A played note was put into the score: the whole new score text.
+    Recorded { score: str }
+    /// A note was added, changed or deleted in the score from the song view: the whole new score text.
+    Edited { score: str }
+    /// A key chord while typing in the editor's text field, sent here so the app's undo reaches it: "undo" or "redo".
+    Chord { name: str }
+    /// A gesture in the song view (the piano roll): add a note, set one (move, lengthen, velocity) or delete one;
+    /// kind "play" only sounds the note (the note path, no change to the score).
+    RollEdit { kind: str, index: i64, beat: f64, beats: f64, midi: i64, velocity: f64 }
+    /// A gesture on several notes at once: kind "set", "delete" or "add", with data as JSON (see EditMany).
+    RollMany { kind: str, data: str }
+    /// A sound file was chosen (or a microphone recording stopped) and is being read and decoded now.
+    Reading
+    /// A sound file was read or a microphone recording finished: its name and length in seconds.
+    Take { name: str, seconds: f64 }
+    /// The start and end cut chosen on the waveform, in seconds.
+    WaveRange { start: f64, end: f64 }
+    /// capture_learn finished on the cut: plain words about what was found, and the sure value.
+    Learned { summary: str, sure: f64 }
+    /// A learned instrument's change was edited: the score text now carries it.
+    CaptureSet { score: str }
+}
+
+/// What it can put in a screen, drawn on a canvas from the analysers at the screen's own rate.
+@derive(native.Views)
+pub enum View {
+    /// The big scope: grid, 72 frequency bars, both waveforms, and the scene's badge and sentence. `color` is the
+    /// scene's six hex digits.
+    Scope { color: str }
+    /// One card: a gothic window with its pointed arch and tracery, the instrument's own drawing inside, its name and
+    /// words, and the 18-step meter; it lights from the analyser while `instrument` sounds. `color` is its glass.
+    Stem { instrument: i64, color: str }
+    /// The scenes as bars with small pointed marks between them and a candle-flame playhead that wavers with the sound.
+    Timeline
+    /// The page behind everything: black with a breath of violet, the oxblood candle light at the foot that wavers
+    /// slowly, corners in pure black, and a slow drift of thin smoke.
+    Ground
+    /// One instrument's strand alone and large, across the top of its panel: a key played makes it swing. `color` is
+    /// its glass.
+    Strand { instrument: i64, color: str }
+    /// A Foundry sound as a gothic window: its waveform inside the arch, its name and key letter; it lights while it
+    /// plays and is clicked to play it. `color` is its set's glass.
+    Sound { name: str, color: str, key: str }
+    /// The song view of a score: a plain piano roll for one scene and one instrument. `data` holds the notes as
+    /// "beat,len,midi,vel;..." and `ghosts` the notes of the other instruments as "midi,beat,len,vel;..." (drawn
+    /// faintly behind); `beats`, `bpb`, `grid` (grid step in beats, 0 for off) lay out the grid; `start` and `bpm`
+    /// place the playhead. Pointer gestures add, move, lengthen and set velocity; wheel and pinch zoom and scroll;
+    /// a Shift-drag over empty space selects several notes; Delete, the arrow keys, copy and paste work on them.
+    Roll { scene: i64, instrument: i64, color: str, data: str, ghosts: str, beats: f64, bpb: f64, grid: f64, start: f64, bpm: f64 }
+    /// The take being turned into an instrument: its waveform drawn from the sound just picked or recorded, with two
+    /// handles (start at `start` seconds, end at `end`) dragged to cut it. `color` is the colour it will get.
+    Wave { start: f64, end: f64, color: str }
+}
+
+/// What the synth said, or nothing when it is another plugin's.
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }

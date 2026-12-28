@@ -1,0 +1,19 @@
+namespace synth.synth_tests
+
+test "what the synth says is read as its own events" {
+    let .Some(.Ready(seconds)) = synth.heard(mut native.reply(synth.Event.Ready { seconds: 40.5 })) else { assert false; return }
+    assert seconds == 40.5
+    let .Some(.Rendering { done, total }) = synth.heard(mut native.reply(synth.Event.Rendering { done: 3, total: 12 })) else { assert false; return }
+    assert done == 3 && total == 12
+    let .Some(.At { seconds: at }) = synth.heard(mut native.reply(synth.Event.At { seconds: 12.25 })) else { assert false; return }
+    assert at == 12.25
+    assert synth.heard(mut native.reply(synth.Event.Ended)) is .Some(.Ended)
+    let .Some(.Exported { name }) = synth.heard(mut native.reply(synth.Event.Exported { name: "night_watch_mix.wav" })) else { assert false; return }
+    assert name == "night_watch_mix.wav"
+    let .Some(.Failed(e)) = synth.heard(mut native.reply(synth.Event.Failed(native.Error { code: "failed", words: "unknown field 'mood'" }))) else { assert false; return }
+    assert e.words == "unknown field 'mood'"
+}
+
+test "an event of another plugin is not the synth's" {
+    assert synth.heard(mut native.reply(native.Life.Started)) is .None
+}

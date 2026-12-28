@@ -1,0 +1,284 @@
+{
+ "name": "spell_ice",
+ "seconds": 4.0,
+ "seed": 59,
+ "lufs": -20.0,
+ "set": "magic",
+ "heavy": false,
+ "layers": [
+  {
+   "at": 0.0,
+   "gain": 1.3,
+   "pan": 0.0,
+   "exciter": {
+    "type": "strike",
+    "hardness": 0.9,
+    "velocity": 2.2,
+    "mass": 0.05,
+    "bounces": 0,
+    "restitution": 0.5
+   },
+   "body": {
+    "type": "crack",
+    "material": "glass",
+    "shape": "plate",
+    "size": 0.22,
+    "hz": 1174.66,
+    "modes": 26,
+    "damp": 3.0,
+    "breaks": 4,
+    "every": 0.1,
+    "force": 0.6
+   }
+  },
+  {
+   "at": 0.03,
+   "gain": [
+    [
+     0,
+     0.0
+    ],
+    [
+     0.05,
+     0.55
+    ],
+    [
+     0.12,
+     0.6
+    ],
+    [
+     0.3,
+     0.3
+    ],
+    [
+     0.55,
+     0.14
+    ],
+    [
+     0.74,
+     0.0
+    ]
+   ],
+   "pan": [
+    [
+     0,
+     -0.3
+    ],
+    [
+     0.4,
+     0.3
+    ]
+   ],
+   "exciter": {
+    "type": "scrape",
+    "speed": 0.45,
+    "pressure": 0.42,
+    "roughness": 0.25,
+    "stiffness": 800,
+    "mass": 0.0012
+   },
+   "body": {
+    "type": "modes",
+    "shape": "shell",
+    "material": "glass",
+    "hz": 1174.66,
+    "size": 0.25,
+    "modes": 26,
+    "damp": 2.4
+   },
+   "laws": {
+    "tension": [
+     [
+      0,
+      0.45
+     ],
+     [
+      0.62,
+      1.35
+     ]
+    ]
+   }
+  },
+  {
+   "at": 0.06,
+   "gain": [
+    [
+     0,
+     0.0
+    ],
+    [
+     0.07,
+     0.42
+    ],
+    [
+     0.14,
+     0.45
+    ],
+    [
+     0.3,
+     0.22
+    ],
+    [
+     0.55,
+     0.1
+    ],
+    [
+     0.72,
+     0.0
+    ]
+   ],
+   "pan": 0.25,
+   "exciter": {
+    "type": "scrape",
+    "speed": 0.4,
+    "pressure": 0.38,
+    "roughness": 0.22,
+    "stiffness": 700,
+    "mass": 0.001
+   },
+   "body": {
+    "type": "modes",
+    "shape": "shell",
+    "material": "glass",
+    "hz": 880.0,
+    "size": 0.28,
+    "modes": 24,
+    "damp": 2.6
+   },
+   "laws": {
+    "tension": [
+     [
+      0,
+      0.5
+     ],
+     [
+      0.6,
+      1.3
+     ]
+    ],
+    "couple": {
+     "amount": [
+      [
+       0,
+       0.15
+      ],
+      [
+       0.4,
+       0.35
+      ],
+      [
+       0.7,
+       0.1
+      ]
+     ],
+     "body": {
+      "type": "modes",
+      "shape": "plate",
+      "material": "glass",
+      "hz": 1760.0,
+      "size": 0.2,
+      "modes": 24,
+      "damp": 2.4
+     }
+    }
+   }
+  },
+  {
+   "at": 0.05,
+   "gain": [
+    [
+     0,
+     0.0
+    ],
+    [
+     0.03,
+     0.42
+    ],
+    [
+     0.1,
+     0.3
+    ],
+    [
+     0.3,
+     0.14
+    ],
+    [
+     0.55,
+     0.06
+    ],
+    [
+     0.74,
+     0.0
+    ]
+   ],
+   "pan": -0.2,
+   "exciter": {
+    "type": "grit",
+    "density": 320,
+    "size": 0.007,
+    "spread": 0.6,
+    "decay": 0.16,
+    "tone": 0.95
+   },
+   "body": {
+    "type": "modes",
+    "shape": "shell",
+    "material": "glass",
+    "hz": 1567.98,
+    "size": 0.2,
+    "modes": 20,
+    "damp": 2.6
+   }
+  },
+  {
+   "at": 0.502,
+   "gain": 0.55,
+   "pan": 0.15,
+   "exciter": {
+    "type": "strike",
+    "hardness": 0.95,
+    "velocity": 2.4,
+    "mass": 0.03,
+    "bounces": 0,
+    "restitution": 0.5
+   },
+   "body": {
+    "type": "crack",
+    "material": "glass",
+    "shape": "plate",
+    "size": 0.14,
+    "hz": 1760.0,
+    "modes": 22,
+    "damp": 3.0,
+    "breaks": 3,
+    "every": 0.07,
+    "force": 0.75
+   }
+  }
+ ],
+ "space": {
+  "width": 5.2,
+  "predelay": 0.04,
+  "decay": 2.8,
+  "drift": 0.5,
+  "shimmer": 0.5,
+  "resonance": 0.55,
+  "mix": 0.62,
+  "notes": [
+   587.33,
+   880.0,
+   1174.66,
+   1244.51,
+   1760.0
+  ]
+ },
+ "dark": {
+  "speed": 0.8,
+  "drive": 2.5,
+  "top": 0.5,
+  "waver": 4.0,
+  "waver_depth": 0.12,
+  "sub": 0.04,
+  "sub_fall": 0.9
+ }
+}

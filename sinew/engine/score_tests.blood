@@ -1,0 +1,162 @@
+namespace engine.score_tests
+
+priv fn err_of(text: str) -> str {
+    engine.read(text) catch { e => return e.message.clone() }
+    ""
+}
+
+priv fn ok(text: str) -> engine.Score fails { engine.ScoreError } { engine.read(text)? }
+
+priv fn has(m: str, needle: str) {
+    assert m.contains(needle)
+}
+
+priv fn expect_bad(text: str, needle: str) {
+    let m = err_of(text)
+    assert !m.is_empty()
+    assert m.contains("line ") && m.contains("column ")
+    assert m.contains(needle)
+}
+
+priv fn wrap(part: str) -> str {
+    "{\"title\":\"T\",\"scenes\":[{\"name\":\"A\",\"bpm\":120,\"beats_per_bar\":4,\"bars\":1,\"parts\":[$part]}]}"
+}
+
+test "the example score reads with every field in place" {
+    let text = r#"{
+  "title": "Night Watch", "subtitle": "Title screen", "seed": 7,
+  "room": { "size": 0.6, "damp": 0.4, "wet": 0.2 },
+  "scenes": [
+    { "name": "Planning", "about": "Felt piano and rain", "color": "5aa9e6", "bpm": 100, "beats_per_bar": 4, "bars": 8,
+      "parts": [
+        { "instrument": "piano", "gain": 0.8, "pan": -0.2,
+          "controls": { "felt": [[0, 0.9], [16, 0.2]] },
+          "notes": [[0, 1.5, 57, 0.6], [1.5, 0.5, 60, 0.5]] }
+      ] }
+  ]
+}"#
+    let s = ok(text)?
+    assert s.title == "Night Watch" && s.subtitle == "Title screen" && s.seed == 7
+    assert (s.room.size - 0.6).abs() < 0.0001 && (s.room.damp - 0.4).abs() < 0.0001 && (s.room.wet - 0.2).abs() < 0.0001
+    assert s.scenes.len() == 1
+    let sc = s.scenes[0]
+    assert sc.name == "Planning" && sc.about == "Felt piano and rain" && sc.color == "5aa9e6"
+    assert (sc.bpm - 100.0).abs() < 0.001 && (sc.beats_per_bar - 4.0).abs() < 0.001 && sc.bars == 8
+    assert sc.frames() == 921600
+    assert sc.parts.len() == 1
+    let p = sc.parts[0]
+    assert p.instrument == 0 && (p.gain - 0.8).abs() < 0.0001 && (p.pan - -0.2).abs() < 0.0001
+    assert p.controls.len() == 2 && p.controls[0].len() == 2 && p.controls[1].len() == 0
+    assert p.controls[0][0].value == 0.9 && p.controls[0][1].beat == 16.0
+    assert p.notes.len() == 2
+    assert p.notes[0].beat == 0.0 && p.notes[0].len == 1.5 && p.notes[0].midi == 57.0 && p.notes[0].vel == 0.6
+    assert p.notes[1].midi == 60.0 && p.notes[1].vel == 0.5
+}
+
+test "a minimal score takes the defaults" {
+    let s = ok("{\"title\":\"T\",\"scenes\":[{\"name\":\"A\",\"bpm\":120,\"beats_per_bar\":3,\"bars\":2,\"parts\":[]}]}")?
+    assert s.title == "T" && s.subtitle == "" && s.seed == 0
+    assert s.room.size == 0.6 && s.room.damp == 0.4 && s.room.wet == 0.2
+    let sc = s.scenes[0]
+    assert sc.about == "" && sc.color == "5aa9e6" && sc.parts.len() == 0
+    assert sc.frames() == 144000 && sc.seconds() == 3.0
+    assert s.seconds() == 3.0
+}
+
+test "timing and control lines follow the score" {
+    let s = ok("{\"title\":\"T\",\"scenes\":[{\"name\":\"A\",\"bpm\":120,\"beats_per_bar\":4,\"bars\":2,\"parts\":[{\"instrument\":\"piano\",\"controls\":{\"felt\":[[0,0.9],[16,0.2]]},\"notes\":[[1,0.5,60,0.7]]}]},{\"name\":\"B\",\"bpm\":60,\"beats_per_bar\":4,\"bars\":1,\"parts\":[]}]}")?
+    let sc = s.scenes[0]
+    assert engine.beat_frames(120.0) == 24000.0
+    let p = sc.parts[0]
+    assert (p.control_at(0, 0.0) - 0.9).abs() < 0.0001
+    assert (p.control_at(0, 8.0) - 0.55).abs() < 0.0001
+    assert (p.control_at(0, 100.0) - 0.2).abs() < 0.0001
+    assert (p.control_at(1, 3.0) - 0.35).abs() < 0.0001 // piano pedal default
+    assert p.control_at(2, 3.0) == 0.0 // no third control
+    let n = p.notes[0]
+    assert n.start_frame(sc.tempo) == 24000 && n.len_frames(sc.tempo) == 12000
+    assert s.scene_start(0) == 0 && s.scene_start(1) == 192000 && s.frames() == 384000
+}
+
+test "unknown fields are errors that name the field" {
+    expect_bad("{\"title\":\"T\",\"tempo\":90,\"scenes\":[]}", "unknown score field 'tempo'")
+    expect_bad("{\"title\":\"T\",\"room\":{\"size\":0.5,\"reverb\":0.2},\"scenes\":[]}", "unknown room field 'reverb'")
+    expect_bad("{\"title\":\"T\",\"scenes\":[{\"name\":\"A\",\"bpm\":120,\"beats_per_bar\":4,\"bars\":1,\"swing\":3,\"parts\":[]}]}", "unknown scene field 'swing'")
+    expect_bad(wrap("{\"instrument\":\"piano\",\"volume\":1,\"notes\":[]}"), "unknown part field 'volume'")
+    has(err_of(wrap("{\"instrument\":\"piano\",\"volume\":1,\"notes\":[]}")), "scenes[0].parts[0].volume")
+    expect_bad(wrap("{\"instrument\":\"piano\",\"controls\":{\"touch\":[[0,0.5]]},\"notes\":[]}"), "'touch' is not a control of piano")
+    has(err_of(wrap("{\"instrument\":\"piano\",\"controls\":{\"vibrato\":[[0,0.5]]},\"notes\":[]}")), "its controls are felt, pedal")
+}
+
+test "a bad note error says which note, what is wrong, and on which line" {
+    let text = "{\n  \"title\": \"T\",\n  \"scenes\": [\n    { \"name\": \"A\", \"bpm\": 120, \"beats_per_bar\": 4, \"bars\": 1,\n      \"parts\": [ { \"instrument\": \"piano\", \"notes\": [\n        [0, 1, 60, 0.5],\n        [1, 1, 60, 1.5]\n      ] } ] }\n  ]\n}"
+    let m = err_of(text)
+    has(m, "scenes[0].parts[0].notes[1]")
+    has(m, "velocity must be between 0 and 1")
+    has(m, "line 7")
+    has(m, "column 20")
+}
+
+test "bad note values are refused with words" {
+    expect_bad(wrap("{\"instrument\":\"piano\",\"notes\":[[0,1,128,0.5]]}"), "MIDI pitch must be between 0 and 127")
+    expect_bad(wrap("{\"instrument\":\"piano\",\"notes\":[[0,1,-1,0.5]]}"), "MIDI pitch")
+    expect_bad(wrap("{\"instrument\":\"piano\",\"notes\":[[-1,1,60,0.5]]}"), "note beat must be zero or more")
+    expect_bad(wrap("{\"instrument\":\"piano\",\"notes\":[[0,0,60,0.5]]}"), "note length in beats must be more than 0")
+    expect_bad(wrap("{\"instrument\":\"piano\",\"notes\":[[0,1,60,-0.1]]}"), "velocity must be between 0 and 1")
+    expect_bad(wrap("{\"instrument\":\"piano\",\"notes\":[[0,1,60]]}"), "a note is [beat, beats long, midi pitch, velocity], got 3 values")
+    expect_bad(wrap("{\"instrument\":\"piano\",\"notes\":[[0,1,\"C4\",0.5]]}"), "expected a number")
+    expect_bad(wrap("{\"instrument\":\"piano\",\"notes\":\"none\"}"), "expected a list")
+}
+
+test "bad controls, instruments, parts and scenes are refused" {
+    expect_bad(wrap("{\"instrument\":\"kazoo\",\"notes\":[]}"), "unknown instrument 'kazoo'")
+    has(err_of(wrap("{\"instrument\":\"kazoo\",\"notes\":[]}")), "known instruments are piano, strings")
+    expect_bad(wrap("{\"instrument\":\"piano\",\"controls\":{\"felt\":[[0,1.5]]},\"notes\":[]}"), "control value must be between 0 and 1")
+    expect_bad(wrap("{\"instrument\":\"piano\",\"controls\":{\"felt\":[[4,0.5],[2,0.6]]},\"notes\":[]}"), "control beats must not go backwards")
+    expect_bad(wrap("{\"instrument\":\"piano\",\"controls\":{\"felt\":[]},\"notes\":[]}"), "at least one [beat, value] point")
+    expect_bad(wrap("{\"instrument\":\"piano\",\"controls\":{\"felt\":[[0,0.5,1]]},\"notes\":[]}"), "a control point is [beat, value]")
+    expect_bad(wrap("{\"instrument\":\"piano\",\"gain\":-1,\"notes\":[]}"), "gain must be between 0 and 4")
+    expect_bad(wrap("{\"instrument\":\"piano\",\"pan\":2,\"notes\":[]}"), "pan must be between -1 and 1")
+    expect_bad(wrap("{\"instrument\":\"piano\"}"), "part has no notes list")
+    expect_bad(wrap("{\"notes\":[]}"), "part has no instrument")
+    expect_bad(wrap("{\"instrument\":\"piano\",\"notes\":[],\"instrument\":\"harp\"}"), "field 'instrument' is given twice")
+}
+
+test "bad scenes, rooms, titles and JSON are refused" {
+    expect_bad("{\"title\":\"T\",\"scenes\":[]}", "a score needs at least one scene")
+    expect_bad("{\"scenes\":[]}", "score has no title")
+    expect_bad("{\"title\":\"T\"}", "score has no scenes list")
+    expect_bad("{\"title\":42,\"scenes\":[]}", "expected text in quotes")
+    expect_bad("{\"title\":\"T\",\"scenes\":[{\"name\":\"A\",\"bpm\":0,\"beats_per_bar\":4,\"bars\":1,\"parts\":[]}]}", "bpm must be more than 0")
+    expect_bad("{\"title\":\"T\",\"scenes\":[{\"name\":\"A\",\"bpm\":120,\"beats_per_bar\":4,\"bars\":0,\"parts\":[]}]}", "bars must be a whole number from 1")
+    expect_bad("{\"title\":\"T\",\"scenes\":[{\"name\":\"A\",\"bpm\":120,\"beats_per_bar\":4,\"bars\":1.5,\"parts\":[]}]}", "bars must be a whole number")
+    expect_bad("{\"title\":\"T\",\"scenes\":[{\"bpm\":120,\"beats_per_bar\":4,\"bars\":1,\"parts\":[]}]}", "scene has no name")
+    expect_bad("{\"title\":\"T\",\"scenes\":[{\"name\":\"A\",\"beats_per_bar\":4,\"bars\":1,\"parts\":[]}]}", "has no bpm")
+    expect_bad("{\"title\":\"T\",\"scenes\":[{\"name\":\"A\",\"bpm\":120,\"beats_per_bar\":4,\"bars\":1,\"color\":\"blue\",\"parts\":[]}]}", "color must be six hex digits")
+    expect_bad("{\"title\":\"T\",\"room\":{\"size\":1.5},\"scenes\":[]}", "room size must be between 0 and 1")
+    expect_bad("{\"title\":\"T\",\"seed\":-3,\"scenes\":[]}", "seed must be zero or more")
+    expect_bad("{\"title\":\"T\",\"seed\":1.5,\"scenes\":[]}", "seed must be a whole number")
+}
+
+test "broken JSON points at the line and column" {
+    let m1 = err_of("{\n  \"title\": \"T\",\n  \"scenes\": [\n}")
+    has(m1, "score: line ")
+    has(m1, "column ")
+    let m2 = err_of("{\"title\":\"T\"} trailing")
+    has(m2, "unexpected text after the end")
+    let m3 = err_of("{\"title\":\"T\",\"scenes\":[}")
+    has(m3, "line 1")
+    let m4 = err_of("{\"title\":\"T\",\"room\":{\"size\":NaN},\"scenes\":[]}")
+    has(m4, "unexpected character")
+    let m5 = err_of("")
+    has(m5, "unexpected end of input")
+}
+
+test "fields may come in any order and numbers in any JSON form" {
+    let s = ok("{\"scenes\":[{\"parts\":[{\"notes\":[[0,1,60,0.5]],\"instrument\":\"strings\",\"controls\":{\"vibrato\":[[0,0.2]]}}],\"bars\":2,\"beats_per_bar\":4,\"bpm\":9.6e1,\"name\":\"A\"}],\"seed\":12,\"title\":\"T\"}")?
+    assert s.seed == 12 && s.scenes.len() == 1
+    let sc = s.scenes[0]
+    assert (sc.bpm - 96.0).abs() < 0.001 && sc.parts[0].instrument == 1
+    assert sc.parts[0].notes[0].vel == 0.5
+    assert sc.parts[0].controls.len() == 3 && sc.parts[0].controls[2][0].value == 0.2
+}

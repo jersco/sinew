@@ -1,0 +1,384 @@
+/// Rendering: a part, stems, the mix and seamless loops. 48 kHz stereo f32.
+namespace engine
+
+/// Stereo audio at 48 kHz, left and right the same length.
+pub struct Stereo {
+    pub left: Vec<f32>
+    pub right: Vec<f32>
+}
+
+/// The shared mix gain brings the whole mix's peak to at most 0.89 of full scale.
+pub const PEAK_LIMIT: f32 = 0.89
+
+/// The most a piece may ring on after its last scene ends.
+pub const TAIL_CAP: u64 = 8 * 48000
+
+pub fn Stereo.frames(s: Stereo) -> u64 { s.left.len() }
+
+pub fn Stereo.peak(s: Stereo) -> f32 {
+    let p: f32 = 0.0
+    for i in 0..s.left.len() {
+        let a = s.left[i].abs()
+        if a > p { p = a }
+        let b = s.right[i].abs()
+        if b > p { p = b }
+    }
+    p
+}
+
+/// Scale both channels in place.
+pub fn Stereo.scale(mut s: Stereo, g: f32) {
+    for i in 0..s.left.len() {
+        s.left[i] *= g
+        s.right[i] *= g
+    }
+}
+
+/// True when every sample is finite and no larger than `limit` in size.
+pub fn Stereo.within(s: Stereo, limit: f32) -> bool {
+    if s.left.len() != s.right.len() { return false }
+    for i in 0..s.left.len() {
+        let a = s.left[i]
+        let b = s.right[i]
+        if !a.is_finite() || !b.is_finite() || a.abs() > limit || b.abs() > limit { return false }
+    }
+    true
+}
+
+/// Constant-power pan that keeps the centre at full level: pan -1 is left, 0 centre, 1 right.
+pub fn pan_gains(pan: f32, gain: f32) -> (f32, f32) {
+    let p = mathx.clamp(pan, -1.0, 1.0)
+    let a = (p + 1.0) * mathx.PI * 0.25
+    let k = gain * 1.41421356
+    (a.cos() * k, a.sin() * k)
+}
+
+/// Frames the instrument's part in this scene needs: its last note's end plus the room's tail,
+/// and never more than 8 s past the scene's end. 0 when the scene has no notes for the instrument.
+pub fn part_frames(score: Score, scene_idx: u64, instrument: u64) -> u64 {
+    if scene_idx >= score.scenes.len() || instrument >= instruments.COUNT { return 0 }
+    let sc = score.scenes[scene_idx]
+    let tail = room.tail_frames(score.room)
+    let latest: u64 = 0
+    let any = false
+    for part in sc.parts {
+        if part.instrument != instrument { continue }
+        if engine.stock.active(instrument) {
+            if part.notes.len() == 0 { continue }
+            let e = engine.stock.part_end(part, sc.tempo)
+            if e > latest { latest = e }
+            any = true
+            continue
+        }
+        for n in part.notes {
+            let start = n.start_frame(sc.tempo)
+            let lf = n.len_frames(sc.tempo)
+            let nf = model.part_note_frames(instrument, n.midi, n.vel, lf, part, n.beat, sc.tempo)
+            let e = start + nf
+            if e > latest { latest = e }
+            any = true
+        }
+    }
+    if !any { return 0 }
+    let total = latest + tail
+    let cap = sc.frames() + TAIL_CAP
+    if total > cap { cap } else { total }
+}
+
+/// Render one part (dry notes, pan and gain) into `dl` and `dr`.
+priv fn render_one_part(instrument: u64, part: Part, tempo: engine.Tempo, seed: u64, scene_idx: u64, pi: u64, mut dl: [f32], mut dr: [f32]) {
+    if instrument == 1 || instrument == 18 || instrument == 19 {
+        let pr = mathx.Rng.from(seed, scene_idx, pi, 0, instrument)
+        consort.render_lines(instrument, mut dl, mut dr, part, tempo, pr.state, part.gain, part.pan, false)
+        return
+    }
+    if engine.stock.active(instrument) {
+        let pr = mathx.Rng.from(seed, scene_idx, pi, 0, instrument)
+        engine.stock.render_part(mut dl, mut dr, part, tempo, pr.state, part.gain, part.pan)
+        return
+    }
+    for ni in 0..part.notes.len() {
+        let n = part.notes[ni]
+        let rng = mathx.Rng.from(seed, scene_idx, pi, ni, instrument)
+        model.add_note(instrument, mut dl, mut dr, n.start_frame(tempo), n.midi, n.vel, n.len_frames(tempo), tempo, part, rng.state, part.gain, part.pan)
+    }
+}
+
+/// Render one instrument's parts in one scene: dry notes, pan and gain, then the room, and its whole tail.
+pub fn render_part(score: Score, scene_idx: u64, instrument: u64) -> Stereo {
+    let frames = part_frames(score, scene_idx, instrument)
+    if frames == 0 { return Stereo { left: [], right: [] } }
+    let sc = score.scenes[scene_idx]
+    let tail0 = room.tail_frames(score.room)
+    let dl: Vec<f32> = Vec.filled(frames, 0.0)
+    let dr: Vec<f32> = Vec.filled(frames, 0.0)
+    // Dirty parts are finished on their own (soundboard, then dirt) and join after the plain sum's
+    // soundboard pass. With no dirt at all `xl`/`xr` stay empty and every byte is as it was.
+    let any_dirt = false
+    for pi in 0..sc.parts.len() {
+        let part = sc.parts[pi]
+        if part.instrument == instrument && part.dirt > 0.0 { any_dirt = true }
+    }
+    let xl: Vec<f32> = if any_dirt { Vec.filled(frames, 0.0) } else { [] }
+    let xr: Vec<f32> = if any_dirt { Vec.filled(frames, 0.0) } else { [] }
+    let have_dirty = false
+    let have_plain = false
+    for pi in 0..sc.parts.len() {
+        let part = sc.parts[pi]
+        if part.instrument != instrument { continue }
+        if part.dirt > 0.0 {
+            have_dirty = true
+            // This part gets its own buffer so its overload sits on the part as it is (soundboard
+            // included), before it joins the others. Dirt 0 never comes here: those bytes are unchanged.
+            let pl: Vec<f32> = Vec.filled(frames, 0.0)
+            let pr: Vec<f32> = Vec.filled(frames, 0.0)
+            render_one_part(instrument, part, sc.tempo, score.seed, scene_idx, pi, mut pl.view_of_mut(), mut pr.view_of_mut())
+            if instrument == 0 { model.apply_body(instrument, mut pl.view_of_mut(), mut pr.view_of_mut(), frames) }
+            dirt.apply(mut pl.view_of_mut(), mut pr.view_of_mut(), part.dirt)
+            for i in 0..frames {
+                xl[i] += pl[i]
+                xr[i] += pr[i]
+            }
+        } else {
+            have_plain = true
+            render_one_part(instrument, part, sc.tempo, score.seed, scene_idx, pi, mut dl.view_of_mut(), mut dr.view_of_mut())
+        }
+    }
+    // The soundboard (piano now, other bodies later) takes the whole plain part in one pass.
+    if have_plain || !have_dirty {
+        model.apply_body(instrument, mut dl.view_of_mut(), mut dr.view_of_mut(), frames)
+    }
+    if have_dirty {
+        for i in 0..frames {
+            dl[i] += xl[i]
+            dr[i] += xr[i]
+        }
+    }
+    if score.room.wet > 0.0 {
+        let dry_frames = if frames > tail0 { frames - tail0 } else { 0 }
+        let tail = frames - dry_frames
+        let wet = room.render(score.room, dl[0..dry_frames], dr[0..dry_frames], tail)
+        for i in 0..frames {
+            dl[i] += wet.left[i]
+            dr[i] += wet.right[i]
+        }
+    }
+    // If the part ends while still sounding (cut off at the 8 s cap, or a tail that outlives its
+    // estimate), fade the last 20 ms so it never ends on a click. Below -80 dB nothing is touched.
+    let fade: u64 = if frames < 960 { frames } else { 960 }
+    let end_peak: f32 = 0.0
+    for i in 0..fade {
+        let idx = frames - fade + i
+        let a = dl[idx].abs()
+        if a > end_peak { end_peak = a }
+        let b = dr[idx].abs()
+        if b > end_peak { end_peak = b }
+    }
+    if end_peak > 0.0001 {
+        for i in 0..fade {
+            let idx = frames - fade + i
+            let w = 0.5 + 0.5 * (mathx.PI * i.to_f32() / fade.to_f32()).cos()
+            dl[idx] *= w
+            dr[idx] *= w
+        }
+    }
+    Stereo { left: dl, right: dr }
+}
+
+/// All twelve stems of the whole piece before the shared mix gain.
+pub fn raw_stems(score: Score) -> Vec<Stereo> {
+    let stems: Vec<Stereo> = []
+    for inst in 0..instruments.COUNT {
+        let total: u64 = 0
+        for si in 0..score.scenes.len() {
+            let pf = part_frames(score, si, inst)
+            if pf > 0 {
+                let e = score.scene_start(si) + pf
+                if e > total { total = e }
+            }
+        }
+        let l: Vec<f32> = Vec.filled(total, 0.0)
+        let r: Vec<f32> = Vec.filled(total, 0.0)
+        for si in 0..score.scenes.len() {
+            if part_frames(score, si, inst) == 0 { continue }
+            let p = render_part(score, si, inst)
+            let off = score.scene_start(si)
+            for i in 0..p.left.len() {
+                l[off + i] += p.left[i]
+                r[off + i] += p.right[i]
+            }
+        }
+        stems.push(Stereo { left: l, right: r })
+    }
+    stems
+}
+
+/// The one gain for the whole mix (and its stems) so that its peak is at most -1 dBFS. Never boosts.
+pub fn mix_gain_of(score: Score, stems: Vec<Stereo>) -> f32 {
+    let total: u64 = 0
+    for s in stems {
+        if s.left.len() > total { total = s.left.len() }
+    }
+    if total == 0 { return 1.0 }
+    let peak: f32 = 0.0
+    for i in 0..total {
+        let sl: f32 = 0.0
+        let sr: f32 = 0.0
+        for s in stems {
+            if i < s.left.len() {
+                sl += s.left[i]
+                sr += s.right[i]
+            }
+        }
+        let a = sl.abs()
+        if a > peak { peak = a }
+        let b = sr.abs()
+        if b > peak { peak = b }
+    }
+    if peak > PEAK_LIMIT { PEAK_LIMIT / peak } else { 1.0 }
+}
+
+/// The one gain the mix of this score uses; all its stems share it.
+pub fn mix_gain(score: Score) -> f32 { mix_gain_of(score, raw_stems(score)) }
+
+/// Whole piece: render every instrument once, then return the mix, its shared gain and all stems
+/// already multiplied by that gain. This is the one-render path the CLI uses for stems.
+pub fn mix_gain_stems(score: Score) -> (Stereo, f32, Vec<Stereo>) {
+    let stems = raw_stems(score)
+    let g = mix_gain_of(score, stems)
+    let total: u64 = 0
+    for s in stems {
+        if s.left.len() > total { total = s.left.len() }
+    }
+    let l: Vec<f32> = Vec.filled(total, 0.0)
+    let r: Vec<f32> = Vec.filled(total, 0.0)
+    for s in stems {
+        for i in 0..s.left.len() {
+            l[i] += s.left[i]
+            r[i] += s.right[i]
+        }
+    }
+    let out = Stereo { left: l, right: r }
+    out.scale(g)
+    let scaled: Vec<Stereo> = Vec.with_capacity(stems.len())
+    for s in stems {
+        let c = s.clone()
+        c.scale(g)
+        scaled.push(c)
+    }
+    (out, g, scaled)
+}
+
+/// Whole piece: every part laid at its scene's start, summed, then the shared mix gain.
+/// Returns the mix and the one gain number that was applied to it and to every stem.
+pub fn mix_and_gain(score: Score) -> (Stereo, f32) {
+    let (out, g, _) = mix_gain_stems(score)
+    (out, g)
+}
+
+/// The whole mix, at the shared gain.
+pub fn mix(score: Score) -> Stereo {
+    let (out, _) = mix_and_gain(score)
+    out
+}
+
+/// One instrument's stem of the whole piece, multiplied by the mix's gain.
+pub fn stem(score: Score, instrument: u64) -> Stereo {
+    let (_, _, stems) = mix_gain_stems(score)
+    stems[instrument].clone()
+}
+
+/// One scene's mix, gain and stems: each instrument's part is rendered once. Stems are all the
+/// instruments' parts (empty where the instrument has no part), already multiplied by the gain.
+pub fn scene_mix_gain_stems(score: Score, scene_idx: u64) -> (Stereo, f32, Vec<Stereo>) {
+    let parts: Vec<Stereo> = Vec.with_capacity(instruments.COUNT)
+    let total_frames: u64 = 0
+    if scene_idx < score.scenes.len() {
+        for i in 0..instruments.COUNT {
+            let p = render_part(score, scene_idx, i)
+            if p.frames() > total_frames { total_frames = p.frames() }
+            parts.push(p)
+        }
+    }
+    let l: Vec<f32> = Vec.filled(total_frames, 0.0)
+    let r: Vec<f32> = Vec.filled(total_frames, 0.0)
+    for i in 0..parts.len() {
+        for k in 0..parts[i].left.len() {
+            l[k] += parts[i].left[k]
+            r[k] += parts[i].right[k]
+        }
+    }
+    let sum = Stereo { left: l, right: r }
+    let peak = sum.peak()
+    let g = if peak > PEAK_LIMIT { PEAK_LIMIT / peak } else { 1.0 }
+    sum.scale(g)
+    let scaled: Vec<Stereo> = Vec.with_capacity(parts.len())
+    for i in 0..parts.len() {
+        let p = parts[i].clone()
+        p.scale(g)
+        scaled.push(p)
+    }
+    (sum, g, scaled)
+}
+
+/// Fold a linear render to the scene's exact length: every frame past the end lands at frame modulo
+/// the scene length, so the result repeats without a seam.
+pub fn fold(parts: Vec<Stereo>, length: u64) -> Stereo {
+    let l: Vec<f32> = Vec.filled(length, 0.0)
+    let r: Vec<f32> = Vec.filled(length, 0.0)
+    if length == 0 { return Stereo { left: l, right: r } }
+    for p in parts {
+        for i in 0..p.left.len() {
+            let k = i % length
+            l[k] += p.left[i]
+            r[k] += p.right[i]
+        }
+    }
+    Stereo { left: l, right: r }
+}
+
+/// One instrument's raw loop of a scene: only that instrument is rendered, folded to the scene's
+/// exact length, and NO shared loop gain is applied. Summing these raw loops for a scene and
+/// scaling by the shared gain (0.89 / peak when peak > 0.89, else 1) gives the loop and its stems.
+pub fn raw_loop(score: Score, scene_idx: u64, instrument: u64) -> Stereo {
+    if scene_idx >= score.scenes.len() || instrument >= instruments.COUNT { return Stereo { left: [], right: [] } }
+    let length = score.scenes[scene_idx].frames()
+    let parts: Vec<Stereo> = []
+    parts.push(render_part(score, scene_idx, instrument))
+    fold(parts, length)
+}
+
+/// One scene's seamless loop, its shared gain and all its loop stems: each instrument's part is
+/// rendered once, folded for the mixed loop, and folded for its own stem, then all share one gain.
+pub fn loop_mix_gain_stems(score: Score, scene_idx: u64) -> (Stereo, f32, Vec<Stereo>) {
+    if scene_idx >= score.scenes.len() { return (Stereo { left: [], right: [] }, 1.0, []) }
+    let length = score.scenes[scene_idx].frames()
+    let parts: Vec<Stereo> = Vec.with_capacity(instruments.COUNT)
+    for inst in 0..instruments.COUNT {
+        parts.push(render_part(score, scene_idx, inst))
+    }
+    let all = fold(parts.clone(), length)
+    let peak = all.peak()
+    let g = if peak > PEAK_LIMIT { PEAK_LIMIT / peak } else { 1.0 }
+    all.scale(g)
+    let stems: Vec<Stereo> = Vec.with_capacity(instruments.COUNT)
+    for inst in 0..instruments.COUNT {
+        let picked: Vec<Stereo> = []
+        picked.push(parts[inst].clone())
+        let st = fold(picked, length)
+        st.scale(g)
+        stems.push(st)
+    }
+    (all, g, stems)
+}
+
+/// A seamless loop of one scene, exactly the scene's length. `instrument` -1 means all instruments.
+/// The loop's gain is shared: one gain for the all-instrument loop, used by its stems too.
+pub fn r#loop(score: Score, scene_idx: u64, instrument: i64) -> Stereo {
+    if scene_idx >= score.scenes.len() { return Stereo { left: [], right: [] } }
+    let (all, _, stems) = loop_mix_gain_stems(score, scene_idx)
+    if instrument < 0 { return all }
+    let i = instrument.to_u64()
+    if i >= instruments.COUNT { return Stereo { left: [], right: [] } }
+    stems[i].clone()
+}

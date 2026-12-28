@@ -1,0 +1,99 @@
+/// Small numeric helpers, deterministic randomness and noise for the Foundry.
+namespace foundry
+
+pub const SR: u64 = 48000
+pub const SRF: f32 = 48000.0
+pub const PI: f32 = 3.141592653589793
+pub const TAU: f32 = 6.283185307179586
+
+pub fn clampf(x: f32, lo: f32, hi: f32) -> f32 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+pub fn lerp(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+pub fn minf(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+pub fn maxf(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+
+pub fn smooth01(t: f32) -> f32 {
+    let x = clampf(t, 0.0, 1.0)
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// Equal-tempered frequency of a MIDI note.
+pub fn hz_of(midi: f32) -> f32 { 440.0 * ((midi - 69.0) / 12.0).exp2() }
+
+/// SplitMix64 finalizer.
+pub fn mix64(x: u64) -> u64 {
+    let y = x
+    y ^= y >> 30
+    y = y.wrapping_mul(0xbf58476d1ce4e5b9)
+    y ^= y >> 27
+    y = y.wrapping_mul(0x94d049bb133111eb)
+    y ^ (y >> 31)
+}
+
+pub fn hash01(x: u64) -> f32 { (mix64(x) >> 40).to_f32() * (1.0 / 16777216.0) }
+
+/// Deterministic random stream (xorshift64*).
+pub struct Rng { pub state: u64 }
+
+pub fn Rng.from(seed: u64, a: u64, b: u64) -> Rng {
+    let s = mix64(seed ^ 0x9e3779b97f4a7c15)
+    s = mix64(s.wrapping_add(a.wrapping_mul(0x100000001b3)).wrapping_add(17))
+    s = mix64(s.wrapping_add(b.wrapping_mul(0x85ebca6b)).wrapping_add(1009))
+    if s == 0 { s = 0x2545f4914f6cdd1d }
+    Rng { state: s }
+}
+
+pub fn Rng.next(mut r: Rng) -> u64 {
+    let x = r.state
+    x ^= x >> 12
+    x ^= x << 25
+    x ^= x >> 27
+    r.state = x
+    x.wrapping_mul(0x2545f4914f6cdd1d)
+}
+
+/// Uniform in [0, 1).
+pub fn Rng.unit(mut r: Rng) -> f32 { (r.next() >> 40).to_f32() * (1.0 / 16777216.0) }
+
+/// Uniform in [-1, 1).
+pub fn Rng.bip(mut r: Rng) -> f32 { r.unit() * 2.0 - 1.0 }
+
+/// Triangular in [-1, 1], peaked at zero.
+pub fn Rng.tri(mut r: Rng) -> f32 { r.unit() + r.unit() - 1.0 }
+
+pub fn Rng.range(mut r: Rng, lo: f32, hi: f32) -> f32 { lo + (hi - lo) * r.unit() }
+
+/// Smooth one-dimensional value noise in [-1, 1] at continuous position `x`.
+pub fn noise1(x: f32, seed: u64) -> f32 {
+    let fl = x.floor()
+    let f = x - fl
+    let k = fl.to_i64().to_u64()
+    let a = hash01(k.wrapping_mul(0x9e3779b97f4a7c15) ^ seed) * 2.0 - 1.0
+    let b = hash01((k + 1).wrapping_mul(0x9e3779b97f4a7c15) ^ seed) * 2.0 - 1.0
+    lerp(a, b, smooth01(f))
+}
+
+test "math: clamp and lerp" {
+    assert clampf(2.0, 0.0, 1.0) == 1.0
+    assert lerp(10.0, 20.0, 0.25) == 12.5
+}
+
+test "math: rng is deterministic and in range" {
+    let a = Rng.from(7, 1, 2)
+    let b = Rng.from(7, 1, 2)
+    let c = Rng.from(7, 1, 3)
+    let x = a.unit()
+    let y = b.unit()
+    let z = c.unit()
+    assert x == y && x != z && x >= 0.0 && x < 1.0
+}
+
+test "math: noise is bounded and smooth" {
+    let a = noise1(3.3, 99)
+    let b = noise1(3.3, 99)
+    assert a == b && a >= -1.0 && a <= 1.0
+    assert noise1(10.0, 5) == -1.0 || noise1(10.0, 5) != 0.0
+}

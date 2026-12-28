@@ -1,0 +1,82 @@
+/// `scrape`: stick-slip friction. A spring drags a small mass over a rough surface; the block sticks, loads and slips.
+namespace foundry
+
+pub fn exc_scrape(cfg: ScrapeCfg, n: u64, laws: Laws, mut rng: Rng, vary: f32, mut out: [f32]) {
+    let sub: u64 = 4
+    let dt = 1.0 / (SRF * sub.to_f32())
+    let seed = rng.next()
+    let noise_off = rng.unit() * 1000.0
+    let surf_scale = 1.0 + vary * 0.15 * rng.bip()
+    // contact compliance: the force cannot jump faster than the surface loads (one pole at about 1.6 kHz)
+    let a_lp = 1.0 - (-TAU * 1600.0 / SRF).exp()
+    let f_lp: f32 = 0.0
+    let y: f32 = 0.0
+    let x: f32 = 0.0
+    let v: f32 = 0.0
+    let stuck = true
+    for i in 0..n {
+        let t = i.to_f32() / SRF
+        let speed = clampf(cfg.speed.at(t), 0.0, 30.0)
+        let pressure = clampf(cfg.pressure.at(t), 0.0, 10.0)
+        let rough = clampf(cfg.roughness.at(t), 0.0, 1.0)
+        let k = clampf(cfg.stiffness.at(t), 20.0, 100000.0)
+        let m = clampf(cfg.mass.at(t), 0.00005, 1.0)
+        let lam = 0.0025 * clampf(laws.size.at(t), 0.1, 10.0) * surf_scale
+        let nf = 3.0 * pressure
+        let mu_s: f32 = 1.15
+        let mu_k: f32 = 0.82
+        let fsum: f32 = 0.0
+        if nf <= 0.0001 {
+            out[i] = 0.0
+        } else {
+            for _s in 0..sub {
+                y += speed * dt
+                let nz = noise1((x / lam) * 0.5 + noise_off, seed)
+                let r = maxf(0.05, 1.0 + rough * nz)
+                let fmax_s = mu_s * nf * r
+                let fmax_k = mu_k * nf * r
+                let fs = k * (y - x)
+                let f: f32 = 0.0
+                if stuck {
+                    // stuck to the surface: the block does not move while the spring stretches
+                    v = 0.0
+                    if fs.abs() > fmax_s {
+                        stuck = false
+                    } else {
+                        f = -fs
+                    }
+                }
+                if !stuck {
+                    // slipping: the stretched spring pulls the block along, friction drags it back
+                    let sg: f32 = if fs >= 0.0 { 1.0 } else { -1.0 }
+                    let a = (fs - sg * fmax_k) / m
+                    v += a * dt
+                    if v.abs() > 50.0 { v = 50.0 * sg }
+                    x += v * dt
+                    f = sg * fmax_k
+                    if v * sg <= 0.0 {
+                        // the block stops (or turns back): it sticks if static friction can hold it
+                        if fs.abs() <= fmax_s {
+                            stuck = true
+                            v = 0.0
+                        } else {
+                            v = 0.0
+                        }
+                    }
+                }
+                fsum += f
+            }
+            f_lp += a_lp * (fsum / (sub.to_f32() * mu_s * maxf(nf, 0.5)) - f_lp)
+            out[i] = f_lp
+        }
+    }
+    // the friction force carries a mean pull; remove it so the scrape has no DC on its own
+    let sum: f32 = 0.0
+    for i in 0..n {
+        sum += out[i]
+    }
+    let mean = sum / maxf(n.to_f32(), 1.0)
+    for i in 0..n {
+        out[i] -= mean
+    }
+}

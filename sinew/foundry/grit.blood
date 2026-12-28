@@ -1,0 +1,50 @@
+/// `grit`: many small random collisions whose energy runs down (PhISEM-like grains: gravel, mail, bones, embers).
+namespace foundry
+
+pub fn exc_grit(cfg: GritCfg, n: u64, laws: Laws, mut rng: Rng, vary: f32, mut out: [f32]) {
+    let dur = n.to_f32() / SRF
+    let t0 = 0.0
+    let guard: u64 = 0
+    let rate_scale = 1.0 + vary * 0.25 * rng.bip()
+    let pitch_scale = 1.0 + vary * 0.12 * rng.bip()
+    while t0 < dur && guard < 300000 {
+        guard += 1
+        // state at this event
+        let e_t = clampf(cfg.decay.at(t0) * (1.0 + vary * 0.15 * rng.bip() * 0.0), 0.005, 20.0)
+        let dens = clampf(cfg.density.at(t0), 0.0, 40000.0)
+        let env = (-t0 / e_t).exp()
+        let rate = dens * env
+        let size = clampf(cfg.size.at(t0) * laws.size.at(t0), 0.0003, 2.0)
+        let f0 = 40.0 / size
+        let spread = clampf(cfg.spread.at(t0), 0.0, 4.0)
+        let tone = clampf(cfg.tone.at(t0), 0.0, 1.0)
+        let u1 = rng.tri()
+        let f = clampf(f0 * pitch_scale * (spread * 1.2 * u1).exp2(), 40.0, 9000.0)
+        let ua = 0.5 + (rng.unit() - 0.5) * (0.35 + 0.65 * vary)
+        let size_amp = 0.35 + 0.65 * (size / (size + 0.006))
+        let amp = 0.5 * env.sqrt() * (0.3 + 0.7 * ua) * size_amp
+        let tau = clampf(3.2 / (PI * f), 0.0005, 0.06)
+        let idx0 = (t0 * SRF).to_u64()
+        if idx0 < n && amp > 0.00001 {
+            let glen = clampf(6.0 * tau * SRF, 8.0, 6000.0).to_u64()
+            let cnt = if idx0 + glen < n { glen } else { n - idx0 }
+            let wexp = TAU * f / SRF
+            let dec = (-1.0 / (tau * SRF)).exp()
+            let e = amp
+            for j in 0..cnt {
+                let tg = j.to_f32() / SRF
+                let snap = 1.0 - (-tg / 0.0018).exp()
+                let nz = rng.bip()
+                let s = tone * (wexp * j.to_f32()).sin() + (1.0 - tone) * nz * 1.6
+                out[idx0 + j] += e * snap * s
+                e *= dec
+            }
+        }
+        if rate < 0.05 { break }
+        // exponential wait to the next event, with a floor so they never pile up on one sample
+        let u = maxf(rng.unit(), 0.000001)
+        let dt = -(u.ln()) / (rate * rate_scale)
+        if dt < 0.00015 { dt = 0.00015 + 0.0003 * rng.unit() }
+        t0 += dt
+    }
+}

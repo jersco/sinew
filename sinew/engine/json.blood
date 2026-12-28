@@ -1,0 +1,306 @@
+/// A small strict JSON reader that keeps line and column of every value, so score errors can say where.
+namespace engine.json
+
+pub struct JsonError {
+    pub line: u32
+    pub col: u32
+    pub message: str
+}
+
+pub fn JsonError.show(e: JsonError) -> str { "line ${e.line}, column ${e.col}: ${e.message}" }
+
+pub struct Member {
+    pub key: str
+    pub line: u32
+    pub col: u32
+    pub value: JVal
+}
+
+pub enum Kind {
+    Null
+    Bool(bool)
+    Num(f64)
+    Str(str)
+    Arr(Vec<JVal>)
+    Obj(Vec<Member>)
+}
+
+pub struct JVal {
+    pub line: u32
+    pub col: u32
+    pub kind: Kind
+}
+
+priv struct Parser { pos: u64, line: u32, col: u32 }
+
+const MAX_DEPTH: u32 = 64
+
+priv fn err(p: Parser, message: str) -> JsonError { JsonError { line: p.line, col: p.col, message: message.clone() } }
+
+priv fn advance(b: [u8], mut p: Parser) {
+    let c = b[p.pos]
+    p.pos += 1
+    if c == '\n' {
+        p.line += 1
+        p.col = 1
+    } else {
+        p.col += 1
+    }
+}
+
+priv fn skip_ws(b: [u8], mut p: Parser) {
+    while p.pos < b.len() {
+        let c = b[p.pos]
+        if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+            advance(b, mut p)
+        } else {
+            break
+        }
+    }
+}
+
+priv fn hex_digit(c: u8) -> Option<u32> {
+    if c >= '0' && c <= '9' { .Some((c - '0').to_u32()) } else if c >= 'a' && c <= 'f' {
+        .Some((c - 'a').to_u32() + 10)
+    } else if c >= 'A' && c <= 'F' {
+        .Some((c - 'A').to_u32() + 10)
+    } else {
+        .None
+    }
+}
+
+priv fn push_utf8(mut out: Vec<u8>, cp: u32) {
+    if cp < 0x80 {
+        out.push_byte(cp.to_u8())
+    } else if cp < 0x800 {
+        out.push_byte((0xc0 | (cp >> 6)).to_u8())
+        out.push_byte((0x80 | (cp & 0x3f)).to_u8())
+    } else if cp < 0x10000 {
+        out.push_byte((0xe0 | (cp >> 12)).to_u8())
+        out.push_byte((0x80 | ((cp >> 6) & 0x3f)).to_u8())
+        out.push_byte((0x80 | (cp & 0x3f)).to_u8())
+    } else {
+        out.push_byte((0xf0 | (cp >> 18)).to_u8())
+        out.push_byte((0x80 | ((cp >> 12) & 0x3f)).to_u8())
+        out.push_byte((0x80 | ((cp >> 6) & 0x3f)).to_u8())
+        out.push_byte((0x80 | (cp & 0x3f)).to_u8())
+    }
+}
+
+priv fn read_hex4(b: [u8], mut p: Parser) -> u32 fails { JsonError } {
+    let v: u32 = 0
+    for _ in 0..4u64 {
+        if p.pos >= b.len() { fail err(p, "unfinished \\u escape in string") }
+        let d = match hex_digit(b[p.pos]) {
+            .Some(d) => d
+            .None => fail err(p, "\\u escape needs four hex digits")
+        }
+        v = (v << 4) | d
+        advance(b, mut p)
+    }
+    v
+}
+
+// p sits on the opening quote.
+priv fn parse_string(b: [u8], mut p: Parser) -> str fails { JsonError } {
+    advance(b, mut p)
+    let out: Vec<u8> = []
+    while true {
+        if p.pos >= b.len() { fail err(p, "unterminated string") }
+        let c = b[p.pos]
+        if c == '"' {
+            advance(b, mut p)
+            break
+        }
+        if c == '\\' {
+            advance(b, mut p)
+            if p.pos >= b.len() { fail err(p, "unterminated string escape") }
+            let e = b[p.pos]
+            advance(b, mut p)
+            if e == '"' || e == '\\' || e == '/' {
+                out.push_byte(e)
+            } else if e == 'b' {
+                out.push_byte(8u8)
+            } else if e == 'f' {
+                out.push_byte(12u8)
+            } else if e == 'n' {
+                out.push_byte('\n')
+            } else if e == 'r' {
+                out.push_byte('\r')
+            } else if e == 't' {
+                out.push_byte('\t')
+            } else if e == 'u' {
+                let hi = read_hex4(b, mut p)?
+                let cp = hi
+                if hi >= 0xd800 && hi <= 0xdbff {
+                    if p.pos + 1 < b.len() && b[p.pos] == '\\' && b[p.pos + 1] == 'u' {
+                        advance(b, mut p)
+                        advance(b, mut p)
+                        let lo = read_hex4(b, mut p)?
+                        if lo < 0xdc00 || lo > 0xdfff { fail err(p, "broken surrogate pair in string") }
+                        cp = 0x10000 + ((hi - 0xd800) << 10) + (lo - 0xdc00)
+                    } else {
+                        fail err(p, "lone surrogate in string")
+                    }
+                } else if hi >= 0xdc00 && hi <= 0xdfff {
+                    fail err(p, "lone surrogate in string")
+                }
+                push_utf8(mut out, cp)
+            } else {
+                fail err(p, "unknown string escape")
+            }
+        } else if c < 0x20 {
+            fail err(p, "control character in string")
+        } else {
+            out.push_byte(c)
+            advance(b, mut p)
+        }
+    }
+    std.text.from_utf8(out) catch { _ => fail err(p, "string is not valid UTF-8") }
+}
+
+priv fn digits(b: [u8], mut p: Parser) -> u64 {
+    let n: u64 = 0
+    while p.pos < b.len() {
+        let c = b[p.pos]
+        if c >= '0' && c <= '9' {
+            advance(b, mut p)
+            n += 1
+        } else {
+            break
+        }
+    }
+    n
+}
+
+priv fn parse_number(b: [u8], mut p: Parser) -> f64 fails { JsonError } {
+    let start = p.pos
+    let start_line = p.line
+    let start_col = p.col
+    if b[p.pos] == '-' { advance(b, mut p) }
+    if p.pos >= b.len() { fail err(p, "unfinished number") }
+    if b[p.pos] == '0' {
+        advance(b, mut p)
+        if p.pos < b.len() && b[p.pos] >= '0' && b[p.pos] <= '9' {
+            fail err(p, "number has a leading zero")
+        }
+    } else if b[p.pos] >= '1' && b[p.pos] <= '9' {
+        digits(b, mut p)
+    } else {
+        fail err(p, "expected a digit in number")
+    }
+    if p.pos < b.len() && b[p.pos] == '.' {
+        advance(b, mut p)
+        if digits(b, mut p) == 0 { fail err(p, "expected digits after the decimal point") }
+    }
+    if p.pos < b.len() && (b[p.pos] == 'e' || b[p.pos] == 'E') {
+        advance(b, mut p)
+        if p.pos < b.len() && (b[p.pos] == '+' || b[p.pos] == '-') { advance(b, mut p) }
+        if digits(b, mut p) == 0 { fail err(p, "expected digits in the exponent") }
+    }
+    let v: Vec<u8> = []
+    v.push_bytes(b[start..p.pos])
+    let s = std.text.from_utf8(v) catch { _ => fail JsonError { line: start_line, col: start_col, message: "bad number" } }
+    let x = std.num.parse_f64(s) catch { _ => fail JsonError { line: start_line, col: start_col, message: "bad number" } }
+    if !x.is_finite() { fail JsonError { line: start_line, col: start_col, message: "number is too large" } }
+    x
+}
+
+priv fn expect_word(b: [u8], mut p: Parser, word: str) -> bool {
+    let n = word.len()
+    if p.pos + n > b.len() { return false }
+    for i in 0..n {
+        if b[p.pos + i] != word.byte(i) { return false }
+    }
+    for _ in 0..n { advance(b, mut p) }
+    true
+}
+
+priv fn parse_value(b: [u8], mut p: Parser, depth: u32) -> JVal fails { JsonError } {
+    skip_ws(b, mut p)
+    if p.pos >= b.len() { fail err(p, "unexpected end of input") }
+    if depth > MAX_DEPTH { fail err(p, "JSON is nested too deeply") }
+    let line = p.line
+    let col = p.col
+    let c = b[p.pos]
+    if c == '{' {
+        advance(b, mut p)
+        let members: Vec<Member> = []
+        skip_ws(b, mut p)
+        if p.pos < b.len() && b[p.pos] == '}' {
+            advance(b, mut p)
+            return JVal { line, col, kind: .Obj(move members) }
+        }
+        while true {
+            skip_ws(b, mut p)
+            if p.pos >= b.len() { fail err(p, "unterminated object") }
+            if b[p.pos] != '"' { fail err(p, "expected a quoted field name") }
+            let kline = p.line
+            let kcol = p.col
+            let key = parse_string(b, mut p)?
+            skip_ws(b, mut p)
+            if p.pos >= b.len() || b[p.pos] != ':' { fail err(p, "expected ':' after field name") }
+            advance(b, mut p)
+            let value = parse_value(b, mut p, depth + 1)?
+            members.push(Member { key, line: kline, col: kcol, value })
+            skip_ws(b, mut p)
+            if p.pos >= b.len() { fail err(p, "unterminated object") }
+            if b[p.pos] == ',' {
+                advance(b, mut p)
+            } else if b[p.pos] == '}' {
+                advance(b, mut p)
+                return JVal { line, col, kind: .Obj(move members) }
+            } else {
+                fail err(p, "expected ',' or '}' in object")
+            }
+        }
+    }
+    if c == '[' {
+        advance(b, mut p)
+        let items: Vec<JVal> = []
+        skip_ws(b, mut p)
+        if p.pos < b.len() && b[p.pos] == ']' {
+            advance(b, mut p)
+            return JVal { line, col, kind: .Arr(move items) }
+        }
+        while true {
+            let item = parse_value(b, mut p, depth + 1)?
+            items.push(item)
+            skip_ws(b, mut p)
+            if p.pos >= b.len() { fail err(p, "unterminated array") }
+            if b[p.pos] == ',' {
+                advance(b, mut p)
+            } else if b[p.pos] == ']' {
+                advance(b, mut p)
+                return JVal { line, col, kind: .Arr(move items) }
+            } else {
+                fail err(p, "expected ',' or ']' in array")
+            }
+        }
+    }
+    if c == '"' {
+        let s = parse_string(b, mut p)?
+        return JVal { line, col, kind: .Str(s) }
+    }
+    if c == '-' || (c >= '0' && c <= '9') {
+        let n = parse_number(b, mut p)?
+        return JVal { line, col, kind: .Num(n) }
+    }
+    if expect_word(b, mut p, "true") { return JVal { line, col, kind: .Bool(true) } }
+    if expect_word(b, mut p, "false") { return JVal { line, col, kind: .Bool(false) } }
+    if expect_word(b, mut p, "null") { return JVal { line, col, kind: .Null } }
+    fail err(p, "unexpected character in JSON")
+}
+
+/// Parse a complete JSON document. Fails with a message that has line and column.
+pub fn parse(bytes: [u8]) -> JVal fails { JsonError } {
+    std.bytes.validate_utf8(bytes) catch { _ => fail JsonError { line: 1, col: 1, message: "score is not valid UTF-8 text" } }
+    let p = Parser { pos: 0, line: 1, col: 1 }
+    if bytes.len() >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf {
+        p.pos = 3
+    }
+    let v = parse_value(bytes, mut p, 0)?
+    skip_ws(bytes, mut p)
+    if p.pos < bytes.len() { fail err(p, "unexpected text after the end of the JSON value") }
+    v
+}

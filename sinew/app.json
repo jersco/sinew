@@ -1,0 +1,14 @@
+{
+  "name": "Sinew",
+  "bundle": "com.example.sinew",
+  "fonts": [
+    {
+      "file": "assets/fonts/Inter.ttf",
+      "family": "Inter"
+    },
+    {
+      "file": "assets/fonts/GrenzeGotisch-wght.ttf",
+      "family": "Grenze Gotisch"
+    }
+  ]
+}

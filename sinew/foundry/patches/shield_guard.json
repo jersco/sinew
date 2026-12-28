@@ -1,0 +1,199 @@
+{
+ "name": "shield_guard",
+ "seconds": 0.8,
+ "seed": 19,
+ "lufs": -20.0,
+ "set": "fight",
+ "heavy": false,
+ "layers": [
+  {
+   "at": 0.0,
+   "gain": 0.85,
+   "pan": 0.0,
+   "exciter": {
+    "type": "strike",
+    "hardness": 0.88,
+    "velocity": 2.5,
+    "mass": 1.4,
+    "bounces": 0,
+    "restitution": 0.5
+   },
+   "body": {
+    "type": "modes",
+    "shape": "plate",
+    "material": "wood",
+    "hz": 311.13,
+    "size": 0.5,
+    "modes": 30,
+    "damp": 3.4
+   },
+   "laws": {
+    "dirt": 0.24
+   }
+  },
+  {
+   "at": 0.0,
+   "gain": 0.6,
+   "pan": 0.1,
+   "exciter": {
+    "type": "strike",
+    "hardness": 0.9,
+    "velocity": 2.4,
+    "mass": 0.9,
+    "bounces": 0,
+    "restitution": 0.5
+   },
+   "body": {
+    "type": "modes",
+    "shape": "plate",
+    "material": "wood",
+    "hz": 392.0,
+    "size": 0.4,
+    "modes": 24,
+    "damp": 4.2
+   },
+   "laws": {
+    "dirt": 0.24
+   }
+  },
+  {
+   "at": 0.003,
+   "gain": 0.55,
+   "pan": -0.12,
+   "exciter": {
+    "type": "strike",
+    "hardness": 1.0,
+    "velocity": 2.6,
+    "mass": 0.25,
+    "bounces": 0,
+    "restitution": 0.5
+   },
+   "body": {
+    "type": "modes",
+    "shape": "plate",
+    "material": "steel",
+    "hz": 587.33,
+    "size": 0.35,
+    "modes": 28,
+    "damp": 5.0
+   },
+   "laws": {
+    "dirt": 0.24
+   }
+  },
+  {
+   "at": 0.004,
+   "gain": 0.4,
+   "pan": 0.16,
+   "exciter": {
+    "type": "strike",
+    "hardness": 1.0,
+    "velocity": 2.6,
+    "mass": 0.05,
+    "bounces": 0,
+    "restitution": 0.5
+   },
+   "body": {
+    "type": "modes",
+    "shape": "plate",
+    "material": "steel",
+    "hz": 1760.0,
+    "size": 0.25,
+    "modes": 26,
+    "damp": 4.2
+   },
+   "laws": {
+    "dirt": 0.24
+   }
+  },
+  {
+   "at": 0.0,
+   "gain": 0.55,
+   "pan": 0.0,
+   "exciter": {
+    "type": "strike",
+    "hardness": 0.35,
+    "velocity": 2.0,
+    "mass": 2.4,
+    "bounces": 0,
+    "restitution": 0.5
+   },
+   "body": {
+    "type": "modes",
+    "shape": "membrane",
+    "material": "flesh",
+    "hz": 311.13,
+    "size": 0.32,
+    "modes": 16,
+    "damp": 2.6,
+    "bend": 1.0,
+    "bend_fall": 0.1
+   },
+   "laws": {
+    "dirt": 0.24
+   }
+  },
+  {
+   "at": 0.0,
+   "gain": 0.2,
+   "pan": 0.2,
+   "exciter": {
+    "type": "grit",
+    "density": 600,
+    "size": 0.011,
+    "spread": 0.8,
+    "decay": 0.07,
+    "tone": 0.8
+   },
+   "body": {
+    "type": "modes",
+    "shape": "plate",
+    "material": "steel",
+    "hz": 880.0,
+    "size": 0.3,
+    "modes": 16,
+    "damp": 3.5
+   },
+   "laws": {
+    "dirt": 0.24
+   }
+  },
+  {
+   "at": 0.0,
+   "gain": [
+    [
+     0,
+     0.45
+    ],
+    [
+     0.07,
+     0.0
+    ]
+   ],
+   "pan": -0.2,
+   "exciter": {
+    "type": "flow",
+    "speed": [
+     [
+      0,
+      30.0
+     ],
+     [
+      0.1,
+      8.0
+     ]
+    ],
+    "size": 0.03,
+    "turbulence": 0.8,
+    "tone": 0.1
+   },
+   "laws": {
+    "dirt": 0.24
+   }
+  }
+ ],
+ "space": {
+  "room": 0.16,
+  "width": 1.0
+ }
+}

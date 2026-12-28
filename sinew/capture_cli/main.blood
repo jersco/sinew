@@ -1,0 +1,564 @@
+/// capture_cli: learn a physical body from a recording, play it, mix two bodies, or play a melody.
+///
+///   capture_cli learn IN.wav -o X.body.json [--kind struck|held] [--source TEXT] [--licence TEXT] [--name NAME]
+///   capture_cli play X.body.json MIDI VELOCITY SECONDS -o OUT.wav [change flags]
+///   capture_cli mix A.body.json B.body.json T MIDI -o OUT.wav [--velocity V] [--seconds S] [change flags]
+///   capture_cli tune X.body.json NOTES.json -o OUT.wav [change flags]
+///   capture_cli diff A.wav B.wav
+namespace capture_cli
+
+pub enum CliError { Message { text: str } }
+
+priv fn usage() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("usage: capture_cli learn IN.wav -o X.body.json [--kind struck|held] [--source TEXT] [--licence TEXT] [--name NAME]")
+    std.sys.Stdio.eprintln("       capture_cli play X.body.json MIDI VELOCITY SECONDS -o OUT.wav [--size S] [--material M] [--hardness H] [--place P] [--tension T] [--drive D]")
+    std.sys.Stdio.eprintln("       capture_cli mix A.body.json B.body.json T MIDI -o OUT.wav [--velocity V] [--seconds S] [change flags]")
+    std.sys.Stdio.eprintln("       capture_cli tune X.body.json NOTES.json -o OUT.wav [change flags] [--attack S] [--release S] [--legato 0|1] [--vibrato CENTS] [--vibrato-hz HZ]")
+    std.sys.Stdio.eprintln("       capture_cli stock NAME NOTES.json -o OUT.wav [--c0 V] [--c1 V] [--seed N]")
+    std.sys.Stdio.eprintln("       capture_cli diff A.wav B.wav")
+}
+
+fn say(s: str) needs { std.sys.Stdio } {
+    let line = s.clone()
+    line.push("\n")
+    std.sys.Stdio.write_out(line) catch { _ => () }
+}
+
+fn complain(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("capture: $s")
+}
+
+fn parse_f64(s: str) -> Option<f64> {
+    let x = std.num.parse_f64(s) catch { _ => return .None }
+    .Some(x)
+}
+
+fn need_f64(s: str, what: str) -> f64 fails { CliError } {
+    let x = std.num.parse_f64(s) catch { _ => fail .Message { text: "${what} '$s' is not a number" } }
+    x
+}
+
+fn round2(x: f64) -> f64 { (x * 100.0).round() / 100.0 }
+fn round1(x: f64) -> f64 { (x * 10.0).round() / 10.0 }
+
+fn note_name(midi: f64) -> str {
+    let names: [str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+    let m = midi.round().to_i64()
+    let pc = ((m % 12) + 12) % 12
+    let oct = (m - pc) / 12 - 1
+    "${names[pc.to_u64()]}$oct"
+}
+
+fn base_name(path: str) -> str {
+    let slash: i64 = -1
+    let dot: i64 = -1
+    for i in 0..path.len() {
+        let c = path.byte(i)
+        if c == '/' {
+            slash = i.to_i64()
+            dot = -1
+        }
+        if c == '.' { dot = i.to_i64() }
+    }
+    let a = if slash >= 0 { (slash + 1).to_u64() } else { 0 }
+    let b = if dot > a.to_i64() { dot.to_u64() } else { path.len() }
+    path[a..b].clone()
+}
+
+fn empty_body() -> capture.Body {
+    capture.Body { name: "", kind: "", root: 0.0, source: "", licence: "", sure: 0.0f32, modes: [], noise: [], noise_dt: 0.0 }
+}
+
+fn load_body(path: str) -> capture.Body needs { std.sys.Fs, std.sys.Stdio } {
+    let text = std.sys.Fs.read_text(path) catch { _ => {
+        complain("cannot read body file '$path'")
+        return empty_body()
+    } }
+    let body = capture.Body.from_json(text) catch { e => {
+        complain("body file '$path' is not a capture body: ${e.format()}")
+        return empty_body()
+    } }
+    let probs = capture.body_problems(body)
+    if probs.len() > 0 {
+        complain("body file '$path' is not usable: ${probs[0]}")
+        return empty_body()
+    }
+    body
+}
+
+fn write_wav(path: str, st: capture.Stereo) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    let bytes = capture.wav_write_stereo(st.left, st.right)
+    std.sys.Fs.write(path, bytes) catch { _ => {
+        complain("cannot write '$path'")
+        return false
+    } }
+    true
+}
+
+fn peak_of(st: capture.Stereo) -> f64 {
+    let p: f64 = 0.0
+    for v in st.left { if v.to_f64().abs() > p { p = v.to_f64().abs() } }
+    for v in st.right { if v.to_f64().abs() > p { p = v.to_f64().abs() } }
+    p
+}
+
+/// Parse change flags (and optionally other flags handled by the caller through `skip`). Returns the new Change.
+fn parse_change(rest: [str], c0: capture.Change) -> capture.Change fails { CliError } {
+    let c = c0
+    let i: u64 = 0
+    while i < rest.len() {
+        let a = rest[i]
+        let known = a == "--size" || a == "--material" || a == "--hardness" || a == "--place" || a == "--tension" || a == "--drive"
+            || a == "--attack" || a == "--release" || a == "--legato" || a == "--vibrato" || a == "--vibrato-hz"
+        if !known {
+            fail .Message { text: "unknown option '$a'" }
+        }
+        if i + 1 >= rest.len() {
+            fail .Message { text: "${a} needs a number" }
+        }
+        let v = need_f64(rest[i + 1], a) catch { CliError.Message { text } => fail .Message { text } }
+        if a == "--size" { c.size = v.to_f32() }
+        if a == "--material" { c.material = v.to_f32() }
+        if a == "--hardness" { c.hardness = v.to_f32() }
+        if a == "--place" { c.place = v.to_f32() }
+        if a == "--tension" { c.tension = v.to_f32() }
+        if a == "--drive" { c.drive = v.to_f32() }
+        if a == "--attack" { c.attack = v.to_f32() }
+        if a == "--release" { c.release = v.to_f32() }
+        if a == "--legato" { c.legato = v > 0.5 }
+        if a == "--vibrato" { c.vibrato = v.to_f32() }
+        if a == "--vibrato-hz" { c.vibrato_hz = v.to_f32() }
+        i += 2
+    }
+    c
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        run()
+    }
+}
+
+fn run() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() == 0 {
+        usage()
+        return 2
+    }
+    let cmd = args[0]
+    if cmd == "learn" { return cmd_learn(args) }
+    if cmd == "play" { return cmd_play(args) }
+    if cmd == "mix" { return cmd_mix(args) }
+    if cmd == "tune" { return cmd_tune(args) }
+    if cmd == "stock" { return cmd_stock(args) }
+    if cmd == "diff" { return cmd_diff(args) }
+    if cmd == "help" || cmd == "--help" || cmd == "-h" {
+        usage()
+        return 0
+    }
+    complain("unknown command '$cmd'")
+    usage()
+    2
+}
+
+// ---- learn ----
+
+fn cmd_learn(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() < 2 {
+        usage()
+        return 2
+    }
+    let input = args[1].clone()
+    let out_path = ""
+    let kind = ""
+    let source = ""
+    let licence = ""
+    let name = ""
+    let i: u64 = 2
+    while i < args.len() {
+        let a = args[i].clone()
+        let needs_val = a == "-o" || a == "--out" || a == "--kind" || a == "--source" || a == "--licence" || a == "--name"
+        if !needs_val {
+            complain("unknown option '$a'")
+            return 2
+        }
+        if i + 1 >= args.len() {
+            complain("${a} needs a value")
+            return 2
+        }
+        let v = args[i + 1].clone()
+        if a == "-o" || a == "--out" { out_path = v.clone() }
+        if a == "--kind" { kind = v.clone() }
+        if a == "--source" { source = v.clone() }
+        if a == "--licence" { licence = v.clone() }
+        if a == "--name" { name = v.clone() }
+        i += 2
+    }
+    if out_path.len() == 0 {
+        complain("learn needs -o X.body.json")
+        return 2
+    }
+    let bytes = std.sys.Fs.read(input) catch { _ => {
+        complain("cannot read '$input'")
+        return 1
+    } }
+    let info = capture.wav_info(bytes) catch { e => {
+        complain("'$input': ${capture.error_text(e)}")
+        return 1
+    } }
+    let mono = capture.wav_read_mono(bytes) catch { e => {
+        complain("'$input': ${capture.error_text(e)}")
+        return 1
+    } }
+    let nm = if name.len() > 0 { name.clone() } else { base_name(input) }
+    let src = if source.len() > 0 { source.clone() } else { input.clone() }
+    let lic = if licence.len() > 0 { licence.clone() } else { "not stated" }
+    let guess = capture.guess_kind(mono)
+    let t0 = std.perf.now_ns()
+    let body = capture.learn(mono, capture.LearnRequest { name: nm, source: src, licence: lic, kind: kind.clone() }) catch { e => {
+        complain("${capture.error_text(e)}")
+        return 1
+    } }
+    let dt_ms = (std.perf.now_ns() - t0).to_f64() / 1000000.0
+    let secs = mono.len().to_f64() / 48000.0
+    let (_, used) = capture.trimmed_span(mono)
+    let used_s = used.to_f64() / 48000.0
+    let forced = kind.len() > 0 && kind != "auto" && kind != "guess"
+    say("name: ${body.name}")
+    say("from: $input (${info.rate} Hz, ${info.channels} ch, ${info.bits} bit; ${round2(secs)} s read, ${round2(used_s)} s learned)")
+    if forced {
+        say("kind: ${body.kind} (forced; the sound itself looked ${guess.kind}, sure ${round2(guess.sure.to_f64())}: ${guess.reason})")
+    } else {
+        say("kind: ${body.kind}, sure ${round2(body.sure.to_f64())} (${guess.reason})")
+    }
+    let pitch_word = if body.pitch_sure < 0.55f32 { "unclear pitch" } else { "clear pitch" }
+    say("hits: ${body.hits}, pitch sure: ${round2(body.pitch_sure.to_f64())} (${pitch_word})")
+    if body.hits >= 2 {
+        say("note: ${body.hits} separate hits found - this may be several sounds at once; the body is a guess")
+    } else if body.sure < 0.55f32 {
+        if body.pitch_sure < 0.55f32 {
+            say("note: unsure - one hit, unclear pitch; the body is a guess")
+        } else {
+            say("note: unsure - the body is a guess")
+        }
+    }
+    let rf = capture.hz(body.root)
+    say("root: ${round2(body.root)} (${note_name(body.root)} at ${round1(rf)} Hz)")
+    say("modes: ${body.modes.len()} (at most 120), noise: ${capture.NOISE_BANDS} bands x ${body.noise_dt} s")
+    let top = if body.modes.len() < 8 { body.modes.len() } else { 8 }
+    let kmax: f64 = 1.0
+    for m in body.modes {
+        let e = m.gain * m.gain * (if m.t60 < 4.0 { m.t60 } else { 4.0 })
+        if e > kmax { kmax = e }
+    }
+    for k in 0..top {
+        let m = body.modes[k]
+        let e = m.gain * m.gain * (if m.t60 < 4.0 { m.t60 } else { 4.0 })
+        let db = 10.0 * (if e > 1e-30 { e / kmax } else { 1e-30 }).log10()
+        say("  mode ${k + 1}: ${round2(m.hz)} Hz (${note_name(capture.midi_of(m.hz))}), ${round2(m.t60)} s to -60 dB, ${round1(db)} dB energy, gain ${round1(m.gain * 1000.0) / 1000.0} at 1 kHz, phase ${round2(m.phase)} rad")
+    }
+    let diff = capture.rebuilt_difference(body, mono)
+    say("learning took ${round2(dt_ms / 1000.0)} s for ${round2(used_s)} s of sound")
+    say("rebuilt: mean log-spectrogram difference ${round2(diff)} dB over ${round2(used_s)} s (64 bands 40 Hz..16 kHz, floor -60 dB, same loudness)")
+    let text = body.to_json()
+    std.sys.Fs.write(out_path, std.bytes.of_str(text)) catch { _ => {
+        complain("cannot write '$out_path'")
+        return 1
+    } }
+    let nb = text.len()
+    say("body: $out_path (${nb} bytes; no samples of the recording inside)")
+    0
+}
+
+// ---- play ----
+
+fn cmd_play(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() < 6 {
+        usage()
+        return 2
+    }
+    let body_path = args[1].clone()
+    let midi = need_f64(args[2], "MIDI") catch { CliError.Message { text } => {
+        complain(text)
+        return 2
+    } }
+    let vel = need_f64(args[3], "VELOCITY") catch { CliError.Message { text } => {
+        complain(text)
+        return 2
+    } }
+    let secs = need_f64(args[4], "SECONDS") catch { CliError.Message { text } => {
+        complain(text)
+        return 2
+    } }
+    let out_path = ""
+    let rest: Vec<str> = []
+    let i: u64 = 5
+    while i < args.len() {
+        if (args[i] == "-o" || args[i] == "--out") && i + 1 < args.len() {
+            out_path = args[i + 1].clone()
+            i += 2
+        } else {
+            rest.push(args[i].clone())
+            i += 1
+        }
+    }
+    if out_path.len() == 0 {
+        complain("play needs -o OUT.wav")
+        return 2
+    }
+    let change = parse_change(rest, capture.Change.plain()) catch { CliError.Message { text } => {
+        complain(text)
+        return 2
+    } }
+    let body = load_body(body_path)
+    if body.name.len() == 0 { return 1 }
+    let st = capture.note(body, midi.to_f32(), vel.to_f32(), secs.to_f32(), change)
+    if !write_wav(out_path, st) { return 1 }
+    let frames = st.left.len()
+    say("wrote $out_path: ${round2(frames.to_f64() / 48000.0)} s (${frames} frames), stereo 24-bit 48 kHz, peak ${round2(peak_of(st))}")
+    0
+}
+
+// ---- mix ----
+
+fn cmd_mix(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() < 6 {
+        usage()
+        return 2
+    }
+    let a_path = args[1].clone()
+    let b_path = args[2].clone()
+    let t = need_f64(args[3], "T") catch { CliError.Message { text } => {
+        complain(text)
+        return 2
+    } }
+    let midi = need_f64(args[4], "MIDI") catch { CliError.Message { text } => {
+        complain(text)
+        return 2
+    } }
+    let out_path = ""
+    let vel = 0.7
+    let secs = 4.0
+    let rest: Vec<str> = []
+    let i: u64 = 5
+    while i < args.len() {
+        if (args[i] == "-o" || args[i] == "--out") && i + 1 < args.len() {
+            out_path = args[i + 1].clone()
+            i += 2
+        } else if args[i] == "--velocity" && i + 1 < args.len() {
+            let v = need_f64(args[i + 1], "--velocity") catch { CliError.Message { text } => {
+                complain(text)
+                return 2
+            } }
+            vel = v
+            i += 2
+        } else if args[i] == "--seconds" && i + 1 < args.len() {
+            let v = need_f64(args[i + 1], "--seconds") catch { CliError.Message { text } => {
+                complain(text)
+                return 2
+            } }
+            secs = v
+            i += 2
+        } else {
+            rest.push(args[i].clone())
+            i += 1
+        }
+    }
+    if out_path.len() == 0 {
+        complain("mix needs -o OUT.wav")
+        return 2
+    }
+    let change = parse_change(rest, capture.Change.plain()) catch { CliError.Message { text } => {
+        complain(text)
+        return 2
+    } }
+    let a = load_body(a_path)
+    if a.name.len() == 0 { return 1 }
+    let b = load_body(b_path)
+    if b.name.len() == 0 { return 1 }
+    let m = capture.mix(a, b, t)
+    let st = capture.note(m, midi.to_f32(), vel.to_f32(), secs.to_f32(), change)
+    if !write_wav(out_path, st) { return 1 }
+    let frames = st.left.len()
+    say("wrote $out_path: ${round2(frames.to_f64() / 48000.0)} s, ${round2(t)} of the way from ${a.name} to ${b.name}, peak ${round2(peak_of(st))}")
+    0
+}
+
+// ---- tune ----
+
+fn cmd_tune(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() < 4 {
+        usage()
+        return 2
+    }
+    let body_path = args[1].clone()
+    let notes_path = args[2].clone()
+    let out_path = ""
+    let rest: Vec<str> = []
+    let i: u64 = 3
+    while i < args.len() {
+        if (args[i] == "-o" || args[i] == "--out") && i + 1 < args.len() {
+            out_path = args[i + 1].clone()
+            i += 2
+        } else {
+            rest.push(args[i].clone())
+            i += 1
+        }
+    }
+    if out_path.len() == 0 {
+        complain("tune needs -o OUT.wav")
+        return 2
+    }
+    let change = parse_change(rest, capture.Change.plain()) catch { CliError.Message { text } => {
+        complain(text)
+        return 2
+    } }
+    let body = load_body(body_path)
+    if body.name.len() == 0 { return 1 }
+    let text = std.sys.Fs.read_text(notes_path) catch { _ => {
+        complain("cannot read notes file '$notes_path'")
+        return 1
+    } }
+    let raw = std.json.decode<Vec<Vec<f64>>>(text) catch { _ => {
+        complain("notes file '$notes_path' must be JSON [[seconds, seconds long, midi, velocity], ...]")
+        return 1
+    } }
+    let notes: Vec<capture.NoteEv> = Vec.with_capacity(raw.len())
+    for row in raw {
+        if row.len() < 4 {
+            complain("notes file '$notes_path' has a row with fewer than 4 numbers")
+            return 1
+        }
+        notes.push(capture.NoteEv { at: row[0], dur: row[1], midi: row[2].to_f32(), vel: row[3].to_f32() })
+    }
+    if notes.len() == 0 {
+        complain("notes file '$notes_path' has no notes")
+        return 1
+    }
+    let st = capture.tune(body, notes, change)
+    if !write_wav(out_path, st) { return 1 }
+    let frames = st.left.len()
+    say("wrote $out_path: ${round2(frames.to_f64() / 48000.0)} s, ${notes.len()} notes on ${body.name}, peak ${round2(peak_of(st))}")
+    0
+}
+
+// ---- stock medieval instruments ----
+
+fn stock_number(name: str) -> i64 {
+    if name == "lute" { return 12 }
+    if name == "recorder" { return 13 }
+    if name == "dulcimer" { return 14 }
+    if name == "hurdygurdy" || name == "hurdy" { return 15 }
+    if name == "shawm" { return 16 }
+    if name == "bells" { return 17 }
+    if name == "cello" { return 20 }
+    if name == "greatbell" || name == "great_bell" { return 21 }
+    if name == "growl" { return 22 }
+    -1
+}
+
+fn cmd_stock(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() < 4 {
+        usage()
+        return 2
+    }
+    let inst_s = args[1].clone()
+    let notes_path = args[2].clone()
+    let out_path = ""
+    let c0 = 0.5
+    let c1 = 0.5
+    let seed = 1u64
+    let i: u64 = 3
+    while i < args.len() {
+        if (args[i] == "-o" || args[i] == "--out") && i + 1 < args.len() {
+            out_path = args[i + 1].clone()
+            i += 2
+        } else if (args[i] == "--c0" || args[i] == "--c1" || args[i] == "--seed") && i + 1 < args.len() {
+            let v = need_f64(args[i + 1], args[i]) catch { CliError.Message { text } => {
+                complain(text)
+                return 2
+            } }
+            if args[i] == "--c0" { c0 = v }
+            if args[i] == "--c1" { c1 = v }
+            if args[i] == "--seed" { seed = v.to_i64().to_u64() }
+            i += 2
+        } else {
+            complain("unknown option '${args[i]}'")
+            return 2
+        }
+    }
+    if out_path.len() == 0 {
+        complain("stock needs -o OUT.wav")
+        return 2
+    }
+    let inst = stock_number(inst_s)
+    if inst < 0 {
+        let n = need_f64(inst_s, "instrument") catch { CliError.Message { text } => {
+            complain(text)
+            return 2
+        } }
+        if !((n >= 12.0 && n <= 17.0) || (n >= 20.0 && n <= 22.0)) {
+            complain("stock instrument must be lute, recorder, dulcimer, hurdygurdy, shawm, bells, cello, greatbell or growl (or 12..17, 20..22)")
+            return 2
+        }
+        inst = n.round().to_i64()
+    }
+    let text = std.sys.Fs.read_text(notes_path) catch { _ => {
+        complain("cannot read notes file '$notes_path'")
+        return 1
+    } }
+    let raw = std.json.decode<Vec<Vec<f64>>>(text) catch { _ => {
+        complain("notes file '$notes_path' must be JSON [[seconds, seconds long, midi, velocity], ...]")
+        return 1
+    } }
+    let notes: Vec<capture.StockNote> = Vec.with_capacity(raw.len())
+    for row in raw {
+        if row.len() < 4 {
+            complain("notes file '$notes_path' has a row with fewer than 4 numbers")
+            return 1
+        }
+        notes.push(capture.StockNote { at: row[0], dur: row[1], midi: row[2].to_f32(), vel: row[3].to_f32() })
+    }
+    if notes.len() == 0 {
+        complain("notes file '$notes_path' has no notes")
+        return 1
+    }
+    let controls = capture.StockControls { c0: c0.to_f32(), c1: c1.to_f32() }
+    let frames = capture.stock_frames(inst.to_u64(), notes, controls)
+    let left: Vec<f32> = Vec.filled(frames, 0.0f32)
+    let right: Vec<f32> = Vec.filled(frames, 0.0f32)
+    let got = capture.stock_render(inst.to_u64(), notes, controls, seed, mut left, mut right)
+    let st = capture.Stereo { left, right }
+    if !write_wav(out_path, st) { return 1 }
+    say("wrote $out_path: ${round2(got.to_f64() / 48000.0)} s, ${notes.len()} notes on stock ${inst_s}, controls ${round2(c0)} ${round2(c1)}, peak ${round2(peak_of(st))}")
+    0
+}
+
+// ---- diff ----
+
+fn cmd_diff(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() < 3 {
+        usage()
+        return 2
+    }
+    let ab = std.sys.Fs.read(args[1]) catch { _ => {
+        complain("cannot read '${args[1]}'")
+        return 1
+    } }
+    let bb = std.sys.Fs.read(args[2]) catch { _ => {
+        complain("cannot read '${args[2]}'")
+        return 1
+    } }
+    let a = capture.wav_read_mono(ab) catch { e => {
+        complain("'${args[1]}': ${capture.error_text(e)}")
+        return 1
+    } }
+    let b = capture.wav_read_mono(bb) catch { e => {
+        complain("'${args[2]}': ${capture.error_text(e)}")
+        return 1
+    } }
+    let d = capture.spectrogram_diff(a, b)
+    let secs = if a.len() < b.len() { a.len() } else { b.len() }
+    say("log-spectrogram difference: ${round2(d)} dB over ${round2(secs.to_f64() / 48000.0)} s (64 bands 40 Hz..16 kHz, floor -60 dB, same loudness)")
+    0
+}

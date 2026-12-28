@@ -1,0 +1,86 @@
+/// `string`: a waveguide string with a lossy lowpass and dispersion allpass in the loop.
+/// Tension (sqrt), mass (1/sqrt) and size (1/size) laws move its pitch while it sounds.
+/// `bend`: the string's tension rises with its own swing (a follower of its output) and falls back with
+/// `bend_fall` seconds, so a plucked slack string goes "bwow": pitch jumps up at the hit and glides down.
+namespace foundry
+
+fn string_freq(cfg: StringCfg, laws: Laws, t: f32) -> f32 {
+    let f = cfg.hz.at(t) * laws.tension.at(t).max(0.0).sqrt() / (maxf(laws.size.at(t), 0.05) * maxf(laws.mass.at(t), 0.02).sqrt())
+    clampf(f, 15.0, 18000.0)
+}
+
+pub fn body_string(cfg: StringCfg, input: [f32], laws: Laws, mut rng: Rng, vary: f32, in_scale: f32, mut out: [f32]) {
+    let n = input.len()
+    let dur = n.to_f32() / SRF
+    let fmin: f32 = 1.0e9
+    let tt: f32 = 0.0
+    while tt <= dur + 0.001 {
+        let f = string_freq(cfg, laws, tt)
+        if f < fmin { fmin = f }
+        tt += 0.01
+    }
+    let cap: u64 = (SRF / maxf(fmin, 15.0)).ceil().to_u64() + 32
+    let buf: Vec<f32> = Vec.filled(cap, 0.0)
+    let w: u64 = 0
+    let lp: f32 = 0.0
+    let ap_y1: f32 = 0.0
+    let ap_x1: f32 = 0.0
+    let lp_dc: f32 = 0.0
+    let lp_dly: f32 = 0.5
+    let ap_dly: f32 = 0.8
+    let gain: f32 = 0.99
+    let a: f32 = 0.4
+    let c: f32 = 0.1
+    let stiff_jit = 1.0 + vary * 0.08 * rng.bip()
+    // bend: tension rises with the string's swing and falls back with bend_fall
+    let env: f32 = 0.0
+    let a_att = 1.0 - (-1.0 / (0.022 * SRF)).exp()
+    let capf = cap.to_f32()
+    for i in 0..n {
+        let t = i.to_f32() / SRF
+        let bend_v = maxf(cfg.bend.at(t), 0.0)
+        let f_now = clampf(string_freq(cfg, laws, t) * (1.0 + bend_v * env).sqrt(), 15.0, 18000.0)
+        if i % 8 == 0 {
+            let wf = TAU * f_now / SRF
+            // loop filters' phase delays at this frequency
+            lp_dly = (a * wf.sin()).atan2(1.0 - a * wf.cos()) / wf
+            let ap_phase = (-wf.sin()).atan2(c + wf.cos()) - (-c * wf.sin()).atan2(1.0 + c * wf.cos())
+            ap_dly = -ap_phase / wf
+            let decay = clampf(cfg.decay.at(t), 0.02, 60.0)
+            let warp = laws.time.at(t)
+            let g0 = (10.0f32).pow(-3.0 / (f_now * decay))
+            gain = clampf(g0.pow(clampf(warp, -2.0, 6.0)), 0.0, 1.015)
+            a = clampf(0.05 + 0.85 * cfg.damp.at(t), 0.02, 0.95)
+            c = clampf(cfg.stiff.at(t), -0.9, 0.9) * 0.72 * stiff_jit
+            c = clampf(c, -0.85, 0.85)
+        }
+        let delay = clampf(SRF / f_now - lp_dly - ap_dly, 2.0, capf - 6.0)
+        let k0 = delay.floor().to_u64()
+        let frac = delay - k0.to_f32()
+        let ia = (w + cap + cap - k0) % cap
+        let ib = (w + cap + cap - k0 - 1) % cap
+        let older = buf[ib]
+        let newer = buf[ia]
+        let delayed = older + (newer - older) * (1.0 - frac)
+        lp = (1.0 - a) * delayed + a * lp
+        // the loop is DC-free: a slow leak keeps the string from drifting
+        lp_dc += 0.002 * (lp - lp_dc)
+        let hp = lp - lp_dc
+        let ap = c * hp + ap_x1 - c * ap_y1
+        ap_x1 = hp
+        ap_y1 = ap
+        let x = in_scale * input[i]
+        // keep the loop finite even under extreme negative damping
+        let fb = gain * ap
+        if !fb.is_finite() || fb.abs() > 50.0 { fb = clampf(if fb.is_finite() { fb } else { 0.0 }, -50.0, 50.0) }
+        buf[w] = x + fb
+        w += 1
+        if w >= cap { w = 0 }
+        out[i] = clampf(lp, -60.0, 60.0)
+        if bend_v > 0.0 {
+            let az = out[i].abs()
+            let a_r = 1.0 - (-1.0 / (clampf(cfg.bend_fall.at(t), 0.01, 2.0) * SRF)).exp()
+            if az > env { env += a_att * (az - env) } else { env += a_r * (az - env) }
+        }
+    }
+}

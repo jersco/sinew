@@ -1,0 +1,134 @@
+/// WAV writing: 24-bit PCM, stereo, 48 kHz. Loops carry a `smpl` chunk with one forward loop.
+namespace engine
+
+pub const WAV_FULL: f32 = 8388607.0
+
+/// 24-bit PCM WAV of a stereo buffer, with a header and no loop chunk.
+pub fn wav(stereo: Stereo) -> Vec<u8> { wav_bytes(stereo, false) }
+
+/// 24-bit PCM WAV with a `smpl` chunk marking the whole file as one forward loop.
+pub fn wav_loop(stereo: Stereo) -> Vec<u8> { wav_bytes(stereo, true) }
+
+priv fn put_tag(mut b: std.bytes.Bytes, tag: str) {
+    for i in 0..4 { b.push_byte(tag.byte(i)) }
+}
+
+priv fn put_sample24(mut b: std.bytes.Bytes, x: f32) {
+    let c = if x > 1.0 { 1.0 } else if x < -1.0 { -1.0 } else { x }
+    let i = (c * WAV_FULL).round().to_i32()
+    let u = (i & 0xffffff).to_u32()
+    b.push_byte((u & 0xff).to_u8())
+    b.push_byte(((u >> 8) & 0xff).to_u8())
+    b.push_byte(((u >> 16) & 0xff).to_u8())
+}
+
+/// 24-bit PCM WAV bytes of `stereo`; when `looped`, a `smpl` chunk marks the whole buffer as one loop.
+pub fn wav_bytes(stereo: Stereo, looped: bool) -> Vec<u8> {
+    let frames = if stereo.left.len() < stereo.right.len() { stereo.left.len() } else { stereo.right.len() }
+    let data_len: u64 = frames * 6
+    let smpl_len: u64 = if looped { 60 } else { 0 }
+    let smpl_chunk: u64 = if looped { 8 + smpl_len } else { 0 }
+    let riff_size: u64 = 4 + 24 + smpl_chunk + 8 + data_len
+    let b = std.bytes.Bytes.with_capacity(12 + 24 + smpl_chunk + 8 + data_len)
+    put_tag(mut b, "RIFF")
+    b.push_u32_le(riff_size.to_u32())
+    put_tag(mut b, "WAVE")
+    // fmt
+    put_tag(mut b, "fmt ")
+    b.push_u32_le(16)
+    b.push_u16_le(1) // PCM
+    b.push_u16_le(2) // stereo
+    b.push_u32_le(48000)
+    b.push_u32_le(288000) // 48000 * 2 * 3
+    b.push_u16_le(6)
+    b.push_u16_le(24)
+    if looped {
+        put_tag(mut b, "smpl")
+        b.push_u32_le(60)
+        b.push_u32_le(0) // manufacturer
+        b.push_u32_le(0) // product
+        b.push_u32_le(20833) // sample period in ns (1e9 / 48000)
+        b.push_u32_le(60) // MIDI unity note
+        b.push_u32_le(0) // pitch fraction
+        b.push_u32_le(0) // SMPTE format
+        b.push_u32_le(0) // SMPTE offset
+        b.push_u32_le(1) // one loop
+        b.push_u32_le(0) // sampler data
+        b.push_u32_le(0) // cue point id
+        b.push_u32_le(0) // forward loop
+        b.push_u32_le(0) // start frame
+        b.push_u32_le((if frames > 0 { frames - 1 } else { 0 }).to_u32()) // end frame, inclusive
+        b.push_u32_le(0) // fraction
+        b.push_u32_le(0) // play count: infinite
+    }
+    put_tag(mut b, "data")
+    b.push_u32_le(data_len.to_u32())
+    for i in 0..frames {
+        put_sample24(mut b, stereo.left[i])
+        put_sample24(mut b, stereo.right[i])
+    }
+    b.into_vec()
+}
+
+/// Read a 24-bit little-endian sample back as a float in -1..1 (for tests).
+pub fn sample24(bytes: [u8], at: u64) -> f32 {
+    let u = bytes[at].to_u32() | (bytes[at + 1].to_u32() << 8) | (bytes[at + 2].to_u32() << 16)
+    let i = if (u & 0x800000) != 0 { (u | 0xff000000).to_i32() } else { u.to_i32() }
+    i.to_f32() / WAV_FULL
+}
+
+priv fn u32_at(bytes: [u8], at: u64) -> u32 {
+    bytes[at].to_u32() | (bytes[at + 1].to_u32() << 8) | (bytes[at + 2].to_u32() << 16) | (bytes[at + 3].to_u32() << 24)
+}
+
+pub fn wav_frames(bytes: [u8]) -> u64 {
+    let data_len = u32_at(bytes, 40).to_u64()
+    data_len / 6
+}
+
+test "wav has a 24-bit stereo header and round-trips samples" {
+    let l: Vec<f32> = [0.0, 0.5, -0.5, 1.0, -1.0]
+    let r: Vec<f32> = [0.25, -0.25, 0.75, -0.75, 0.0]
+    let s = Stereo { left: l, right: r }
+    let w = wav(s)
+    assert w.len() == 44 + 5 * 6
+    assert w[0] == 'R' && w[1] == 'I' && w[2] == 'F' && w[3] == 'F'
+    assert w[8] == 'W' && w[9] == 'A' && w[10] == 'V' && w[11] == 'E'
+    assert u32_at(w, 4) == (w.len() - 8).to_u32()
+    assert u32_at(w, 16) == 16 && w[20] == 1 && w[22] == 2
+    assert u32_at(w, 24) == 48000 && u32_at(w, 28) == 288000 && w[32] == 6 && w[34] == 24
+    assert w[36] == 'd' && w[37] == 'a' && w[38] == 't' && w[39] == 'a'
+    assert u32_at(w, 40) == 30
+    // Frames interleave left then right, 3 bytes each: left[i] at 44 + 6i, right[i] at 47 + 6i.
+    assert (sample24(w, 44) - 0.0).abs() < 0.000001
+    assert (sample24(w, 47) - 0.25).abs() < 0.000001
+    assert (sample24(w, 50) - 0.5).abs() < 0.000001
+    assert (sample24(w, 56) - -0.5).abs() < 0.000001
+    assert (sample24(w, 59) - 0.75).abs() < 0.000001
+    assert (sample24(w, 68) - -1.0).abs() < 0.000001
+    assert (sample24(w, 71) - 0.0).abs() < 0.000001
+    assert wav_frames(w) == 5
+}
+
+test "looped wav carries a smpl chunk with the whole file as one forward loop" {
+    let s = Stereo { left: [0.1, 0.2, 0.3], right: [0.1, 0.2, 0.3] }
+    let w = wav_loop(s)
+    assert w.len() == 44 + 60 + 8 + 18
+    // smpl chunk starts at 36, payload at 44: numLoops at +28, samplerData +32, cueId +36,
+    // loop type +40 (0 = forward), loop start +44, loop end +48 (inclusive), fraction +52, count +56.
+    assert w[36] == 's' && w[37] == 'm' && w[38] == 'p' && w[39] == 'l'
+    assert u32_at(w, 40) == 60
+    assert u32_at(w, 44 + 8) == 20833 && u32_at(w, 44 + 12) == 60
+    assert u32_at(w, 44 + 28) == 1
+    assert u32_at(w, 44 + 32) == 0
+    assert u32_at(w, 44 + 36) == 0
+    assert u32_at(w, 44 + 40) == 0
+    assert u32_at(w, 44 + 44) == 0
+    assert u32_at(w, 44 + 48) == 2
+    assert u32_at(w, 44 + 52) == 0
+    assert u32_at(w, 44 + 56) == 0
+    let data_at = 44 + 60
+    assert w[data_at] == 'd' && w[data_at + 1] == 'a' && w[data_at + 2] == 't' && w[data_at + 3] == 'a'
+    assert u32_at(w, data_at + 4) == 18
+    assert u32_at(w, 4) == (w.len() - 8).to_u32()
+}

@@ -1,0 +1,82 @@
+/// Small numeric helpers shared by all models.
+namespace engine.mathx
+
+pub const SR: u64 = 48000
+pub const SRF: f32 = 48000.0
+pub const PI: f32 = 3.141592653589793
+pub const TAU: f32 = 6.283185307179586
+
+/// Equal-tempered frequency of a (possibly fractional) MIDI note, A4 = 440.
+pub fn hz(midi: f32) -> f32 { 440.0 * ((midi - 69.0) / 12.0).exp2() }
+
+/// Equal-tempered pitch in cents of a frequency.
+pub fn cents(f: f32) -> f32 { 1200.0 * (f / 440.0).ln() / 0.6931472 + 6900.0 }
+
+/// Clamp `x` to `lo..hi`.
+pub fn clamp(x: f32, lo: f32, hi: f32) -> f32 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+/// Linear blend.
+pub fn lerp(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+/// 10^x.
+pub fn exp10(x: f32) -> f32 { let y: f32 = x * 2.3025851
+    y.exp()
+}
+
+/// First-order lowpass coefficient for a cutoff in Hz at 48 kHz.
+pub fn onepole(fc: f32) -> f32 { 1.0 - (-TAU * fc / SRF).exp() }
+
+/// Deterministic 64-bit hash (SplitMix64 finalizer) for seeds from place.
+@overflow(wrap)
+pub fn mix64(x: u64) -> u64 {
+    let y = x
+    y ^= y >> 30
+    y *= 0xbf58476d1ce4e5b9
+    y ^= y >> 27
+    y *= 0x94d049bb133111eb
+    y ^ (y >> 31)
+}
+
+/// Deterministic random stream (xorshift64*), seeded from the score seed and a note's place.
+@derive(Copy)
+pub struct Rng { state: u64 }
+
+pub fn Rng.from(seed: u64, scene: u64, part: u64, note: u64, salt: u64) -> Rng {
+    let s = mix64(seed ^ 0x9e3779b97f4a7c15)
+    s = mix64(s + scene * 0x100000001b3 + 17)
+    s = mix64(s + part * 0x9e3779b9 + 101)
+    s = mix64(s + note * 0x85ebca6b + 1009)
+    s = mix64(s + salt * 0xc2b2ae35 + 7919)
+    if s == 0 { s = 0x2545f4914f6cdd1d }
+    Rng { state: s }
+}
+
+/// Next 64 random bits.
+pub fn Rng.next(mut r: Rng) -> u64 {
+    let x = r.state
+    x ^= x >> 12
+    x ^= x << 25
+    x ^= x >> 27
+    r.state = x
+    x.wrapping_mul(0x2545f4914f6cdd1d)
+}
+
+/// Uniform in [0, 1).
+pub fn Rng.unit(mut r: Rng) -> f32 { (r.next() >> 40).to_f32() * (1.0 / 16777216.0) }
+
+/// Uniform in [-1, 1).
+pub fn Rng.bipolar(mut r: Rng) -> f32 { r.unit() * 2.0 - 1.0 }
+
+test "a4 is 440" { assert (hz(69.0) - 440.0).abs() < 0.001 }
+test "a3 is 220" { assert (hz(57.0) - 220.0).abs() < 0.01 }
+test "rng is deterministic and in range" {
+    let a = Rng.from(7, 0, 0, 0, 1)
+    let b = Rng.from(7, 0, 0, 0, 1)
+    let c = Rng.from(7, 0, 0, 1, 1)
+    let x = a.unit()
+    let y = b.unit()
+    let z = c.unit()
+    assert x == y && x != z && x >= 0.0 && x < 1.0
+}

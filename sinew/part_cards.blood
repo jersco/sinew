@@ -1,0 +1,98 @@
+/// Stem cards: only the instruments the song uses, each a pressable in its stained-glass colour; the face of the card
+/// (a gothic window: frame, pointed arch, tracery, glass, name in Grenze Gotisch, words, the instrument's own drawing
+/// and the 18-step meter) is drawn by the synth's `Stem` view at the screen's own rate. After the cards of the used
+/// instruments comes the Add instrument card, which opens the window over the rest of the instrument table.
+namespace sinew
+
+/// Whether bit `i` of a mask is set.
+pub fn bit_on(mask: u64, i: u64) -> bool { ((mask >> i.to_u16()) & 1u64) == 1u64 }
+
+/// Whether an instrument can be heard now: not muted, and either nothing is soloed or it is.
+pub fn audible(s: App, i: u64) -> bool {
+    !bit_on(s.muted, i) && (s.soloed == 0u64 || bit_on(s.soloed, i))
+}
+
+/// The instruments the song uses, in table order: one that has a part in any scene.
+pub fn App.song_instruments(s: App) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..COUNT {
+        let used = false
+        for k in 0..s.meta.scenes.len() {
+            if stem_of(s.meta.scenes[k].clone(), i).on { used = true; break }
+        }
+        if used { out.push(i) }
+    }
+    // Then the instruments learned from sounds, one per captured part, in score order.
+    for ci in 0..s.meta.caps.len() { out.push(COUNT + ci) }
+    out
+}
+
+/// The instruments the song does not use yet: what the Add instrument window offers.
+pub fn App.unused_instruments(s: App) -> Vec<u64> {
+    let used = s.song_instruments()
+    let out: Vec<u64> = []
+    for i in 0..COUNT { if !used.contains(i) { out.push(i) } }
+    out
+}
+
+/// The instruments the song uses, for stepping through in the song view; the first of the table if the song is empty.
+pub fn App.roll_instruments(s: App) -> Vec<u64> {
+    let used = s.song_instruments()
+    if used.len() == 0u64 { let one: Vec<u64> = [0u64]; return one }
+    used
+}
+
+/// A set of cards: the instruments the song uses, then the Add instrument card; `cols` across. `full_w` is the width
+/// of the row, so a short last row keeps the same card widths as a full one.
+@inline
+pub fn cards_grid(s: App, mut v: ui.View<Msg>, e: vein.Env, card_h: f32, cols: u64, gap: f32, compact: bool, full_w: f32) {
+    let used = s.song_instruments()
+    let unused = s.unused_instruments()
+    let n = used.len() + if unused.len() > 0u64 { 1u64 } else { 0u64 }
+    if n == 0u64 { return }
+    let sc = s.scene_now()
+    let cw = (full_w - gap * (cols - 1u64).to_f32()) / cols.to_f32()
+    let rows = (n + cols - 1u64) / cols
+    v.col("stems", ui.Box { w: .Fill, h: .Hug, gap: gap }) { mut v =>
+        for r in 0..rows {
+            v.row_at("stemrow", r, ui.Box { w: .Fill, h: .Fixed(card_h), gap: gap }) { mut v =>
+                for c in 0..cols {
+                    let at = r * cols + c
+                    if at < used.len() {
+                        stem_card(s, mut v, e, cw, used[at], compact, sc.clone())
+                    } else if at == used.len() {
+                        add_card(mut v, e, cw)
+                    } else {
+                        v.spacer("rest", .Fixed(cw), .Fill)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One stem card: the hit area and the dark pane seen before the view arrives; the `Stem` view covers it on the web.
+@inline
+pub fn stem_card(s: App, mut v: ui.View<Msg>, e: vein.Env, cw: f32, i: u64, _compact: bool, sc: SceneInfo) {
+    // The box has no ground of its own: the Stem view lies over the page (`over: true`) and paints the whole face, so
+    // clicks fall through it to this pressable, and the cut corners show the page behind.
+    let st = v.style(ui.Style { pad: ui.Insets.zero(), transition: .Snap })
+    let key = "card$i"
+    vein.bare.press(mut v, e, key, "${s.slot_name(i)}, ${stem_words(sc, i)}", ui.Box { w: .Fixed(cw), h: .Fill, style: st }, Msg.OpenInstrument(i.to_i64()), vein.bare.PressSpec { give: 0.012 }) { mut v, move _p =>
+        native.show(mut v, "stem", synth.View.Stem { instrument: i.to_i64(), color: s.slot_hex(i) }, .Fill, .Fill, 0.0, { ev => .Some(.Heard(ev)) }, true)
+    }
+}
+
+/// The card that opens the Add instrument window: a dark pane with a hairline and "+ Add instrument".
+@inline
+pub fn add_card(mut v: ui.View<Msg>, e: vein.Env, cw: f32) {
+    let st = v.style(ui.Style { bg: .Some(rgb(PANEL, 0.6)), radius: 0.0, corners: .Rounded, border_w: HAIR, border: .Some(rgb(LEAD_HI, 0.9)), pad: ui.Insets.zero(), transition: .Snap })
+    vein.bare.press(mut v, e, "add-instrument-card", "Add instrument", ui.Box { w: .Fixed(cw), h: .Fill, style: st }, Msg.OpenAddInstrument, vein.bare.PressSpec { give: 0.012, lit: .Some(rgb(LEAD, 0.6)) }) { mut v, move _p =>
+        v.col("in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 4.0 }) { mut v =>
+            v.decorative()
+            display(mut v, e, "plus", "+", 30.0, rgb(ASH), 0.0)
+            mono(mut v, e, "words", "ADD INSTRUMENT", 9.5, ui.FACE_BOLD, rgb(BONE), 0.8)
+            mono(mut v, e, "sub", "THE REST OF THE TABLE", 8.0, ui.FACE_MEDIUM, rgb(ASH), 0.6)
+        }
+    }
+}

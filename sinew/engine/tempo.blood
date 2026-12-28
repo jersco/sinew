@@ -1,0 +1,151 @@
+/// Tempo: the one place beats become time. A scene's `bpm` alone is a constant tempo; its optional
+/// `tempo` points are a piecewise-linear bpm curve over beats (bpm linear in beats between points,
+/// constant before the first point and after the last). Every conversion in the engine goes through
+/// here, so note starts and lengths, scene length, controls over time, loops and phrase splitting
+/// all agree.
+namespace engine
+
+@derive(Copy)
+pub struct TempoPoint {
+    pub beat: f32
+    pub bpm: f32
+}
+
+pub struct Tempo {
+    pub bpm: f32
+    pub points: Vec<TempoPoint>
+}
+
+/// A constant tempo with no curve.
+pub fn Tempo.constant(bpm: f32) -> Tempo {
+    let points: Vec<TempoPoint> = []
+    Tempo { bpm, points }
+}
+
+pub fn Tempo.has_points(t: Tempo) -> bool { t.points.len() > 0 }
+
+/// Seconds spent in the linear-bpm segment that starts at `a` (with bpm `va`), ends at beat
+/// `b_end` (with bpm `vb`), from beat `a` to beat `e`. The integral of 60 / bpm over beats.
+priv fn segment_seconds(a: f64, e: f64, va: f64, vb: f64, b_end: f64) -> f64 {
+    let span = b_end - a
+    if span <= 0.0 || e <= a { return 0.0 }
+    let k = (vb - va) / span
+    if k.abs() < 1.0e-12 { return 60.0 * (e - a) / va }
+    let re = va + k * (e - a)
+    (60.0 / k) * (re / va).ln()
+}
+
+/// Seconds from beat 0 to `beat`: the integral of 60 / bpm over beats.
+pub fn Tempo.seconds_at(t: Tempo, beat: f64) -> f64 {
+    if t.points.len() == 0 { return beat * (60.0 / t.bpm.to_f64()) }
+    if beat <= 0.0 { return 0.0 }
+    let pts = t.points
+    let v0 = pts[0].bpm.to_f64()
+    let b0 = pts[0].beat.to_f64()
+    if beat <= b0 { return 60.0 * beat / v0 }
+    let total = 60.0 * b0 / v0
+    let cur_b = b0
+    let cur_v = v0
+    for i in 1..pts.len() {
+        let nb = pts[i].beat.to_f64()
+        let nv = pts[i].bpm.to_f64()
+        let to = if beat < nb { beat } else { nb }
+        if to > cur_b {
+            total += segment_seconds(cur_b, to, cur_v, nv, nb)
+        }
+        if beat <= nb { return total }
+        cur_b = nb
+        cur_v = nv
+    }
+    if beat > cur_b {
+        total += 60.0 * (beat - cur_b) / cur_v
+    }
+    total
+}
+
+/// The bpm at `beat` (linear between points, constant outside them).
+pub fn Tempo.bpm_at(t: Tempo, beat: f64) -> f64 {
+    if t.points.len() == 0 { return t.bpm.to_f64() }
+    let pts = t.points
+    if beat <= pts[0].beat.to_f64() { return pts[0].bpm.to_f64() }
+    for i in 1..pts.len() {
+        let a = pts[i - 1]
+        let b = pts[i]
+        if beat <= b.beat.to_f64() {
+            let span = b.beat.to_f64() - a.beat.to_f64()
+            if span <= 0.0 { return b.bpm.to_f64() }
+            let u = (beat - a.beat.to_f64()) / span
+            return a.bpm.to_f64() + (b.bpm.to_f64() - a.bpm.to_f64()) * u
+        }
+    }
+    pts[pts.len() - 1].bpm.to_f64()
+}
+
+/// Frames from beat 0 to `beat`.
+pub fn Tempo.frames_at(t: Tempo, beat: f64) -> f64 {
+    if t.points.len() == 0 { return beat * (60.0 / t.bpm.to_f64() * 48000.0) }
+    t.seconds_at(beat) * 48000.0
+}
+
+/// Frames in `beats` beats starting from beat 0 (a scene's length).
+pub fn Tempo.frames_of_beats(t: Tempo, beats: f64) -> f64 {
+    if t.points.len() == 0 { return beats * 60.0 / t.bpm.to_f64() * 48000.0 }
+    t.seconds_at(beats) * 48000.0
+}
+
+/// Seconds in a note of `len` beats starting at `beat`.
+pub fn Tempo.length_seconds(t: Tempo, beat: f64, len: f64) -> f64 {
+    if t.points.len() == 0 { return len * (60.0 / t.bpm.to_f64()) }
+    t.seconds_at(beat + len) - t.seconds_at(beat)
+}
+
+/// Seconds between two beats.
+pub fn Tempo.seconds_between(t: Tempo, from: f64, to: f64) -> f64 {
+    if t.points.len() == 0 { return (to - from) * (60.0 / t.bpm.to_f64()) }
+    t.seconds_at(to) - t.seconds_at(from)
+}
+
+/// Frames in a note of `len` beats starting at beat `beat` (rounds the end, never below one frame).
+pub fn Tempo.length_frames(t: Tempo, beat: f64, len: f64) -> u64 {
+    if t.points.len() == 0 {
+        let f = (len * (60.0 / t.bpm.to_f64() * 48000.0)).round().to_u64()
+        if f < 1 { 1 } else { f }
+    } else {
+        let s = t.frames_at(beat).round()
+        let e = t.frames_at(beat + len).round()
+        let d = e - s
+        if !(d >= 1.0) { 1 } else { d.to_u64() }
+    }
+}
+
+/// The beat at a frame (the inverse of frames_at).
+pub fn Tempo.beat_at_frame(t: Tempo, frame: f64) -> f64 {
+    if t.points.len() == 0 { return frame * t.bpm.to_f64() / (60.0 * 48000.0) }
+    let s = frame / 48000.0
+    if s <= 0.0 { return 0.0 }
+    let pts = t.points
+    let v0 = pts[0].bpm.to_f64()
+    let b0 = pts[0].beat.to_f64()
+    let t0 = 60.0 * b0 / v0
+    if s <= t0 { return s * v0 / 60.0 }
+    let elapsed = t0
+    let cur_b = b0
+    let cur_v = v0
+    for i in 1..pts.len() {
+        let nb = pts[i].beat.to_f64()
+        let nv = pts[i].bpm.to_f64()
+        let seg_t = segment_seconds(cur_b, nb, cur_v, nv, nb)
+        if s <= elapsed + seg_t {
+            let dt = s - elapsed
+            let span = nb - cur_b
+            let k = if span > 0.0 { (nv - cur_v) / span } else { 0.0 }
+            let d = if k.abs() < 1.0e-12 { cur_v * dt / 60.0 } else { cur_v / k * ((dt * k / 60.0).exp() - 1.0) }
+            return cur_b + d
+        }
+        elapsed += seg_t
+        cur_b = nb
+        cur_v = nv
+    }
+    if s > elapsed { return cur_b + (s - elapsed) * cur_v / 60.0 }
+    cur_b
+}

@@ -1,0 +1,5 @@
+/// What the phone answers in a test, in synth's own events. Only tests depend on it.
+Package {
+    name: "synth.fake"
+    deps: [Dep { name: "synth", allow_ffi: true }, Dep { name: "native", allow_ffi: true }]
+}

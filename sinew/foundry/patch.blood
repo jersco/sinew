@@ -1,0 +1,1049 @@
+/// Patch types and the strict patch reader: every unknown or ill-typed field is an error that says where.
+namespace foundry
+
+pub struct PatchError {
+    pub line: u32
+    pub col: u32
+    pub message: str
+}
+
+pub fn PatchError.show(e: PatchError) -> str { "line ${e.line}, column ${e.col}: ${e.message}" }
+
+priv fn perr(line: u32, col: u32, msg: str) -> PatchError { PatchError { line, col, message: msg.clone() } }
+
+priv fn p_fail(v: JVal, msg: str) -> PatchError { PatchError { line: v.line, col: v.col, message: msg.clone() } }
+
+/// A value that moves over time: a constant, or points [second, value] joined by straight lines.
+pub struct CV {
+    pub c: f32
+    pub ts: Vec<f32>
+    pub vs: Vec<f32>
+}
+
+pub fn CV.const(v: f32) -> CV { CV { c: v, ts: [], vs: [] } }
+
+pub fn CV.is_const(c: CV) -> bool { c.ts.len() == 0 }
+
+pub fn CV.at(c: CV, t: f32) -> f32 {
+    let n = c.ts.len()
+    if n == 0 { return c.c }
+    if t <= c.ts[0] { return c.vs[0] }
+    if t >= c.ts[n - 1] { return c.vs[n - 1] }
+    for i in 1..n {
+        if t <= c.ts[i] {
+            let t0 = c.ts[i - 1]
+            let t1 = c.ts[i]
+            let u = (t - t0) / (t1 - t0)
+            return c.vs[i - 1] + (c.vs[i] - c.vs[i - 1]) * u
+        }
+    }
+    c.vs[n - 1]
+}
+
+pub fn CV.max(c: CV) -> f32 {
+    if c.ts.len() == 0 { return c.c }
+    let m = c.vs[0]
+    for i in 1..c.vs.len() {
+        if c.vs[i] > m { m = c.vs[i] }
+    }
+    m
+}
+
+pub fn CV.min(c: CV) -> f32 {
+    if c.ts.len() == 0 { return c.c }
+    let m = c.vs[0]
+    for i in 1..c.vs.len() {
+        if c.vs[i] < m { m = c.vs[i] }
+    }
+    m
+}
+
+@derive(Copy, Eq)
+pub enum Shape { Bar, Plate, Bell, Shell, Membrane }
+
+@derive(Copy, Eq)
+pub enum Material { Steel, Bronze, Wood, Bone, Stone, Glass, Ice, Flesh }
+
+pub struct StrikeCfg { pub mass: CV, pub velocity: CV, pub hardness: CV, pub restitution: CV, pub bounces: u32 }
+
+pub struct ScrapeCfg { pub speed: CV, pub pressure: CV, pub roughness: CV, pub stiffness: CV, pub mass: CV }
+
+pub struct BlastCfg { pub power: CV, pub decay: CV, pub ground: CV, pub fire: CV, pub crackle: CV }
+
+pub struct FlowCfg { pub speed: CV, pub size: CV, pub turbulence: CV, pub tone: CV }
+
+pub struct GritCfg { pub density: CV, pub size: CV, pub spread: CV, pub decay: CV, pub tone: CV }
+
+pub struct ThroatCfg { pub pressure: CV, pub pitch: CV, pub growl: CV }
+
+pub struct BubblesCfg { pub size: CV, pub density: CV, pub decay: CV, pub rise: CV, pub spread: CV }
+
+pub struct ChatterCfg { pub count: u32, pub spread: CV, pub width: CV }
+
+pub struct RubCfg { pub dur: CV, pub f0: CV, pub f1: CV, pub slip: CV, pub slip_depth: CV, pub q: CV, pub attack: CV }
+
+pub struct WhooshCfg { pub center: CV, pub width: CV, pub f0: CV, pub f1: CV, pub q: CV, pub am_hz: CV, pub am_depth: CV }
+
+pub struct NoiseCfg { pub lo: CV, pub hi: CV, pub order: u32, pub attack: CV, pub tau: CV, pub tau2: CV, pub mix2: CV, pub gate_hz: CV, pub gate: CV, pub norm: bool }
+
+pub struct PopsCfg { pub count: u32, pub dur: CV, pub lo: CV, pub hi: CV, pub len_lo: CV, pub len_hi: CV, pub fall_lo: CV, pub fall_hi: CV, pub fall_tau: CV, pub decay: CV, pub amp_tau: CV }
+
+pub struct PartialSpec { pub hz: f32, pub amp: f32, pub tau: f32 }
+
+pub struct PartialsCfg { pub partials: Vec<PartialSpec>, pub attack: CV, pub detune: CV, pub random_phase: bool, pub norm: bool }
+
+pub struct ThumpCfg { pub hz: CV, pub drop: CV, pub drop_tau: CV, pub tau: CV, pub rise: CV, pub am_hz: CV, pub am_depth: CV, pub buzz_hz: CV, pub buzz_depth: CV, pub vary_pitch: CV, pub norm: bool }
+
+pub enum Exciter {
+    Strike(StrikeCfg)
+    Scrape(ScrapeCfg)
+    Blast(BlastCfg)
+    Flow(FlowCfg)
+    Grit(GritCfg)
+    Throat(ThroatCfg)
+    Bubbles(BubblesCfg)
+    Chatter(ChatterCfg)
+    Rub(RubCfg)
+    Whoosh(WhooshCfg)
+    Noise(NoiseCfg)
+    Pops(PopsCfg)
+    Partials(PartialsCfg)
+    Thump(ThumpCfg)
+}
+
+pub struct ModesCfg { pub shape: Shape, pub material: Material, pub size: CV, pub hz: CV, pub modes: u32, pub damp: CV, pub bend: CV, pub bend_fall: CV }
+
+pub struct PlateCfg { pub material: Material, pub size: CV, pub hz: CV, pub modes: u32, pub damp: CV, pub couple: CV }
+
+pub struct StringCfg { pub hz: CV, pub damp: CV, pub decay: CV, pub stiff: CV, pub bend: CV, pub bend_fall: CV }
+
+pub struct TubeCfg { pub length: CV, pub open: CV, pub throat: CV, pub at: CV, pub narrow: CV, pub glottis: CV, pub lip: CV, pub wah: CV, pub wah_hz: CV }
+
+pub struct CrackCfg { pub material: Material, pub shape: Shape, pub size: CV, pub hz: CV, pub modes: u32, pub damp: CV, pub breaks: u32, pub every: f32, pub force: CV }
+
+pub struct BladeCfg { pub f1: CV, pub damp: CV, pub modes: u32, pub lo: CV, pub hi: CV, pub peak: CV, pub twist: CV, pub pair_lo: CV, pub pair_hi: CV, pub fast: CV, pub slow: CV, pub fast_mix: CV, pub slow_mix: CV, pub second: CV, pub second_lo: CV, pub second_hi: CV, pub second_damp: CV, pub norm: bool }
+
+pub enum Body {
+    Modes(ModesCfg)
+    Plate(PlateCfg)
+    String(StringCfg)
+    Tube(TubeCfg)
+    Crack(CrackCfg)
+    Blade(BladeCfg)
+}
+
+pub struct MorphLaw { pub to: Material, pub amount: CV }
+
+pub struct CoupleLaw { pub amount: CV, pub body: Body }
+
+pub struct Laws {
+    pub mass: CV
+    pub size: CV
+    pub tension: CV
+    pub time: CV
+    pub morph: Option<MorphLaw>
+    pub couple: Option<CoupleLaw>
+    pub dirt: CV
+}
+
+pub fn Laws.none() -> Laws {
+    Laws { mass: CV.const(1.0), size: CV.const(1.0), tension: CV.const(1.0), time: CV.const(1.0), morph: .None, couple: .None, dirt: CV.const(0.0) }
+}
+
+pub struct Layer {
+    pub at: f32
+    pub gain: CV
+    pub pan: CV
+    pub vary_at: f32
+    pub raw: bool
+    pub dur: f32
+    pub distance: CV
+    pub send: CV
+    pub skip_dirt: bool
+    pub exciter: Exciter
+    pub body: Option<Body>
+    pub laws: Laws
+}
+
+pub struct Space {
+    pub distance: CV
+    pub room: CV
+    pub room_decay: CV
+    pub width: CV
+    pub predelay: CV
+    pub decay: CV
+    pub drift: CV
+    pub shimmer: CV
+    pub resonance: CV
+    pub notes: Vec<f32>
+    pub mix: CV
+    pub sour: CV
+}
+
+pub struct Patch {
+    pub name: str
+    pub seconds: f32
+    pub seed: u64
+    pub lufs: f32
+    pub set: str
+    pub heavy: bool
+    pub looped: bool
+    pub loop_xfade: bool
+    pub cls: str
+    pub layers: Vec<Layer>
+    pub space: Space
+    pub dirt: CV
+    pub dirt_clean: f32
+    pub lowpass: f32
+    pub dark: DarkCfg
+}
+
+pub fn Space.plain() -> Space { Space { distance: CV.const(0.0), room: CV.const(0.0), room_decay: CV.const(0.0), width: CV.const(1.0), predelay: CV.const(0.04), decay: CV.const(0.0), drift: CV.const(0.3), shimmer: CV.const(0.25), resonance: CV.const(0.4), notes: [], mix: CV.const(1.0), sour: CV.const(0.6) } }
+
+// ---------------------------------------------------------------------------
+// JSON reading helpers
+
+priv fn jnum(v: JVal, what: str) -> f32 fails { PatchError } {
+    if v.kind != 2 { fail p_fail(v, "${what}: expected a number") }
+    let x = v.num.to_f32()
+    if !x.is_finite() { fail p_fail(v, "${what}: number is not finite") }
+    x
+}
+
+priv fn jstr(v: JVal, what: str) -> str fails { PatchError } {
+    if v.kind != 3 { fail p_fail(v, "${what}: expected a string") }
+    v.text.clone()
+}
+
+priv fn jint(v: JVal, what: str, lo: u64, hi: u64) -> u64 fails { PatchError } {
+    let x = jnum(v, what)?
+    if x < lo.to_f32() || x > hi.to_f32() { fail p_fail(v, "${what}: expected a whole number from ${lo} to ${hi}") }
+    let fl = x.floor()
+    if (x - fl).abs() > 0.0001 { fail p_fail(v, "${what}: expected a whole number from ${lo} to ${hi}") }
+    fl.to_u64()
+}
+
+priv fn jbool(v: JVal, what: str) -> bool fails { PatchError } {
+    if v.kind != 1 { fail p_fail(v, "${what}: expected true or false") }
+    v.num > 0.5
+}
+
+priv fn jobj(v: JVal, what: str) -> Vec<JMember> fails { PatchError } {
+    if v.kind != 5 { fail p_fail(v, "${what}: expected an object") }
+    v.obj.clone()
+}
+
+/// Read a value: a number, or a list of [second, value] points with rising seconds.
+pub fn read_cv(v: JVal, what: str) -> CV fails { PatchError } {
+    if v.kind == 2 { return CV.const(jnum(v, what)?) }
+    if v.kind == 4 {
+        if v.arr.len() == 0 { fail p_fail(v, "${what}: a curve needs at least one [second, value] point") }
+        let ts: Vec<f32> = []
+        let vs: Vec<f32> = []
+        for p in v.arr {
+            if p.kind != 4 || p.arr.len() != 2 { fail p_fail(p, "${what}: each curve point is [second, value]") }
+            let t = jnum(p.arr[0], what)?
+            let x = jnum(p.arr[1], what)?
+            if ts.len() > 0 && t <= ts[ts.len() - 1] { fail p_fail(p.arr[0], "${what}: curve seconds must rise") }
+            ts.push(t)
+            vs.push(x)
+        }
+        return CV { c: 0.0, ts, vs }
+    }
+    fail p_fail(v, "${what}: expected a number or a list of [second, value] points")
+}
+
+priv fn cv_field(m: JMember, what: str, cur: CV) -> CV fails { PatchError } { read_cv(m.val, what)? }
+
+pub fn shape_from(word: str) -> Option<Shape> {
+    if word == "bar" { .Some(.Bar) }
+    else if word == "plate" { .Some(.Plate) }
+    else if word == "bell" { .Some(.Bell) }
+    else if word == "shell" { .Some(.Shell) }
+    else if word == "membrane" { .Some(.Membrane) }
+    else { .None }
+}
+
+pub fn material_from(word: str) -> Option<Material> {
+    if word == "steel" { .Some(.Steel) }
+    else if word == "bronze" { .Some(.Bronze) }
+    else if word == "wood" { .Some(.Wood) }
+    else if word == "bone" { .Some(.Bone) }
+    else if word == "stone" { .Some(.Stone) }
+    else if word == "glass" { .Some(.Glass) }
+    else if word == "ice" { .Some(.Ice) }
+    else if word == "flesh" { .Some(.Flesh) }
+    else { .None }
+}
+
+// ---------------------------------------------------------------------------
+// Exciters
+
+priv fn read_strike(ms: Vec<JMember>) -> StrikeCfg fails { PatchError } {
+    let mass = CV.const(1.0)
+    let velocity = CV.const(3.0)
+    let hardness = CV.const(0.6)
+    let restitution = CV.const(0.5)
+    let bounces: u32 = 0
+    for m in ms {
+        if m.key == "type" {
+        } else if m.key == "mass" { mass = read_cv(m.val, "strike mass")? }
+        else if m.key == "velocity" { velocity = read_cv(m.val, "strike velocity")? }
+        else if m.key == "hardness" { hardness = read_cv(m.val, "strike hardness")? }
+        else if m.key == "restitution" { restitution = read_cv(m.val, "strike restitution")? }
+        else if m.key == "bounces" { bounces = jint(m.val, "strike bounces", 0, 12)?.to_u32() }
+        else { fail p_fail(m.val, "unknown field \"${m.key}\" in exciter strike") }
+    }
+    StrikeCfg { mass, velocity, hardness, restitution, bounces }
+}
+
+priv fn read_scrape(ms: Vec<JMember>) -> ScrapeCfg fails { PatchError } {
+    let speed = CV.const(0.8)
+    let pressure = CV.const(0.5)
+    let roughness = CV.const(0.45)
+    let stiffness = CV.const(900.0)
+    let mass = CV.const(0.002)
+    for m in ms {
+        if m.key == "type" {
+        } else if m.key == "speed" { speed = read_cv(m.val, "scrape speed")? }
+        else if m.key == "pressure" { pressure = read_cv(m.val, "scrape pressure")? }
+        else if m.key == "roughness" { roughness = read_cv(m.val, "scrape roughness")? }
+        else if m.key == "stiffness" { stiffness = read_cv(m.val, "scrape stiffness")? }
+        else if m.key == "mass" { mass = read_cv(m.val, "scrape mass")? }
+        else { fail p_fail(m.val, "unknown field \"${m.key}\" in exciter scrape") }
+    }
+    ScrapeCfg { speed, pressure, roughness, stiffness, mass }
+}
+
+priv fn read_blast(ms: Vec<JMember>) -> BlastCfg fails { PatchError } {
+    let power = CV.const(0.9)
+    let decay = CV.const(0.12)
+    let ground = CV.const(0.6)
+    let fire = CV.const(0.35)
+    let crackle = CV.const(0.5)
+    for m in ms {
+        if m.key == "type" {
+        } else if m.key == "power" { power = read_cv(m.val, "blast power")? }
+        else if m.key == "decay" { decay = read_cv(m.val, "blast decay")? }
+        else if m.key == "ground" { ground = read_cv(m.val, "blast ground")? }
+        else if m.key == "fire" { fire = read_cv(m.val, "blast fire")? }
+        else if m.key == "crackle" { crackle = read_cv(m.val, "blast crackle")? }
+        else { fail p_fail(m.val, "unknown field \"${m.key}\" in exciter blast") }
+    }
+    BlastCfg { power, decay, ground, fire, crackle }
+}
+
+priv fn read_flow(ms: Vec<JMember>) -> FlowCfg fails { PatchError } {
+    let speed = CV.const(20.0)
+    let size = CV.const(0.004)
+    let turbulence = CV.const(0.4)
+    let tone = CV.const(0.5)
+    for m in ms {
+        if m.key == "type" {
+        } else if m.key == "speed" { speed = read_cv(m.val, "flow speed")? }
+        else if m.key == "size" { size = read_cv(m.val, "flow size")? }
+        else if m.key == "turbulence" { turbulence = read_cv(m.val, "flow turbulence")? }
+        else if m.key == "tone" { tone = read_cv(m.val, "flow tone")? }
+        else { fail p_fail(m.val, "unknown field \"${m.key}\" in exciter flow") }
+    }
+    FlowCfg { speed, size, turbulence, tone }
+}
+
+priv fn read_grit(ms: Vec<JMember>) -> GritCfg fails { PatchError } {
+    let density = CV.const(200.0)
+    let size = CV.const(0.01)
+    let spread = CV.const(1.0)
+    let decay = CV.const(0.35)
+    let tone = CV.const(0.6)
+    for m in ms {
+        if m.key == "type" {
+        } else if m.key == "density" { density = read_cv(m.val, "grit density")? }
+        else if m.key == "size" { size = read_cv(m.val, "grit size")? }
+        else if m.key == "spread" { spread = read_cv(m.val, "grit spread")? }
+        else if m.key == "decay" { decay = read_cv(m.val, "grit decay")? }
+        else if m.key == "tone" { tone = read_cv(m.val, "grit tone")? }
+        else { fail p_fail(m.val, "unknown field \"${m.key}\" in exciter grit") }
+    }
+    GritCfg { density, size, spread, decay, tone }
+}
+
+priv fn read_throat(ms: Vec<JMember>) -> ThroatCfg fails { PatchError } {
+    let pressure = CV.const(0.5)
+    let pitch = CV.const(110.0)
+    let growl = CV.const(0.25)
+    for m in ms {
+        if m.key == "type" {
+        } else if m.key == "pressure" { pressure = read_cv(m.val, "throat pressure")? }
+        else if m.key == "pitch" { pitch = read_cv(m.val, "throat pitch")? }
+        else if m.key == "growl" { growl = read_cv(m.val, "throat growl")? }
+        else { fail p_fail(m.val, "unknown field \"${m.key}\" in exciter throat") }
+    }
+    ThroatCfg { pressure, pitch, growl }
+}
+
+priv fn read_bubbles(ms: Vec<JMember>) -> BubblesCfg fails { PatchError } {
+    let size = CV.const(0.005)
+    let density = CV.const(60.0)
+    let decay = CV.const(0.6)
+    let rise = CV.const(0.4)
+    let spread = CV.const(1.0)
+    for m in ms {
+        if m.key == "type" {
+        } else if m.key == "size" { size = read_cv(m.val, "bubbles size")? }
+        else if m.key == "density" { density = read_cv(m.val, "bubbles density")? }
+        else if m.key == "decay" { decay = read_cv(m.val, "bubbles decay")? }
+        else if m.key == "rise" { rise = read_cv(m.val, "bubbles rise")? }
+        else if m.key == "spread" { spread = read_cv(m.val, "bubbles spread")? }
+        else { fail p_fail(m.val, "unknown field \"${m.key}\" in exciter bubbles") }
+    }
+    BubblesCfg { size, density, decay, rise, spread }
+}
+
+priv fn read_chatter(ms: Vec<JMember>) -> ChatterCfg fails { PatchError } {
+    let count: u32 = 8
+    let spread = CV.const(0.006)
+    let width = CV.const(0.00014)
+    for m in ms {
+        if m.key == "type" {
+        } else if m.key == "count" { count = jint(m.val, "chatter count", 0, 64)?.to_u32() }
+        else if m.key == "spread" { spread = read_cv(m.val, "chatter spread")? }
+        else if m.key == "width" { width = read_cv(m.val, "chatter width")? }
+        else { fail p_fail(m.val, "unknown field \"${m.key}\" in exciter chatter") }
+    }
+    ChatterCfg { count, spread, width }
+}
+
+priv fn read_rub(ms: Vec<JMember>) -> RubCfg fails { PatchError } {
+    let dur = CV.const(0.3)
+    let f0 = CV.const(900.0)
+    let f1 = CV.const(2300.0)
+    let slip = CV.const(170.0)
+    let slip_depth = CV.const(0.55)
+    let q = CV.const(0.16)
+    let attack = CV.const(0.012)
+    for m in ms {
+        if m.key == "type" {
+        } else if m.key == "dur" { dur = read_cv(m.val, "rub dur")? }
+        else if m.key == "f0" { f0 = read_cv(m.val, "rub f0")? }
+        else if m.key == "f1" { f1 = read_cv(m.val, "rub f1")? }
+        else if m.key == "slip" { slip = read_cv(m.val, "rub slip")? }
+        else if m.key == "slip_depth" { slip_depth = read_cv(m.val, "rub slip_depth")? }
+        else if m.key == "q" { q = read_cv(m.val, "rub q")? }
+        else if m.key == "attack" { attack = read_cv(m.val, "rub attack")? }
+        else { fail p_fail(m.val, "unknown field \"${m.key}\" in exciter rub") }
+    }
+    RubCfg { dur, f0, f1, slip, slip_depth, q, attack }
+}
+
+priv fn read_whoosh(ms: Vec<JMember>) -> WhooshCfg fails { PatchError } {
+    let center = CV.const(0.1)
+    let width = CV.const(0.05)
+    let f0 = CV.const(500.0)
+    let f1 = CV.const(2000.0)
+    let q = CV.const(0.55)
+    let am_hz = CV.const(0.0)
+    let am_depth = CV.const(0.0)
+    for m in ms {
+        if m.key == "type" {
+        } else if m.key == "center" { center = read_cv(m.val, "whoosh center")? }
+        else if m.key == "width" { width = read_cv(m.val, "whoosh width")? }
+        else if m.key == "f0" { f0 = read_cv(m.val, "whoosh f0")? }
+        else if m.key == "f1" { f1 = read_cv(m.val, "whoosh f1")? }
+        else if m.key == "q" { q = read_cv(m.val, "whoosh q")? }
+        else if m.key == "am_hz" { am_hz = read_cv(m.val, "whoosh am_hz")? }
+        else if m.key == "am_depth" { am_depth = read_cv(m.val, "whoosh am_depth")? }
+        else { fail p_fail(m.val, "unknown field \"${m.key}\" in exciter whoosh") }
+    }
+    WhooshCfg { center, width, f0, f1, q, am_hz, am_depth }
+}
+
+priv fn read_noise(ms: Vec<JMember>) -> NoiseCfg fails { PatchError } {
+    let lo = CV.const(200.0)
+    let hi = CV.const(6000.0)
+    let order: u32 = 2
+    let attack = CV.const(0.0005)
+    let tau = CV.const(0.05)
+    let tau2 = CV.const(0.0)
+    let mix2 = CV.const(0.0)
+    let gate_hz = CV.const(0.0)
+    let gate = CV.const(0.0)
+    let norm = true
+    for m in ms {
+        if m.key == "type" {
+        } else if m.key == "lo" { lo = read_cv(m.val, "noise lo")? }
+        else if m.key == "hi" { hi = read_cv(m.val, "noise hi")? }
+        else if m.key == "order" { order = jint(m.val, "noise order", 1, 4)?.to_u32() }
+        else if m.key == "attack" { attack = read_cv(m.val, "noise attack")? }
+        else if m.key == "tau" { tau = read_cv(m.val, "noise tau")? }
+        else if m.key == "tau2" { tau2 = read_cv(m.val, "noise tau2")? }
+        else if m.key == "mix2" { mix2 = read_cv(m.val, "noise mix2")? }
+        else if m.key == "gate_hz" { gate_hz = read_cv(m.val, "noise gate_hz")? }
+        else if m.key == "gate" { gate = read_cv(m.val, "noise gate")? }
+        else if m.key == "norm" { norm = jbool(m.val, "noise norm")? }
+        else { fail p_fail(m.val, "unknown field \"${m.key}\" in exciter noise") }
+    }
+    NoiseCfg { lo, hi, order, attack, tau, tau2, mix2, gate_hz, gate, norm }
+}
+
+priv fn read_pops(ms: Vec<JMember>) -> PopsCfg fails { PatchError } {
+    let count: u32 = 20
+    let dur = CV.const(0.07)
+    let lo = CV.const(190.0)
+    let hi = CV.const(900.0)
+    let len_lo = CV.const(0.008)
+    let len_hi = CV.const(0.034)
+    let fall_lo = CV.const(0.4)
+    let fall_hi = CV.const(1.6)
+    let fall_tau = CV.const(0.006)
+    let decay = CV.const(0.012)
+    let amp_tau = CV.const(0.0)
+    for m in ms {
+        if m.key == "type" {
+        } else if m.key == "count" { count = jint(m.val, "pops count", 0, 400)?.to_u32() }
+        else if m.key == "dur" { dur = read_cv(m.val, "pops dur")? }
+        else if m.key == "lo" { lo = read_cv(m.val, "pops lo")? }
+        else if m.key == "hi" { hi = read_cv(m.val, "pops hi")? }
+        else if m.key == "len_lo" { len_lo = read_cv(m.val, "pops len_lo")? }
+        else if m.key == "len_hi" { len_hi = read_cv(m.val, "pops len_hi")? }
+        else if m.key == "fall_lo" { fall_lo = read_cv(m.val, "pops fall_lo")? }
+        else if m.key == "fall_hi" { fall_hi = read_cv(m.val, "pops fall_hi")? }
+        else if m.key == "fall_tau" { fall_tau = read_cv(m.val, "pops fall_tau")? }
+        else if m.key == "decay" { decay = read_cv(m.val, "pops decay")? }
+        else if m.key == "amp_tau" { amp_tau = read_cv(m.val, "pops amp_tau")? }
+        else { fail p_fail(m.val, "unknown field \"${m.key}\" in exciter pops") }
+    }
+    PopsCfg { count, dur, lo, hi, len_lo, len_hi, fall_lo, fall_hi, fall_tau, decay, amp_tau }
+}
+
+priv fn read_partials(ms: Vec<JMember>) -> PartialsCfg fails { PatchError } {
+    let partials: Vec<PartialSpec> = []
+    let attack = CV.const(0.0015)
+    let detune = CV.const(0.0)
+    let random_phase = false
+    let norm = true
+    for m in ms {
+        if m.key == "type" {
+        } else if m.key == "attack" { attack = read_cv(m.val, "partials attack")? }
+        else if m.key == "detune" { detune = read_cv(m.val, "partials detune")? }
+        else if m.key == "random_phase" { random_phase = jbool(m.val, "partials random_phase")? }
+        else if m.key == "norm" { norm = jbool(m.val, "partials norm")? }
+        else if m.key == "partials" {
+            if m.val.kind != 4 { fail p_fail(m.val, "partials: expected a list of [hz, amp, tau]") }
+            if m.val.arr.len() > 24 { fail p_fail(m.val, "partials: at most 24 partials") }
+            for q in m.val.arr {
+                if q.kind != 4 || q.arr.len() != 3 { fail p_fail(q, "partials: each partial is [hz, amp, tau]") }
+                let hz = jnum(q.arr[0], "partials hz")?
+                let amp = jnum(q.arr[1], "partials amp")?
+                let tau = jnum(q.arr[2], "partials tau")?
+                if hz <= 0.0 || hz > 20000.0 { fail p_fail(q.arr[0], "partials hz: from 0 to 20000 Hz") }
+                partials.push(PartialSpec { hz, amp, tau })
+            }
+        } else { fail p_fail(m.val, "unknown field \"${m.key}\" in exciter partials") }
+    }
+    PartialsCfg { partials, attack, detune, random_phase, norm }
+}
+
+priv fn read_thump(ms: Vec<JMember>) -> ThumpCfg fails { PatchError } {
+    let hz = CV.const(90.0)
+    let drop = CV.const(0.0)
+    let drop_tau = CV.const(0.022)
+    let tau = CV.const(0.08)
+    let rise = CV.const(0.003)
+    let am_hz = CV.const(0.0)
+    let am_depth = CV.const(0.0)
+    let buzz_hz = CV.const(0.0)
+    let buzz_depth = CV.const(0.0)
+    let vary_pitch = CV.const(0.05)
+    let norm = true
+    for m in ms {
+        if m.key == "type" {
+        } else if m.key == "hz" { hz = read_cv(m.val, "thump hz")? }
+        else if m.key == "drop" { drop = read_cv(m.val, "thump drop")? }
+        else if m.key == "drop_tau" { drop_tau = read_cv(m.val, "thump drop_tau")? }
+        else if m.key == "tau" { tau = read_cv(m.val, "thump tau")? }
+        else if m.key == "rise" { rise = read_cv(m.val, "thump rise")? }
+        else if m.key == "am_hz" { am_hz = read_cv(m.val, "thump am_hz")? }
+        else if m.key == "am_depth" { am_depth = read_cv(m.val, "thump am_depth")? }
+        else if m.key == "buzz_hz" { buzz_hz = read_cv(m.val, "thump buzz_hz")? }
+        else if m.key == "buzz_depth" { buzz_depth = read_cv(m.val, "thump buzz_depth")? }
+        else if m.key == "vary_pitch" { vary_pitch = read_cv(m.val, "thump vary_pitch")? }
+        else if m.key == "norm" { norm = jbool(m.val, "thump norm")? }
+        else { fail p_fail(m.val, "unknown field \"${m.key}\" in exciter thump") }
+    }
+    ThumpCfg { hz, drop, drop_tau, tau, rise, am_hz, am_depth, buzz_hz, buzz_depth, vary_pitch, norm }
+}
+
+pub fn read_exciter(v: JVal, where_: str) -> Exciter fails { PatchError } {
+    let ms = jobj(v, "${where_}: exciter")?
+    let kind = ""
+    let found = false
+    for m in ms {
+        if m.key == "type" {
+            kind = jstr(m.val, "${where_}: exciter type")?
+            found = true
+        }
+    }
+    if !found { fail p_fail(v, "${where_}: exciter needs a type (strike, scrape, blast, flow, grit, throat, bubbles, chatter, rub, whoosh, noise, pops, partials, thump)") }
+    if kind == "strike" { return .Strike(read_strike(ms)?) }
+    if kind == "scrape" { return .Scrape(read_scrape(ms)?) }
+    if kind == "blast" { return .Blast(read_blast(ms)?) }
+    if kind == "flow" { return .Flow(read_flow(ms)?) }
+    if kind == "grit" { return .Grit(read_grit(ms)?) }
+    if kind == "throat" { return .Throat(read_throat(ms)?) }
+    if kind == "bubbles" { return .Bubbles(read_bubbles(ms)?) }
+    if kind == "chatter" { return .Chatter(read_chatter(ms)?) }
+    if kind == "rub" { return .Rub(read_rub(ms)?) }
+    if kind == "whoosh" { return .Whoosh(read_whoosh(ms)?) }
+    if kind == "noise" { return .Noise(read_noise(ms)?) }
+    if kind == "pops" { return .Pops(read_pops(ms)?) }
+    if kind == "partials" { return .Partials(read_partials(ms)?) }
+    if kind == "thump" { return .Thump(read_thump(ms)?) }
+    fail p_fail(v, "${where_}: unknown exciter type \"${kind}\" (strike, scrape, blast, flow, grit, throat, bubbles, chatter, rub, whoosh, noise, pops, partials, thump)")
+}
+
+// ---------------------------------------------------------------------------
+// Bodies
+
+priv fn read_shape(v: JVal, what: str) -> Shape fails { PatchError } {
+    let w = jstr(v, what)?
+    let s = shape_from(w)
+    if s is .Some(x) { x } else { fail p_fail(v, "${what}: unknown shape \"${w}\" (bar, plate, bell, shell, membrane)") }
+}
+
+priv fn read_material(v: JVal, what: str) -> Material fails { PatchError } {
+    let w = jstr(v, what)?
+    let s = material_from(w)
+    if s is .Some(x) { x } else { fail p_fail(v, "${what}: unknown material \"${w}\" (steel, bronze, wood, bone, stone, glass, ice, flesh)") }
+}
+
+priv fn read_modes(ms: Vec<JMember>) -> ModesCfg fails { PatchError } {
+    let shape: Shape = .Plate
+    let material: Material = .Wood
+    let size = CV.const(0.5)
+    let hz = CV.const(0.0)
+    let modes: u32 = 32
+    let damp = CV.const(1.0)
+    let bend = CV.const(0.0)
+    let bend_fall = CV.const(0.12)
+    for m in ms {
+        if m.key == "type" {
+        } else if m.key == "shape" { shape = read_shape(m.val, "modes shape")? }
+        else if m.key == "material" { material = read_material(m.val, "modes material")? }
+        else if m.key == "size" { size = read_cv(m.val, "modes size")? }
+        else if m.key == "hz" { hz = read_cv(m.val, "modes hz")? }
+        else if m.key == "modes" { modes = jint(m.val, "modes modes", 1, 200)?.to_u32() }
+        else if m.key == "damp" { damp = read_cv(m.val, "modes damp")? }
+        else if m.key == "bend" { bend = read_cv(m.val, "modes bend")? }
+        else if m.key == "bend_fall" { bend_fall = read_cv(m.val, "modes bend_fall")? }
+        else { fail p_fail(m.val, "unknown field \"${m.key}\" in body modes") }
+    }
+    ModesCfg { shape, material, size, hz, modes, damp, bend, bend_fall }
+}
+
+priv fn read_plate(ms: Vec<JMember>) -> PlateCfg fails { PatchError } {
+    let material: Material = .Bronze
+    let size = CV.const(0.8)
+    let hz = CV.const(0.0)
+    let modes: u32 = 40
+    let damp = CV.const(1.0)
+    let couple = CV.const(0.5)
+    for m in ms {
+        if m.key == "type" {
+        } else if m.key == "material" { material = read_material(m.val, "plate material")? }
+        else if m.key == "size" { size = read_cv(m.val, "plate size")? }
+        else if m.key == "hz" { hz = read_cv(m.val, "plate hz")? }
+        else if m.key == "modes" { modes = jint(m.val, "plate modes", 1, 200)?.to_u32() }
+        else if m.key == "damp" { damp = read_cv(m.val, "plate damp")? }
+        else if m.key == "couple" { couple = read_cv(m.val, "plate couple")? }
+        else { fail p_fail(m.val, "unknown field \"${m.key}\" in body plate") }
+    }
+    PlateCfg { material, size, hz, modes, damp, couple }
+}
+
+priv fn read_string(ms: Vec<JMember>) -> StringCfg fails { PatchError } {
+    let hz = CV.const(220.0)
+    let damp = CV.const(0.5)
+    let decay = CV.const(2.0)
+    let stiff = CV.const(0.15)
+    let bend = CV.const(0.0)
+    let bend_fall = CV.const(0.12)
+    for m in ms {
+        if m.key == "type" {
+        } else if m.key == "hz" { hz = read_cv(m.val, "string hz")? }
+        else if m.key == "damp" { damp = read_cv(m.val, "string damp")? }
+        else if m.key == "decay" { decay = read_cv(m.val, "string decay")? }
+        else if m.key == "stiff" { stiff = read_cv(m.val, "string stiff")? }
+        else if m.key == "bend" { bend = read_cv(m.val, "string bend")? }
+        else if m.key == "bend_fall" { bend_fall = read_cv(m.val, "string bend_fall")? }
+        else { fail p_fail(m.val, "unknown field \"${m.key}\" in body string") }
+    }
+    StringCfg { hz, damp, decay, stiff, bend, bend_fall }
+}
+
+priv fn read_tube(ms: Vec<JMember>) -> TubeCfg fails { PatchError } {
+    let length = CV.const(0.17)
+    let open = CV.const(0.5)
+    let throat = CV.const(0.5)
+    let at = CV.const(0.5)
+    let narrow = CV.const(0.25)
+    let glottis = CV.const(0.85)
+    let lip = CV.const(0.82)
+    let wah = CV.const(0.0)
+    let wah_hz = CV.const(3.2)
+    for m in ms {
+        if m.key == "type" {
+        } else if m.key == "length" { length = read_cv(m.val, "tube length")? }
+        else if m.key == "open" { open = read_cv(m.val, "tube open")? }
+        else if m.key == "throat" { throat = read_cv(m.val, "tube throat")? }
+        else if m.key == "at" { at = read_cv(m.val, "tube at")? }
+        else if m.key == "narrow" { narrow = read_cv(m.val, "tube narrow")? }
+        else if m.key == "glottis" { glottis = read_cv(m.val, "tube glottis")? }
+        else if m.key == "lip" { lip = read_cv(m.val, "tube lip")? }
+        else if m.key == "wah" { wah = read_cv(m.val, "tube wah")? }
+        else if m.key == "wah_hz" { wah_hz = read_cv(m.val, "tube wah_hz")? }
+        else { fail p_fail(m.val, "unknown field \"${m.key}\" in body tube") }
+    }
+    TubeCfg { length, open, throat, at, narrow, glottis, lip, wah, wah_hz }
+}
+
+priv fn read_crack(ms: Vec<JMember>) -> CrackCfg fails { PatchError } {
+    let material: Material = .Stone
+    let shape: Shape = .Bar
+    let size = CV.const(0.5)
+    let hz = CV.const(0.0)
+    let modes: u32 = 28
+    let damp = CV.const(1.0)
+    let breaks: u32 = 4
+    let every = 0.25
+    let force = CV.const(0.7)
+    for m in ms {
+        if m.key == "type" {
+        } else if m.key == "material" { material = read_material(m.val, "crack material")? }
+        else if m.key == "shape" { shape = read_shape(m.val, "crack shape")? }
+        else if m.key == "size" { size = read_cv(m.val, "crack size")? }
+        else if m.key == "hz" { hz = read_cv(m.val, "crack hz")? }
+        else if m.key == "modes" { modes = jint(m.val, "crack modes", 1, 200)?.to_u32() }
+        else if m.key == "damp" { damp = read_cv(m.val, "crack damp")? }
+        else if m.key == "breaks" { breaks = jint(m.val, "crack breaks", 0, 24)?.to_u32() }
+        else if m.key == "every" { every = jnum(m.val, "crack every")? }
+        else if m.key == "force" { force = read_cv(m.val, "crack force")? }
+        else { fail p_fail(m.val, "unknown field \"${m.key}\" in body crack") }
+    }
+    CrackCfg { material, shape, size, hz, modes, damp, breaks, every, force }
+}
+
+priv fn read_blade(ms: Vec<JMember>) -> BladeCfg fails { PatchError } {
+    let f1 = CV.const(17.0)
+    let damp = CV.const(0.32)
+    let modes: u32 = 60
+    let lo = CV.const(420.0)
+    let hi = CV.const(9500.0)
+    let peak = CV.const(2700.0)
+    let twist = CV.const(9.3)
+    let pair_lo = CV.const(0.0008)
+    let pair_hi = CV.const(0.003)
+    let fast = CV.const(0.16)
+    let slow = CV.const(1.0)
+    let fast_mix = CV.const(0.86)
+    let slow_mix = CV.const(0.14)
+    let second = CV.const(0.0)
+    let second_lo = CV.const(1.12)
+    let second_hi = CV.const(1.24)
+    let second_damp = CV.const(0.8)
+    let norm = true
+    for m in ms {
+        if m.key == "type" {
+        } else if m.key == "f1" { f1 = read_cv(m.val, "blade f1")? }
+        else if m.key == "damp" { damp = read_cv(m.val, "blade damp")? }
+        else if m.key == "modes" { modes = jint(m.val, "blade modes", 1, 200)?.to_u32() }
+        else if m.key == "lo" { lo = read_cv(m.val, "blade lo")? }
+        else if m.key == "hi" { hi = read_cv(m.val, "blade hi")? }
+        else if m.key == "peak" { peak = read_cv(m.val, "blade peak")? }
+        else if m.key == "twist" { twist = read_cv(m.val, "blade twist")? }
+        else if m.key == "pair_lo" { pair_lo = read_cv(m.val, "blade pair_lo")? }
+        else if m.key == "pair_hi" { pair_hi = read_cv(m.val, "blade pair_hi")? }
+        else if m.key == "fast" { fast = read_cv(m.val, "blade fast")? }
+        else if m.key == "slow" { slow = read_cv(m.val, "blade slow")? }
+        else if m.key == "fast_mix" { fast_mix = read_cv(m.val, "blade fast_mix")? }
+        else if m.key == "slow_mix" { slow_mix = read_cv(m.val, "blade slow_mix")? }
+        else if m.key == "second" { second = read_cv(m.val, "blade second")? }
+        else if m.key == "second_lo" { second_lo = read_cv(m.val, "blade second_lo")? }
+        else if m.key == "second_hi" { second_hi = read_cv(m.val, "blade second_hi")? }
+        else if m.key == "second_damp" { second_damp = read_cv(m.val, "blade second_damp")? }
+        else if m.key == "norm" { norm = jbool(m.val, "blade norm")? }
+        else { fail p_fail(m.val, "unknown field \"${m.key}\" in body blade") }
+    }
+    BladeCfg { f1, damp, modes, lo, hi, peak, twist, pair_lo, pair_hi, fast, slow, fast_mix, slow_mix, second, second_lo, second_hi, second_damp, norm }
+}
+
+pub fn read_body(v: JVal, where_: str) -> Body fails { PatchError } {
+    let ms = jobj(v, "${where_}: body")?
+    let kind = ""
+    let found = false
+    for m in ms {
+        if m.key == "type" {
+            kind = jstr(m.val, "${where_}: body type")?
+            found = true
+        }
+    }
+    if !found { fail p_fail(v, "${where_}: body needs a type (modes, plate, string, tube, crack)") }
+    if kind == "modes" { return .Modes(read_modes(ms)?) }
+    if kind == "plate" { return .Plate(read_plate(ms)?) }
+    if kind == "string" { return .String(read_string(ms)?) }
+    if kind == "tube" { return .Tube(read_tube(ms)?) }
+    if kind == "crack" { return .Crack(read_crack(ms)?) }
+    if kind == "blade" { return .Blade(read_blade(ms)?) }
+    fail p_fail(v, "${where_}: unknown body type \"${kind}\" (modes, plate, string, tube, crack, blade)")
+}
+
+priv fn body_has_material(b: Body) -> bool {
+    b is .Modes(_) || b is .Plate(_) || b is .Crack(_)
+}
+
+// ---------------------------------------------------------------------------
+// Laws, layers, space, patch
+
+priv fn read_laws(v: JVal, where_: str) -> Laws fails { PatchError } {
+    let l = Laws.none()
+    let ms = jobj(v, "${where_}: laws")?
+    for m in ms {
+        if m.key == "mass" { l.mass = read_cv(m.val, "${where_}: laws mass")? }
+        else if m.key == "size" { l.size = read_cv(m.val, "${where_}: laws size")? }
+        else if m.key == "tension" { l.tension = read_cv(m.val, "${where_}: laws tension")? }
+        else if m.key == "time" { l.time = read_cv(m.val, "${where_}: laws time")? }
+        else if m.key == "dirt" { l.dirt = read_cv(m.val, "${where_}: laws dirt")? }
+        else if m.key == "morph" {
+            let mm = jobj(m.val, "${where_}: laws morph")?
+            let to: Option<Material> = .None
+            let amount = CV.const(1.0)
+            for f in mm {
+                if f.key == "to" { to = .Some(read_material(f.val, "${where_}: laws morph to")?) }
+                else if f.key == "amount" { amount = read_cv(f.val, "${where_}: laws morph amount")? }
+                else { fail p_fail(f.val, "unknown field \"${f.key}\" in laws morph") }
+            }
+            let .Some(mat) = to else { fail p_fail(m.val, "${where_}: laws morph needs \"to\" (a material)") }
+            l.morph = .Some(MorphLaw { to: mat, amount })
+        } else if m.key == "couple" {
+            let cm = jobj(m.val, "${where_}: laws couple")?
+            let amount = CV.const(1.0)
+            let body: Option<Body> = .None
+            for f in cm {
+                if f.key == "amount" { amount = read_cv(f.val, "${where_}: laws couple amount")? }
+                else if f.key == "body" { body = .Some(read_body(f.val, "${where_}: laws couple")?) }
+                else { fail p_fail(f.val, "unknown field \"${f.key}\" in laws couple") }
+            }
+            let .Some(b) = body else { fail p_fail(m.val, "${where_}: laws couple needs a \"body\"") }
+            l.couple = .Some(CoupleLaw { amount, body: b })
+        } else {
+            fail p_fail(m.val, "unknown field \"${m.key}\" in laws")
+        }
+    }
+    l
+}
+
+priv fn read_layer(v: JVal, index: u64, seconds: f32) -> Layer fails { PatchError } {
+    let where_ = "layer ${index + 1}"
+    let ms = jobj(v, "each layer")?
+    let at = 0.0
+    let gain = CV.const(1.0)
+    let pan = CV.const(0.0)
+    let vary_at: f32 = 0.0
+    let raw = false
+    let dur: f32 = 0.0
+    let distance = CV.const(0.0)
+    let send = CV.const(1.0)
+    let skip_dirt = false
+    let exciter: Option<Exciter> = .None
+    let body: Option<Body> = .None
+    let laws = Laws.none()
+    for m in ms {
+        if m.key == "at" { at = jnum(m.val, "${where_}: at")? }
+        else if m.key == "gain" { gain = read_cv(m.val, "${where_}: gain")? }
+        else if m.key == "pan" { pan = read_cv(m.val, "${where_}: pan")? }
+        else if m.key == "vary_at" { vary_at = jnum(m.val, "${where_}: vary_at")? }
+        else if m.key == "raw" { raw = jbool(m.val, "${where_}: raw")? }
+        else if m.key == "dur" { dur = jnum(m.val, "${where_}: dur")? }
+        else if m.key == "distance" { distance = read_cv(m.val, "${where_}: distance")? }
+        else if m.key == "send" { send = read_cv(m.val, "${where_}: send")? }
+        else if m.key == "skip_dirt" { skip_dirt = jbool(m.val, "${where_}: skip_dirt")? }
+        else if m.key == "exciter" { exciter = .Some(read_exciter(m.val, where_)?) }
+        else if m.key == "body" { body = .Some(read_body(m.val, where_)?) }
+        else if m.key == "laws" { laws = read_laws(m.val, where_)? }
+        else { fail p_fail(m.val, "unknown field \"${m.key}\" in ${where_}") }
+    }
+    if at < 0.0 || at >= seconds { fail p_fail(v, "${where_}: at must be from 0 up to just before seconds (${seconds})") }
+    let .Some(ex) = exciter else { fail p_fail(v, "${where_} needs an \"exciter\"") }
+    if laws.morph is .Some(_) {
+        let .Some(b) = body else {
+            fail p_fail(v, "${where_}: laws.morph needs a body of modes, plate or crack")
+        }
+        if !body_has_material(b) {
+            fail p_fail(v, "${where_}: laws.morph needs a body of modes, plate or crack")
+        }
+    }
+    if vary_at < 0.0 || vary_at > 1.0 { fail p_fail(v, "${where_}: vary_at is how far the start may move with vary, from 0 to 1 second") }
+    if dur < 0.0 || dur > 60.0 { fail p_fail(v, "${where_}: dur: from 0 (to the end) to 60 seconds") }
+    if distance.min() < 0.0 || distance.max() > 400.0 { fail p_fail(v, "${where_}: distance: from 0 to 400 m") }
+    if send.min() < 0.0 || send.max() > 16.0 { fail p_fail(v, "${where_}: send: from 0 to 16") }
+    Layer { at, gain, pan, vary_at, raw, dur, distance, send, skip_dirt, exciter: ex, body, laws }
+}
+
+priv fn read_space(v: JVal) -> Space fails { PatchError } {
+    let s = Space.plain()
+    let ms = jobj(v, "space")?
+    for m in ms {
+        if m.key == "distance" { s.distance = read_cv(m.val, "space distance")? }
+        else if m.key == "room" { s.room = read_cv(m.val, "space room")? }
+        else if m.key == "room_decay" { s.room_decay = read_cv(m.val, "space room_decay")? }
+        else if m.key == "width" { s.width = read_cv(m.val, "space width")? }
+        else if m.key == "predelay" { s.predelay = read_cv(m.val, "space predelay")? }
+        else if m.key == "decay" { s.decay = read_cv(m.val, "space decay")? }
+        else if m.key == "drift" { s.drift = read_cv(m.val, "space drift")? }
+        else if m.key == "shimmer" { s.shimmer = read_cv(m.val, "space shimmer")? }
+        else if m.key == "resonance" { s.resonance = read_cv(m.val, "space resonance")? }
+        else if m.key == "mix" { s.mix = read_cv(m.val, "space mix")? }
+        else if m.key == "sour" { s.sour = read_cv(m.val, "space sour")? }
+        else if m.key == "notes" {
+            if m.val.kind != 4 { fail p_fail(m.val, "space notes: expected a list of frequencies in Hz") }
+            if m.val.arr.len() > 16 { fail p_fail(m.val, "space notes: at most 16 notes") }
+            for q in m.val.arr {
+                let f = jnum(q, "space notes")?
+                if f < 20.0 || f > 9000.0 { fail p_fail(q, "space notes: each note is a frequency from 20 to 9000 Hz") }
+                s.notes.push(f)
+            }
+        }
+        else { fail p_fail(m.val, "unknown field \"${m.key}\" in space") }
+    }
+    s
+}
+
+priv fn read_dark(v: JVal) -> DarkCfg fails { PatchError } {
+    let d = DarkCfg.none()
+    let ms = jobj(v, "dark")?
+    for m in ms {
+        if m.key == "speed" { d.speed = jnum(m.val, "dark speed")? }
+        else if m.key == "drive" { d.drive = jnum(m.val, "dark drive")? }
+        else if m.key == "top" { d.top = jnum(m.val, "dark top")? }
+        else if m.key == "waver" { d.waver = jnum(m.val, "dark waver")? }
+        else if m.key == "waver_depth" { d.waver_depth = jnum(m.val, "dark waver_depth")? }
+        else if m.key == "sub" { d.sub = jnum(m.val, "dark sub")? }
+        else if m.key == "sub_hz" { d.sub_hz = jnum(m.val, "dark sub_hz")? }
+        else if m.key == "sub_fall" { d.sub_fall = jnum(m.val, "dark sub_fall")? }
+        else if m.key == "sink" { d.sink = jnum(m.val, "dark sink")? }
+        else if m.key == "clean" { d.clean = jnum(m.val, "dark clean")? }
+        else { fail p_fail(m.val, "unknown field \"${m.key}\" in dark") }
+    }
+    if d.speed < 0.4 || d.speed > 1.0 { fail p_fail(v, "dark speed: from 0.4 to 1") }
+    if d.drive < 0.0 || d.drive > 12.0 { fail p_fail(v, "dark drive: from 0 to 12") }
+    if d.top < 0.0 || d.top > 2.0 { fail p_fail(v, "dark top: from 0 to 2") }
+    if d.sub < 0.0 || d.sub > 2.0 { fail p_fail(v, "dark sub: from 0 to 2") }
+    d
+}
+
+/// Read a patch from JSON bytes. Unknown fields are errors that name the field and where it is.
+pub fn read_patch(bytes: [u8]) -> Patch fails { PatchError } {
+    let root = json_parse(bytes) catch { e => fail PatchError { line: e.line, col: e.col, message: e.message } }
+    if root.kind != 5 { fail p_fail(root, "a patch must be a JSON object") }
+    let name = "patch"
+    let seconds = 2.0
+    let seed: u64 = 1
+    let lufs: f32 = -20.0
+    let set = ""
+    let heavy = false
+    let looped = false
+    let loop_xfade = false
+    let cls = ""
+    let layers: Option<Vec<Layer>> = .None
+    let space = Space.plain()
+    let dirt = CV.const(0.0)
+    let dirt_clean: f32 = 0.0
+    let lowpass: f32 = 0.0
+    let dark = DarkCfg.none()
+    for m in root.obj {
+        if m.key == "name" { name = jstr(m.val, "name")? }
+        else if m.key == "seconds" { seconds = jnum(m.val, "seconds")? }
+        else if m.key == "seed" { seed = jint(m.val, "seed", 0, 4294967295)? }
+        else if m.key == "lufs" { lufs = jnum(m.val, "lufs")? }
+        else if m.key == "set" { set = jstr(m.val, "set")? }
+        else if m.key == "heavy" { heavy = jbool(m.val, "heavy")? }
+        else if m.key == "loop" { looped = jbool(m.val, "loop")? }
+        else if m.key == "loop_xfade" { loop_xfade = jbool(m.val, "loop_xfade")? }
+        else if m.key == "class" { cls = jstr(m.val, "class")? }
+        else if m.key == "space" { space = read_space(m.val)? }
+        else if m.key == "dirt" { dirt = read_cv(m.val, "dirt")? }
+        else if m.key == "dirt_clean" { dirt_clean = jnum(m.val, "dirt_clean")? }
+        else if m.key == "lowpass" { lowpass = jnum(m.val, "lowpass")? }
+        else if m.key == "dark" { dark = read_dark(m.val)? }
+        else if m.key == "layers" {
+            if m.val.kind != 4 { fail p_fail(m.val, "layers: expected a list of layers") }
+            if m.val.arr.len() == 0 { fail p_fail(m.val, "layers: a patch needs at least one layer") }
+            let ls: Vec<Layer> = []
+            let n = m.val.arr.len()
+            for i in 0..n {
+                ls.push(read_layer(m.val.arr[i], i, seconds)?)
+            }
+            layers = .Some(ls)
+        } else {
+            fail p_fail(m.val, "unknown field \"${m.key}\" at the top level of a patch")
+        }
+    }
+    if seconds < 0.5 || seconds > 30.0 { fail p_fail(root, "seconds: a patch is from 0.5 to 30 seconds long") }
+    if lufs > -5.0 || lufs < -45.0 { fail p_fail(root, "lufs: a loudness target is from -45 to -5 LUFS") }
+    if set != "" && set != "fight" && set != "magic" && set != "creatures" && set != "building" && set != "city" && set != "nature" && set != "music" {
+        fail p_fail(root, "set: \"${set}\" is not one of fight, magic, creatures, building, city, nature, music")
+    }
+    if cls != "" && cls != "pass" { fail p_fail(root, "class: \"${cls}\" is not one of (none), pass") }
+    if dirt_clean < 0.0 || dirt_clean > 4.0 { fail p_fail(root, "dirt_clean: from 0 to 4") }
+    if lowpass != 0.0 && (lowpass < 200.0 || lowpass > 12000.0) { fail p_fail(root, "lowpass: a cutoff from 200 to 12000 Hz (0 or absent leaves the mix alone)") }
+    let .Some(ls) = layers else { fail p_fail(root, "a patch needs a \"layers\" list") }
+    Patch { name, seconds, seed, lufs, set, heavy, looped, loop_xfade, cls, layers: ls, space, dirt, dirt_clean, lowpass, dark }
+}
+
+/// A short one-line summary of a patch, for the command line.
+pub fn Patch.summary(p: Patch) -> str {
+    "patch \"${p.name}\": ${p.seconds} s, ${p.layers.len()} layer(s)"
+}
+
+test "patch: reads the smallest patch" {
+    let p = read_patch(b"{\"seconds\": 1.0, \"layers\": [{\"exciter\": {\"type\": \"blast\"}}]}")?
+    assert p.name == "patch" && p.seconds == 1.0 && p.layers.len() == 1 && p.layers[0].body is .None
+    assert p.layers[0].gain.at(0.0) == 1.0 && p.space.width.at(0.0) == 1.0
+}
+
+test "patch: curve values interpolate and clamp" {
+    let c = read_cv_from(b"[[0, 1], [2, 3]]")?
+    assert c.at(-1.0) == 1.0 && c.at(0.0) == 1.0 && c.at(1.0) == 2.0 && c.at(2.0) == 3.0 && c.at(9.0) == 3.0
+    assert c.max() == 3.0 && c.min() == 1.0 && !c.is_const()
+}
+
+priv fn read_cv_from(bytes: [u8]) -> CV fails { PatchError } {
+    let v = json_parse(bytes) catch { e => fail PatchError { line: e.line, col: e.col, message: e.message } }
+    read_cv(v, "test")?
+}
+
+test "patch: unknown fields are errors that name the field" {
+    let e = bad_patch(b"{\"seconds\": 1, \"author\": \"x\", \"layers\": [{\"exciter\": {\"type\": \"blast\"}}]}")
+    assert e.message.contains("author") && e.line == 1
+    let f = bad_patch(b"{\"seconds\": 1, \"layers\": [{\"exciter\": {\"type\": \"strike\", \"servo\": 2}}]}")
+    assert f.message.contains("servo") && f.message.contains("strike")
+    let g = bad_patch(b"{\"seconds\": 1, \"layers\": [{\"exciter\": {\"type\": \"blast\"}}], \"space\": {\"hall\": 1}}")
+    assert g.message.contains("hall")
+}
+
+priv fn bad_patch(bytes: [u8]) -> PatchError {
+    read_patch(bytes) catch { e => return e }
+    PatchError { line: 0, col: 0, message: "no error".clone() }
+}
+
+test "patch: bad values say where" {
+    let e = bad_patch(b"{\n \"seconds\": 1,\n \"layers\": [\n  {\"exciter\": {\"type\": \"strike\", \"mass\": \"heavy\"}}\n ]\n}")
+    assert e.line == 4 && e.message.contains("mass")
+    let f = bad_patch(b"{\"seconds\": 1, \"layers\": [{\"exciter\": {\"type\": \"laser\"}}]}")
+    assert f.message.contains("laser")
+    let g = bad_patch(b"{\"seconds\": 1, \"layers\": [{\"exciter\": {\"type\": \"blast\"}, \"body\": {\"type\": \"modes\", \"material\": \"cheese\"}}]}")
+    assert g.message.contains("cheese")
+    let h = bad_patch(b"{\"seconds\": 1, \"layers\": [{\"exciter\": {\"type\": \"blast\"}, \"laws\": {\"morph\": {\"to\": \"flesh\"}}}]}")
+    assert h.message.contains("morph")
+    let k = bad_patch(b"{\"seconds\": 1, \"layers\": [{\"exciter\": {\"type\": \"blast\"}}], \"space\": {\"room\": [[1, 0.2], [0, 0.3]]}}")
+    assert k.message.contains("rise")
+}

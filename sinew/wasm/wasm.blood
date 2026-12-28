@@ -1,0 +1,147 @@
+/// The WebAssembly exports Studio calls: check, frames, part, note, loop.
+namespace sinew_wasm
+
+priv fn min_u64(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
+
+priv fn clamp01(x: f32) -> f32 { if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x } }
+
+priv fn valid_instrument(instrument: i32) -> bool {
+    instrument >= 0 && instrument.to_u64() < engine.instruments.COUNT
+}
+
+/// 0 when the score is good, or the length of a UTF-8 error message written to `out`.
+@export("sinew_check")
+pub fn sinew_check(score: [u8], mut out: [u8]) -> i32 {
+    let r = try engine.read(score)
+    match r {
+        .Ok(_) => 0
+        .Err(e) => {
+            let msg = e.message
+            let n = min_u64(msg.len(), out.len())
+            for i in 0..n { out[i] = msg.byte(i) }
+            n.to_i32()
+        }
+    }
+}
+
+/// Frames the instrument's part in this scene needs; 0 when it has none, -1 on an error.
+@export("sinew_frames")
+pub fn sinew_frames(score: [u8], scene: i32, instrument: i32) -> i32 {
+    if scene < 0 || !valid_instrument(instrument) { return -1 }
+    let r = try engine.read(score)
+    let s = match r {
+        .Ok(v) => v
+        .Err(_) => return -1
+    }
+    let si = scene.to_u64()
+    if si >= s.scenes.len() { return -1 }
+    engine.part_frames(s, si, instrument.to_u64()).to_i32()
+}
+
+/// Render a scene's part for one instrument into `left` and `right`. Returns frames written, -1 on error.
+@export("sinew_part")
+pub fn sinew_part(score: [u8], scene: i32, instrument: i32, mut left: [f32], mut right: [f32]) -> i32 {
+    if scene < 0 || !valid_instrument(instrument) || left.len() != right.len() { return -1 }
+    let r = try engine.read(score)
+    let s = match r {
+        .Ok(v) => v
+        .Err(_) => return -1
+    }
+    let si = scene.to_u64()
+    if si >= s.scenes.len() { return -1 }
+    let st = engine.render_part(s, si, instrument.to_u64())
+    let n = min_u64(st.left.len(), left.len())
+    for i in 0..n {
+        left[i] = st.left[i]
+        right[i] = st.right[i]
+    }
+    n.to_i32()
+}
+
+/// One note for the keyboard, with controls a, b, c in their usual order. Returns frames written, -1 on error.
+@export("sinew_note")
+pub fn sinew_note(instrument: i32, midi: f32, velocity: f32, seconds: f32, a: f32, b: f32, c: f32, mut left: [f32], mut right: [f32]) -> i32 {
+    if !valid_instrument(instrument) || left.len() != right.len() { return -1 }
+    if !midi.is_finite() || midi < 0.0 || midi > 127.0 { return -1 }
+    if !seconds.is_finite() || seconds <= 0.0 || seconds > 120.0 { return -1 }
+    if !velocity.is_finite() || !a.is_finite() || !b.is_finite() || !c.is_finite() { return -1 }
+    let inst = instrument.to_u64()
+    let vel = clamp01(velocity)
+    let ca = clamp01(a)
+    let cb = clamp01(b)
+    let cc = clamp01(c)
+    let lf0 = (seconds.to_f64() * 48000.0).round().to_u64()
+    let lf = if lf0 < 1 { 1 } else { lf0 }
+    let needed = engine.model.note_frames(inst, midi, vel, lf, ca, cb, cc)
+    let n = min_u64(needed, left.len())
+    for i in 0..n {
+        left[i] = 0.0
+        right[i] = 0.0
+    }
+    // A one-note part at 120 bpm, so a beat is half a second.
+    let nc = engine.instruments.control_count(inst)
+    let lines: Vec<Vec<engine.Point>> = []
+    for k in 0..nc {
+        let v = if k == 0 { ca } else if k == 1 { cb } else { cc }
+        let line: Vec<engine.Point> = []
+        line.push(engine.Point { beat: 0.0, value: v })
+        lines.push(line)
+    }
+    let notes: Vec<engine.Note> = []
+    notes.push(engine.Note { beat: 0.0, len: seconds * 2.0, midi, vel })
+    let part = engine.Part { instrument: inst, gain: 1.0, pan: 0.0, dirt: 0.0, controls: lines, notes }
+    let seed = engine.mathx.mix64(inst + 0x51ed)
+    seed = engine.mathx.mix64(seed ^ (midi * 4096.0).to_u64())
+    seed = engine.mathx.mix64(seed ^ (vel * 65536.0).to_u64())
+    seed = engine.mathx.mix64(seed ^ (ca * 256.0).to_u64() ^ ((cb * 256.0).to_u64() << 17) ^ ((cc * 256.0).to_u64() << 33))
+    engine.model.add_note(inst, mut left, mut right, 0, midi, vel, lf, engine.Tempo.constant(120.0), part, seed, 1.0, 0.0)
+    engine.model.apply_body(inst, mut left, mut right, n)
+    n.to_i32()
+}
+
+/// A seamless loop of one scene: exactly the scene's length, the tail wrapped onto the start.
+/// `instrument` -1 means all instruments. Returns frames written, -1 on error.
+@export("sinew_loop")
+pub fn sinew_loop(score: [u8], scene: i32, instrument: i32, mut left: [f32], mut right: [f32]) -> i32 {
+    if scene < 0 || instrument < -1 || (instrument >= 0 && !valid_instrument(instrument)) || left.len() != right.len() { return -1 }
+    let r = try engine.read(score)
+    let s = match r {
+        .Ok(v) => v
+        .Err(_) => return -1
+    }
+    let si = scene.to_u64()
+    if si >= s.scenes.len() { return -1 }
+    if left.len() != s.scenes[si].frames() { return -1 }
+    let st = engine.r#loop(s, si, instrument.to_i64())
+    let n = min_u64(st.left.len(), left.len())
+    for i in 0..n {
+        left[i] = st.left[i]
+        right[i] = st.right[i]
+    }
+    n.to_i32()
+}
+
+/// One instrument's raw loop of a scene: rendered only for that instrument and folded to the
+/// scene's exact length, WITHOUT the shared loop gain. Call this for each instrument, sum the raw
+/// loops frame by frame, find the peak, and scale every raw loop and the sum by g = 0.89 / peak
+/// when peak > 0.89 (else 1). Buffers must be exactly the scene's length.
+/// Returns frames written (the scene length), or -1 on bad input.
+@export("sinew_loop_raw")
+pub fn sinew_loop_raw(score: [u8], scene: i32, instrument: i32, mut left: [f32], mut right: [f32]) -> i32 {
+    if scene < 0 || instrument < 0 || !valid_instrument(instrument) || left.len() != right.len() { return -1 }
+    let r = try engine.read(score)
+    let s = match r {
+        .Ok(v) => v
+        .Err(_) => return -1
+    }
+    let si = scene.to_u64()
+    if si >= s.scenes.len() { return -1 }
+    if left.len() != s.scenes[si].frames() { return -1 }
+    let st = engine.raw_loop(s, si, instrument.to_u64())
+    let n = min_u64(st.left.len(), left.len())
+    for i in 0..n {
+        left[i] = st.left[i]
+        right[i] = st.right[i]
+    }
+    n.to_i32()
+}

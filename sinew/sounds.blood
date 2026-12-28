@@ -1,0 +1,329 @@
+/// The Sounds page: the game's sounds from the Foundry, as a wall of the same gothic windows, in the sets of SOUNDS.md.
+/// Each window is played by a tap or its key and shows its waveform, variations, length and loudness; one sound or all
+/// of them can be saved. It reads `assets/sounds/manifest.json` and the OGG files beside it (WAVs are made on export).
+namespace sinew
+
+/// A loop's points, in seconds.
+@derive(std.Json)
+pub struct SoundLoop {
+    pub start: f64 = 0.0
+    pub end: f64 = 0.0
+}
+
+/// One sound of the manifest: `name` is the file stem, `files` its base OGG first then its variations.
+@derive(std.Json)
+pub struct SoundEntry {
+    pub name: str = ""
+    pub title: str = ""
+    pub set: str = ""
+    pub files: Vec<str> = []
+    pub length: f64 = 0.0
+    pub loudness: f64 = 0.0
+    pub peak: f64 = 0.0
+    /// 128 waveform peak heights (0..1), measured from the WAV by the manifest script, so the window draws without decoding.
+    pub peaks: Vec<f64> = []
+    pub loop_points: Option<SoundLoop> = .None
+    /// The dry version of the sound (its tail cut off), played behind the window's wet/dry switch when it has one.
+    pub dry: Vec<str> = []
+    pub seed: u64 = 0u64
+    pub source: str = ""
+    pub licence: str = ""
+}
+
+/// One set of the manifest, in the order the page shows them.
+@derive(std.Json)
+pub struct SoundSetInfo {
+    pub id: str = ""
+    pub name: str = ""
+}
+
+/// The manifest as a whole.
+@derive(std.Json)
+pub struct SoundsManifest {
+    pub version: u64 = 1u64
+    /// The folder or pack these sounds came from (an imported pack says so; the shipped sounds leave it empty).
+    pub source: str = ""
+    pub sets: Vec<SoundSetInfo> = []
+    pub sounds: Vec<SoundEntry> = []
+}
+
+/// The keys that play the windows: the three letter rows and then the digits, thirty-six keys in all.
+pub const SOUND_KEYS: str = "qwertyuiopasdfghjklzxcvbnm1234567890"
+
+/// The character key of the sound at `idx`, lower case.
+pub fn sound_key_char(idx: u64) -> u32 {
+    let last = SOUND_KEYS.len() - 1u64
+    SOUND_KEYS.byte(std.num.min<u64>(idx, last)).to_u32()
+}
+
+/// The key of the sound at `idx`, as printed on its window: "Q" or "1".
+pub fn sound_key_letter(idx: u64) -> str {
+    let c = sound_key_char(idx)
+    if c >= 97u32 && c <= 122u32 { std.text.from_scalar(c - 32u32) } else { std.text.from_scalar(c) }
+}
+
+/// The glass colour of a set, from the same twelve as the instruments.
+pub fn set_glass(set_id: str) -> u32 {
+    match set_id {
+        "fight" => 0x9e2233u32
+        "magic" => 0x8b6bb8u32
+        "creatures" => 0x7f8f4eu32
+        "building" => 0xa8703cu32
+        "city" => 0xc2a14du32
+        "nature" => 0x5f9c86u32
+        "music" => 0x8fa3c4u32
+        _ => 0x857d78u32
+    }
+}
+
+/// Six lower-case hex digits of a colour.
+pub fn hex6(x: u32) -> str { std.text.lower(std.text.fmt_hex_u64_upper((x & 0xFFFFFFu32).to_u64(), 6u64)) }
+
+/// "0.8", one decimal, sign kept.
+pub fn fmt_1(x: f64) -> str {
+    let neg = x < 0.0
+    let a = if neg { 0.0 - x } else { x }
+    let t = (a * 10.0 + 0.5).floor().to_u64()
+    let sign = if neg { "-" } else { "" }
+    "$sign${t / 10u64}.${t % 10u64}"
+}
+
+/// Reads the manifest the synth fetched.
+pub fn App.hear_sounds(mut s: App, json: str) {
+    let m = std.json.decode<SoundsManifest>(json) catch { _ => SoundsManifest {} }
+    s.sounds_loaded = true
+    if m.sets.len() == 0u64 && m.sounds.len() == 0u64 {
+        s.sounds_error = "The sounds manifest could not be read."
+        s.sounds = []
+        s.sound_sets = []
+        s.sounds_source = ""
+        return
+    }
+    s.sounds = m.sounds
+    s.sound_sets = m.sets
+    s.sounds_source = m.source.clone()
+    s.dry_on = 0u64
+    s.sounds_error = ""
+    if s.sounds_source != "" { s.notice = "Imported pack · ${s.sounds_source}" }
+}
+
+/// The indices in `s.sounds` of the sounds in set `set_id`, in manifest order.
+pub fn App.sound_indices(s: App, set_id: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..s.sounds.len() {
+        if s.sounds[i].set == set_id { out.push(i) }
+    }
+    out
+}
+
+/// How many sets have at least one sound.
+pub fn App.sets_with_sounds(s: App) -> u64 {
+    let n = 0u64
+    for i in 0..s.sound_sets.len() {
+        if s.sound_indices(s.sound_sets[i].id.clone()).len() > 0u64 { n += 1u64 }
+    }
+    n
+}
+
+/// Plays the sound named `name` (a `Sound` window was clicked in the browser).
+pub fn App.play_named_sound(mut s: App, name: str, mut cmds: ui.Cmds<Msg>) {
+    for i in 0..s.sounds.len() {
+        if s.sounds[i].name == name {
+            let dry = ((s.dry_on >> i) & 1u64) == 1u64
+            let _ = native.send(mut cmds, synth.Call.PlaySound { name: name.clone(), dry })
+            return
+        }
+    }
+}
+
+/// Whether the sound at `i` is played in its dry version.
+pub fn App.is_dry(s: App, i: u64) -> bool { i < s.sounds.len() && s.sounds[i].dry.len() > 0u64 && ((s.dry_on >> i) & 1u64) == 1u64 }
+
+/// The key that opens a folder with a Foundry pack, or forgets it when one is imported.
+@inline
+pub fn pack_key(s: App, mut v: ui.View<Msg>, e: vein.Env, compact: bool = false) {
+    let px = if compact { 8.0 } else { 13.0 }
+    let fs = if compact { 9.5 } else { 10.5 }
+    let tr = if compact { 0.5 } else { 0.9 }
+    if s.sounds_source != "" {
+        pill(mut v, e, "forget-pack", "Use the built-in sounds", "BUILT-IN", Msg.ForgetSounds, Pill { h: 32.0, pad_x: px, pt: fs, tracking: tr, bg: 0x2a1014, edge: BLOOD, ink: BONE })
+    } else {
+        pill(mut v, e, "import-pack", "Import sounds pack", "IMPORT PACK", Msg.ImportSounds, Pill { h: 32.0, pad_x: px, pt: fs, tracking: tr, bg: 0x120e12, edge: LEAD_HI, ink: BONE })
+    }
+}
+
+/// The Sounds page: its own header, then the wall, set by set.
+pub fn App.sounds_page(s: App, mut v: ui.View<Msg>, e: vein.Env, w: f32, h: f32) {
+    let wide = w >= 900.0
+    let margin = if wide { std.num.min<f32>(42.0, std.num.max<f32>(24.0, w * 0.026)) } else { 16.0 }
+    v.col("sounds-root", ui.Box { w: .Fill, h: .Fill, gap: 12.0, pad: ui.Insets { left: margin, top: 14.0, right: margin, bottom: 0.0 } }) { mut v =>
+        sounds_header(s, mut v, e, wide, w)
+        v.scroll("sounds-page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("sounds-body", ui.Box { w: .Fill, h: .Hug, gap: if wide { 20.0 } else { 14.0 }, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 30.0 } }) { mut v =>
+                if s.sounds_error != "" {
+                    caps(mut v, e, "err", s.sounds_error.clone(), 12.0, ui.FACE_MEDIUM, rgb(0xff9c92), 0.2)
+                } else if !s.sounds_loaded {
+                    mono1(mut v, e, "loading", "READING THE SOUNDS MANIFEST…", 10.0, ui.FACE_MEDIUM, rgb(ASH), 0.8)
+                } else {
+                    for si in 0..s.sound_sets.len() {
+                        let set = s.sound_sets[si].clone()
+                        let ids = s.sound_indices(set.id.clone())
+                        sound_set_section(s, mut v, e, set, ids, wide)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The Sounds page's header: its title, the page tabs, how many sounds, and Export all sounds.
+@inline
+pub fn sounds_header(s: App, mut v: ui.View<Msg>, e: vein.Env, wide: bool, w: f32) {
+    let pt = if wide { std.num.min<f32>(48.0, std.num.max<f32>(40.0, w * 0.03)) } else { 34.0 }
+    let sub = if s.sounds_source != "" && s.sounds.len() > 0u64 {
+        "Imported pack · ${s.sounds_source} · ${s.sounds.len()} sounds in ${s.sets_with_sounds()} sets  ·  tap a window or press its key"
+    } else if s.sounds.len() > 0u64 {
+        "${s.sounds.len()} sounds in ${s.sets_with_sounds()} sets  ·  the game's sounds from the Foundry  ·  tap a window or press its key"
+    } else {
+        "The game's sounds from the Foundry  ·  tap a window or press its key"
+    }
+    if wide {
+        v.row("header", ui.Box { w: .Fill, h: .Fixed(86.0), align: .Center, gap: 14.0 }) { mut v =>
+            v.col("brand", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                sound_title(mut v, e, "Sinew Sounds", pt)
+                if s.notice != "" {
+                    caps1(mut v, e, "notice", s.notice.clone(), 11.0, ui.FACE_MEDIUM, rgb(CANDLE), 0.35)
+                } else {
+                    caps1(mut v, e, "sub", sub, 11.0, ui.FACE_MEDIUM, rgb(ASH), 0.35)
+                }
+            }
+            page_tabs(s, mut v, e)
+            pack_key(s, mut v, e)
+            export_all_key(mut v, e, s)
+        }
+    } else {
+        v.col("header", ui.Box { w: .Fill, h: .Hug, gap: 9.0 }) { mut v =>
+            v.col("brand", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                sound_title(mut v, e, "Sinew Sounds", pt)
+                if s.notice != "" {
+                    caps1(mut v, e, "notice", s.notice.clone(), 10.5, ui.FACE_MEDIUM, rgb(CANDLE), 0.3)
+                } else {
+                    caps1(mut v, e, "sub", sub, 10.5, ui.FACE_MEDIUM, rgb(ASH), 0.3)
+                }
+            }
+            v.row("tools", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                page_tabs(s, mut v, e)
+                vein.spacer(mut v)
+                pack_key(s, mut v, e, true)
+                compact_export_all_key(mut v, e, s)
+            }
+        }
+    }
+}
+
+/// "Sinew Sounds": Sinew in blood red, Sounds in bone, in Grenze Gotisch.
+pub fn sound_title<Msg>(mut v: ui.View<Msg>, e: vein.Env, text: str, pt: f32) {
+    let (first, rest) = split_first(text)
+    let base = e.type_of(vein.family(DISPLAY), e.pt(pt), ui.FACE_BOLD, .Left).tracked(pt * 0.004)
+    let font = ui.Font { max_lines: 1u8, min_scale: 62u8, ..base }
+    v.row("title", ui.Box { w: .Hug, h: .Hug, gap: pt * 0.22, align: .End }) { mut v =>
+        v.text("first", first, v.style(ui.Style { font, color: .Some(rgb(BLOOD)), pad: ui.Insets.zero() }))
+        if rest != "" { v.text("rest", rest, v.style(ui.Style { font, color: .Some(rgb(BONE)), pad: ui.Insets.zero() })) }
+    }
+}
+
+/// The Score / Sounds page keys.
+@inline
+pub fn page_tabs(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    v.row("tabs", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        if s.page == 0u8 {
+            pill(mut v, e, "tab-score", "Score page", "SCORE", Msg.GoPage(0u8), Pill { h: 30.0, pad_x: 14.0, pt: 10.0, tracking: 0.9, bg: MAIN_BUTTON, ink: BONE, edge_a: 0.0 })
+        } else {
+            pill(mut v, e, "tab-score", "Score page", "SCORE", Msg.GoPage(0u8), Pill { h: 30.0, pad_x: 14.0, pt: 10.0, tracking: 0.9, bg: 0x120e12, edge: LEAD_HI, ink: ASH })
+        }
+        if s.page == 1u8 {
+            pill(mut v, e, "tab-sounds", "Sounds page", "SOUNDS", Msg.GoPage(1u8), Pill { h: 30.0, pad_x: 14.0, pt: 10.0, tracking: 0.9, bg: MAIN_BUTTON, ink: BONE, edge_a: 0.0 })
+        } else {
+            pill(mut v, e, "tab-sounds", "Sounds page", "SOUNDS", Msg.GoPage(1u8), Pill { h: 30.0, pad_x: 14.0, pt: 10.0, tracking: 0.9, bg: 0x120e12, edge: LEAD_HI, ink: ASH })
+        }
+    }
+}
+
+/// Export every sound as one zip.
+@inline
+pub fn export_all_key(mut v: ui.View<Msg>, e: vein.Env, s: App) {
+    if s.sounds.len() > 0u64 {
+        pill(mut v, e, "export-all", "Export all sounds", "EXPORT ALL", Msg.SaveAllSounds, Pill { h: 32.0, pad_x: 15.0, pt: 10.5, tracking: 1.0, bg: 0x120e12, edge: LEAD_HI, ink: BONE })
+    }
+}
+
+/// Export every sound as one zip, in the smaller size the phone header has room for.
+@inline
+pub fn compact_export_all_key(mut v: ui.View<Msg>, e: vein.Env, s: App) {
+    if s.sounds.len() > 0u64 {
+        pill(mut v, e, "export-all", "Export all sounds", "EXPORT ALL", Msg.SaveAllSounds, Pill { h: 32.0, pad_x: 8.0, pt: 9.5, tracking: 0.5, bg: 0x120e12, edge: LEAD_HI, ink: BONE })
+    }
+}
+
+/// One set: its heading and its rows of windows (six across on the desk, two across on a phone); a set with nothing
+/// forged yet is a quiet line.
+pub fn sound_set_section(s: App, mut v: ui.View<Msg>, e: vein.Env, set: SoundSetInfo, ids: Vec<u64>, wide: bool) {
+    let n = ids.len()
+    if n == 0u64 {
+        v.row("set-$n-${set.id}", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            display1(mut v, e, "name", set.name.clone(), if wide { 22.0 } else { 18.0 }, rgb(ASH_DIM), 0.2)
+            mono1(mut v, e, "none", "NOTHING FORGED YET", if wide { 9.0 } else { 8.0 }, ui.FACE_MEDIUM, rgb(ASH_DIM), 0.8)
+        }
+        return
+    }
+    v.col("set-${set.id}", ui.Box { w: .Fill, h: .Hug, gap: if wide { 9.0 } else { 8.0 } }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .End }) { mut v =>
+            display1(mut v, e, "name", set.name.clone(), if wide { 28.0 } else { 23.0 }, rgb(BONE), 0.2)
+            v.rect("rule", ui.Box { w: .Fill, h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(rgb(LEAD)), pad: ui.Insets.zero() }) })
+            mono1(mut v, e, "count", "${two(n)} SOUNDS", if wide { 9.5 } else { 8.5 }, ui.FACE_MEDIUM, rgb(ASH), 0.7)
+        }
+        let cols = if wide { 6u64 } else { 2u64 }
+        let rows = (n + cols - 1u64) / cols
+        let gap = if wide { 12.0 } else { 10.0 }
+        for r in 0..rows {
+            v.row_at("row", r, ui.Box { w: .Fill, h: .Hug, gap: gap, align: .Start }) { mut v =>
+                for c in 0..cols {
+                    let at = r * cols + c
+                    if at < n { sound_window(s, mut v, e, ids[at], set.id.clone(), wide) }
+                }
+            }
+        }
+    }
+}
+
+/// One sound as a window: the canvas face (gothic arch, waveform, name, key letter), its key, and under it the
+/// measures with a Save key. Tapping the window, or its key, plays a variation of it.
+@inline
+pub fn sound_window(s: App, mut v: ui.View<Msg>, e: vein.Env, idx: u64, set_id: str, wide: bool) {
+    let entry = s.sounds[idx].clone()
+    let win_h = if wide { 116.0 } else { 100.0 }
+    let wkey = "win$idx"
+    let clear = v.style(ui.Style { pad: ui.Insets.zero(), transition: .Snap })
+    v.col(wkey, ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+        v.key(ui.KeyIn.Char { ch: sound_key_char(idx) }, ui.Mods {}, Msg.PlaySound(idx))
+        vein.bare.press(mut v, e, "play", "Play ${entry.title}", ui.Box { w: .Fill, h: .Fixed(win_h), style: clear }, Msg.PlaySound(idx), vein.bare.PressSpec { give: 0.012 }) { mut v, move _p =>
+            native.show(mut v, "window", synth.View.Sound { name: entry.name.clone(), color: hex6(set_glass(set_id.clone())), key: sound_key_letter(idx) }, .Fill, .Fill, 0.0, { ev => .Some(.Heard(ev)) }, true)
+        }
+        v.row("info", ui.Box { w: .Fill, h: .Fixed(22.0), align: .Center, gap: 5.0 }) { mut v =>
+            let nf = entry.files.len()
+            let has_dry = entry.dry.len() > 0u64
+            let meta = if wide { "${fmt_1(entry.length)}s · ${fmt_1(entry.loudness)} LUFS · $nf ${if nf == 1u64 { "take" } else { "takes" }}" } else if has_dry { "${fmt_1(entry.length)}s · ${fmt_1(entry.loudness)} · ×$nf" } else { "${fmt_1(entry.length)}s · ${fmt_1(entry.loudness)} LUFS · ×$nf" }
+            mono1(mut v, e, "meta", meta, if wide { 8.5 } else { 7.5 }, ui.FACE_MEDIUM, rgb(ASH), 0.2)
+            vein.spacer(mut v)
+            // The wet/dry switch: a spell's dry version (no tail) sits behind its window, not on a wall of its own.
+            if has_dry {
+                if s.is_dry(idx) {
+                    pill(mut v, e, "dry", "Switch ${entry.title} to its wet version", "DRY", Msg.SoundDry(idx, false), Pill { h: 22.0, pad_x: 7.0, pt: 7.5, tracking: 0.7, lit: mix_u32(set_glass(set_id.clone()), BONE, 0.5), ink: INK_DARK, edge_a: 0.0 })
+                } else {
+                    pill(mut v, e, "dry", "Switch ${entry.title} to its dry version", "WET", Msg.SoundDry(idx, true), Pill { h: 22.0, pad_x: 7.0, pt: 7.5, tracking: 0.7, bg: 0x120e12, edge: LEAD_HI, ink: ASH })
+                }
+            }
+            pill(mut v, e, "save", "Save ${entry.title}", "SAVE", Msg.SaveSound(idx), Pill { h: 22.0, pad_x: 8.0, pt: 7.5, tracking: 0.7, bg: 0x120e12, edge: LEAD_HI, ink: BONE })
+        }
+    }
+}

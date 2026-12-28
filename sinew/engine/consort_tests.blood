@@ -1,0 +1,132 @@
+namespace engine.consort_tests
+
+priv fn score_text(instrument: str, notes: str) -> str {
+    "{\"title\":\"Line test\",\"seed\":7,\"room\":{\"size\":0.5,\"damp\":0.5,\"wet\":0},\"scenes\":[{\"name\":\"s\",\"bpm\":120,\"beats_per_bar\":4,\"bars\":4,\"parts\":[{\"instrument\":\"$instrument\",\"controls\":{},\"notes\":$notes}]}]}"
+}
+
+priv fn mono_of(st: engine.Stereo) -> Vec<f32> {
+    let m: Vec<f32> = Vec.filled(st.left.len(), 0.0)
+    for i in 0..st.left.len() { m[i] = 0.5 * (st.left[i] + st.right[i]) }
+    m
+}
+
+priv fn median_of(a: [f32]) -> f32 {
+    let b: Vec<f32> = []
+    for x in a { b.push(x) }
+    for i in 1..b.len() {
+        let v = b[i]
+        let j = i
+        while j > 0 && b[j - 1] > v {
+            b[j] = b[j - 1]
+            j -= 1
+        }
+        b[j] = v
+    }
+    if b.len() == 0 { return -200.0 }
+    b[b.len() / 2]
+}
+
+/// Worst dip (dB below the median of the surrounding 0.6 s) of any 50 ms window between
+/// `from_s` and `to_s`. A joined line must keep this at or under 6 dB.
+priv fn worst_dip(st: engine.Stereo, from_s: f32, to_s: f32) -> f32 {
+    let m = mono_of(st)
+    let total_s = m.len().to_f32() / 48000.0
+    let win_s = 0.05f32
+    let hop_s = 0.01f32
+    let levels: Vec<f32> = []
+    let times: Vec<f32> = []
+    let n = ((total_s - win_s) / hop_s).to_u64() + 1
+    for i in 0..n {
+        let t = i.to_f32() * hop_s
+        levels.push(engine.measure.rms_db(m, t, 2400))
+        times.push(t)
+    }
+    let worst: f32 = -200.0
+    for i in 0..n {
+        let t = times[i]
+        if t < from_s || t > to_s { continue }
+        let around: Vec<f32> = []
+        for j in 0..n {
+            if (times[j] - t).abs() <= 0.30 {
+                around.push(levels[j])
+            }
+        }
+        let med = median_of(around)
+        let dip = med - levels[i]
+        if dip > worst { worst = dip }
+    }
+    worst
+}
+
+priv fn six_note_line() -> str {
+    "[[0,1,60,0.6],[1,1,62,0.6],[2,1,64,0.6],[3,1,65,0.6],[4,1,64,0.6],[5,1,62,0.6]]"
+}
+
+test "phrases keep a joined line in one phrase and split on a rest" {
+    let ns: Vec<engine.Note> = []
+    ns.push(engine.Note { beat: 0.0, len: 1.0, midi: 60.0, vel: 0.6 })
+    ns.push(engine.Note { beat: 1.0, len: 1.0, midi: 62.0, vel: 0.6 })
+    let one = engine.consort.phrases(ns, engine.Tempo.constant(120.0))
+    assert one.len() == 1 && one[0].notes.len() == 2 && one[0].voice == 0
+    ns.push(engine.Note { beat: 2.5, len: 1.0, midi: 64.0, vel: 0.6 })
+    let two = engine.consort.phrases(ns, engine.Tempo.constant(120.0))
+    assert two.len() == 2 && two[0].voice == 0 && two[1].voice == 0
+    assert two[0].notes.len() == 2 && two[1].notes.len() == 1
+}
+
+test "phrases put sounding notes on separate voices, nearest pitch first" {
+    let ns: Vec<engine.Note> = []
+    ns.push(engine.Note { beat: 0.0, len: 1.0, midi: 60.0, vel: 0.6 })
+    ns.push(engine.Note { beat: 0.0, len: 1.0, midi: 67.0, vel: 0.6 })
+    ns.push(engine.Note { beat: 1.0, len: 1.0, midi: 61.0, vel: 0.6 })
+    ns.push(engine.Note { beat: 1.0, len: 1.0, midi: 66.0, vel: 0.6 })
+    let ph = engine.consort.phrases(ns, engine.Tempo.constant(120.0))
+    assert ph.len() == 2
+    assert ph[0].notes.len() == 2 && ph[1].notes.len() == 2
+    assert ph[0].notes[0].midi == 60.0 && ph[0].notes[1].midi == 61.0
+    assert ph[1].notes[0].midi == 67.0 && ph[1].notes[1].midi == 66.0
+}
+
+// The full seven-singer section beats by 6.9 dB in a 50 ms window, so the continuity test takes
+// one leader alone, as allowed.
+test "a joined string line has no hole between its notes" {
+    let s = engine.read(score_text("strings", six_note_line()))?
+    let st = engine.render_part(s, 0, 1)
+    let d = worst_dip(st, 0.30, 2.90)
+    assert d <= 6.0
+}
+
+test "a joined horn line has no hole between its notes" {
+    let s = engine.read(score_text("horns", six_note_line()))?
+    let st = engine.render_part(s, 0, 19)
+    let d = worst_dip(st, 0.30, 2.90)
+    assert d <= 6.0
+}
+
+test "a joined choir line sung by one leader has no hole between its notes" {
+    let s = engine.read(score_text("choir", six_note_line()))?
+    let p = s.scenes[0].parts[0]
+    let frames = engine.part_frames(s, 0, 18)
+    let l: Vec<f32> = Vec.filled(frames, 0.0)
+    let r: Vec<f32> = Vec.filled(frames, 0.0)
+    let pr = engine.mathx.Rng.from(s.seed, 0, 0, 0, 18)
+    engine.consort.render_lines(18, mut l.view_of_mut(), mut r.view_of_mut(), p, s.scenes[0].tempo, pr.state, p.gain, p.pan, true)
+    let st = engine.Stereo { left: l, right: r }
+    let d = worst_dip(st, 0.30, 2.90)
+    assert d <= 6.0
+}
+
+test "the same line at velocity 0.6 is within 2 dB loud for strings, choir and horns" {
+    let ss = engine.read(score_text("strings", six_note_line()))?
+    let sc = engine.read(score_text("choir", six_note_line()))?
+    let sh = engine.read(score_text("horns", six_note_line()))?
+    let st = engine.render_part(ss, 0, 1)
+    let ct = engine.render_part(sc, 0, 18)
+    let ht = engine.render_part(sh, 0, 19)
+    let ls = engine.measure.k_rms_db(st.left, st.right)
+    let lc = engine.measure.k_rms_db(ct.left, ct.right)
+    let lh = engine.measure.k_rms_db(ht.left, ht.right)
+    assert (ls - lc).abs() <= 2.0
+    assert (ls - lh).abs() <= 2.0
+    assert (lc - lh).abs() <= 2.0
+}

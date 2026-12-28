@@ -1,0 +1,181 @@
+/// The room: an eight-line feedback delay network with a Hadamard mixing matrix, one-pole damping
+/// in every line and a gain per line that sets the decay time from `damp` and `size`.
+/// It is linear, so stems rendered separately add up to the mix.
+namespace engine.room
+
+const NL: u64 = 8
+
+/// Base delay lengths in samples, for size 0.5 (about 32 to 117 ms).
+const BASE: [u64; 8] = [1553, 1999, 2473, 2999, 3581, 4211, 4889, 5623]
+const INJ: [f32; 8] = [1.0, -1.0, 1.0, -1.0, -1.0, 1.0, -1.0, 1.0]
+const LN2: f32 = 0.6931472
+
+/// Seconds the room's tail needs to fall 70 dB below the dry signal, for a given damping.
+pub fn tail_seconds(damp: f32) -> f32 {
+    let rt60 = 0.5 + 2.0 * (1.0 - damp)
+    rt60 * 1.12 + 0.15
+}
+
+/// Frames of room tail to append to a dry signal.
+pub fn tail_frames(r: engine.Room) -> u64 { (tail_seconds(r.damp) * 48000.0).round().to_u64() }
+
+priv struct Fdn {
+    buf: Vec<Vec<f32>>
+    len: Vec<u64>
+    pos: Vec<u64>
+    lp: Vec<f32>
+    gain: Vec<f32>
+    damp: f32
+    wet: f32
+}
+
+priv fn Fdn.new(r: engine.Room) -> Fdn {
+    let size = engine.mathx.clamp(r.size, 0.0, 1.0)
+    let damp = engine.mathx.clamp(r.damp, 0.0, 1.0)
+    let wet = engine.mathx.clamp(r.wet, 0.0, 1.0)
+    let scale = 0.45 + 1.1 * size
+    let rt60 = 0.5 + 2.0 * (1.0 - damp)
+    let fc = 1200.0 + 9000.0 * (1.0 - damp)
+    let a = 1.0 - (-engine.mathx.TAU * fc / 48000.0).exp()
+    let buf: Vec<Vec<f32>> = []
+    let len: Vec<u64> = []
+    let pos: Vec<u64> = []
+    let lp: Vec<f32> = []
+    let gain: Vec<f32> = []
+    for i in 0..NL {
+        let nr = (BASE[i].to_f32() * scale).round().to_u64()
+        let n = if nr < 16 { 16 } else { nr }
+        buf.push(Vec.filled(n, 0.0))
+        len.push(n)
+        pos.push(0)
+        lp.push(0.0)
+        // Exact loss per sample for this line's length so every line reaches -60 dB at rt60.
+        let g = (-3.0 * LN2 * n.to_f32() / (48000.0 * rt60)).exp()
+        gain.push(g)
+    }
+    Fdn { buf, len, pos, lp, gain, damp: a, wet }
+}
+
+/// One sample through the network: left feeds the even lines, right the odd ones, so the two
+/// channels take different paths and the wet sound has width. Returns the wet left and right samples.
+priv fn Fdn.step(mut f: Fdn, xl: f32, xr: f32) -> (f32, f32) {
+    let v: [f32; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let a = f.damp
+    for i in 0..NL {
+        let p = f.pos[i]
+        let d = f.buf[i][p]
+        let y = f.lp[i] + a * (d - f.lp[i])
+        f.lp[i] = y
+        v[i] = y * f.gain[i]
+    }
+    // engine.Stereo output taps: alternate lines, opposite signs on one side.
+    let wl = (v[0] - v[2] + v[4] - v[6]) * 0.25
+    let wr = (v[1] - v[3] + v[5] - v[7]) * 0.25
+    // Fast Hadamard transform (orthogonal up to the 1/8 scaling, which keeps energy).
+    let a0 = v[0] + v[1]
+    let a1 = v[0] - v[1]
+    let a2 = v[2] + v[3]
+    let a3 = v[2] - v[3]
+    let a4 = v[4] + v[5]
+    let a5 = v[4] - v[5]
+    let a6 = v[6] + v[7]
+    let a7 = v[6] - v[7]
+    let b0 = a0 + a2
+    let b1 = a1 + a3
+    let b2 = a0 - a2
+    let b3 = a1 - a3
+    let b4 = a4 + a6
+    let b5 = a5 + a7
+    let b6 = a4 - a6
+    let b7 = a5 - a7
+    let m0 = (b0 + b4) * 0.125
+    let m1 = (b1 + b5) * 0.125
+    let m2 = (b2 + b6) * 0.125
+    let m3 = (b3 + b7) * 0.125
+    let m4 = (b0 - b4) * 0.125
+    let m5 = (b1 - b5) * 0.125
+    let m6 = (b2 - b6) * 0.125
+    let m7 = (b3 - b7) * 0.125
+    // Write back at the read position (delay of exactly len samples) and advance.
+    for i in 0..NL {
+        let p = f.pos[i]
+        let m = match i {
+            0 => m0
+            1 => m1
+            2 => m2
+            3 => m3
+            4 => m4
+            5 => m5
+            6 => m6
+            _ => m7
+        }
+        let x = if (i & 1) == 0 { xl } else { xr }
+        f.buf[i][p] = m + x * 0.5 * INJ[i]
+        let np = p + 1
+        f.pos[i] = if np >= f.len[i] { 0 } else { np }
+    }
+    (wl * f.wet, wr * f.wet)
+}
+
+/// Run the room over a dry stereo signal and write the wet signal (same length plus `tail` frames
+/// of decay) into fresh buffers. The wet buffers are zero for a silent room.
+pub fn render(r: engine.Room, dry_l: [f32], dry_r: [f32], tail: u64) -> engine.Stereo {
+    let n = dry_l.len()
+    let total = n + tail
+    let wl = Vec.filled(total, 0.0)
+    let wr = Vec.filled(total, 0.0)
+    if r.wet <= 0.0 { return engine.Stereo { left: wl, right: wr } }
+    let f = Fdn.new(r)
+    for i in 0..total {
+        let xl = if i < n { dry_l[i] } else { 0.0 }
+        let xr = if i < n { dry_r[i] } else { 0.0 }
+        let (l, rr) = f.step(xl, xr)
+        wl[i] = l
+        wr[i] = rr
+    }
+    engine.Stereo { left: wl, right: wr }
+}
+
+test "room tail decays and stays finite" {
+    let r = engine.Room { size: 0.5, damp: 0.4, wet: 0.5 }
+    let n = 4800u64
+    let dry: Vec<f32> = Vec.filled(n, 0.0)
+    let d: Vec<f32> = Vec.filled(n, 0.0)
+    d[0] = 1.0
+    let w = render(r, d, dry, tail_frames(r))
+    assert w.left.len() == n + tail_frames(r)
+    let peak: f32 = 0.0
+    for i in 0..w.left.len() {
+        assert w.left[i].is_finite() && w.right[i].is_finite()
+        peak = peak.max(w.left[i].abs())
+    }
+    assert peak > 0.001 && peak < 4.0
+    let last = w.left[w.left.len() - 1].abs().max(w.right[w.right.len() - 1].abs())
+    assert last < 0.001
+}
+
+test "room is linear: two inputs give the sum of their outputs" {
+    let r = engine.Room { size: 0.4, damp: 0.5, wet: 0.7 }
+    let n = 2400u64
+    let a: Vec<f32> = Vec.filled(n, 0.0)
+    let b: Vec<f32> = Vec.filled(n, 0.0)
+    let ab: Vec<f32> = Vec.filled(n, 0.0)
+    let rng = engine.mathx.Rng.from(3, 0, 0, 0, 0)
+    for i in 0..n {
+        let x = rng.bipolar()
+        let y = rng.bipolar()
+        a[i] = x
+        b[i] = y
+        ab[i] = x * 0.7 + y * -0.3
+    }
+    let t = 4800u64
+    let wa = render(r, a, a, t)
+    let wb = render(r, b, b, t)
+    let wab = render(r, ab, ab, t)
+    let worst: f32 = 0.0
+    for i in 0..wa.left.len() {
+        let sum = wa.left[i] * 0.7 + wb.left[i] * -0.3
+        worst = worst.max((sum - wab.left[i]).abs())
+    }
+    assert worst < 0.00001
+}

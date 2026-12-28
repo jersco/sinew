@@ -1,0 +1,252 @@
+{
+ "name": "sword_slide",
+ "seconds": 0.8,
+ "seed": 13,
+ "lufs": -20.0,
+ "set": "fight",
+ "heavy": false,
+ "layers": [
+  {
+   "at": 0.0,
+   "gain": 0.4,
+   "pan": -0.25,
+   "exciter": {
+    "type": "strike",
+    "hardness": 1.0,
+    "velocity": 2.8,
+    "mass": 0.008,
+    "bounces": 0,
+    "restitution": 0.5
+   },
+   "body": {
+    "type": "modes",
+    "shape": "plate",
+    "material": "steel",
+    "hz": 2349.32,
+    "size": 0.35,
+    "modes": 34,
+    "damp": 5.0
+   },
+   "laws": {
+    "dirt": 0.2
+   }
+  },
+  {
+   "at": 0.0,
+   "gain": [
+    [
+     0,
+     0.0
+    ],
+    [
+     0.012,
+     1.15
+    ],
+    [
+     0.3,
+     0.7
+    ],
+    [
+     0.55,
+     0.25
+    ],
+    [
+     0.7,
+     0.0
+    ]
+   ],
+   "pan": [
+    [
+     0,
+     -0.3
+    ],
+    [
+     0.6,
+     0.35
+    ]
+   ],
+   "exciter": {
+    "type": "scrape",
+    "speed": [
+     [
+      0,
+      2.4
+     ],
+     [
+      0.55,
+      0.7
+     ]
+    ],
+    "pressure": [
+     [
+      0,
+      0.95
+     ],
+     [
+      0.5,
+      0.4
+     ]
+    ],
+    "roughness": 0.55,
+    "stiffness": 1500,
+    "mass": 0.0012
+   },
+   "body": {
+    "type": "modes",
+    "shape": "plate",
+    "material": "steel",
+    "hz": 1760.0,
+    "size": 0.4,
+    "modes": 40,
+    "damp": 3.6
+   },
+   "laws": {
+    "dirt": 0.2
+   }
+  },
+  {
+   "at": 0.02,
+   "gain": [
+    [
+     0,
+     0.0
+    ],
+    [
+     0.03,
+     0.75
+    ],
+    [
+     0.32,
+     0.4
+    ],
+    [
+     0.55,
+     0.12
+    ],
+    [
+     0.66,
+     0.0
+    ]
+   ],
+   "pan": [
+    [
+     0,
+     0.25
+    ],
+    [
+     0.5,
+     -0.3
+    ]
+   ],
+   "exciter": {
+    "type": "scrape",
+    "speed": [
+     [
+      0,
+      1.6
+     ],
+     [
+      0.5,
+      0.5
+     ]
+    ],
+    "pressure": [
+     [
+      0,
+      0.8
+     ],
+     [
+      0.5,
+      0.35
+     ]
+    ],
+    "roughness": 0.6,
+    "stiffness": 1700,
+    "mass": 0.001
+   },
+   "body": {
+    "type": "modes",
+    "shape": "plate",
+    "material": "steel",
+    "hz": 2489.02,
+    "size": 0.34,
+    "modes": 36,
+    "damp": 4.2
+   },
+   "laws": {
+    "dirt": 0.2
+   }
+  },
+  {
+   "at": 0.0,
+   "gain": 0.12,
+   "pan": 0.12,
+   "exciter": {
+    "type": "grit",
+    "density": 700,
+    "size": 0.004,
+    "spread": 0.5,
+    "decay": 0.07,
+    "tone": 0.85
+   },
+   "body": {
+    "type": "modes",
+    "shape": "plate",
+    "material": "steel",
+    "hz": 3520.0,
+    "size": 0.2,
+    "modes": 20,
+    "damp": 4.5
+   },
+   "laws": {
+    "dirt": 0.2
+   }
+  },
+  {
+   "at": 0.0,
+   "gain": [
+    [
+     0,
+     0.5
+    ],
+    [
+     0.1,
+     0.0
+    ]
+   ],
+   "pan": 0.0,
+   "exciter": {
+    "type": "flow",
+    "speed": [
+     [
+      0,
+      14.0
+     ],
+     [
+      0.2,
+      6.0
+     ]
+    ],
+    "size": 0.002,
+    "turbulence": 0.4,
+    "tone": 0.5
+   },
+   "body": {
+    "type": "modes",
+    "shape": "plate",
+    "material": "steel",
+    "hz": 1244.51,
+    "size": 0.5,
+    "modes": 20,
+    "damp": 4.0
+   },
+   "laws": {
+    "dirt": 0.2
+   }
+  }
+ ],
+ "space": {
+  "room": 0.16,
+  "width": 1.0
+ }
+}

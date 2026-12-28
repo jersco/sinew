@@ -1,0 +1,52 @@
+/// ens EVENTS.txt SECONDS OUT.f32 : one event on a line: kind start crest hold end hz db pan [a b]
+namespace ens
+
+pub fn main() -> u8 { provide { std.sys.Host } { run() } }
+
+priv fn num(s: str) -> f64 { std.num.parse_f64(s) catch { _ => 0.0 } }
+priv fn vowel(s: str) -> audio.Vowel { if s == "a" { .A } else if s == "e" { .E } else if s == "i" { .I } else if s == "o" { .O } else { .U } }
+
+priv fn part_of(s: str) -> audio.VoicePart { if s == "S" { .Soprano } else if s == "A" { .Alto } else if s == "T" { .Tenor } else { .Bass } }
+
+priv fn run() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() < 3 { return 2 }
+    let bytes = std.sys.Fs.read(args[0]) catch { _ => return 3 }
+    let text = str.from_utf8(bytes) catch { _ => return 4 }
+    let e = Ensemble.new((num(args[1]) * 1.0e9).to_u64())
+    for line in text.split("\n") {
+        let w: Vec<str> = []
+        for p in line.split(" ") { w.push(p.clone()) }
+        if w.len() >= 17 && w[0] == "line" {
+            let notes: Vec<Sung> = []
+            let i = 13u64
+            while i + 2 < w.len() {
+                notes.push(Sung { at: num(w[i]), hz: num(w[i + 1]), level_db: num(w[i + 2]).to_f32() })
+                i += 3
+            }
+            let who = Singer { part: part_of(w[1]), vowel: vowel(w[2]), to: vowel(w[3]), pan: num(w[4]).to_f32(), seed: num(w[5]).to_u64(), cents: num(w[6]), breath: num(w[7]).to_f32(), bright: num(w[8]).to_f32(), vib_hz: num(w[9]).to_f32(), vib_cents: num(w[10]).to_f32(), attack_s: num(w[11]), release_s: num(w[12]) }
+            e.sing_line(who, notes[0..notes.len()], num(w[w.len() - 1]))
+            continue
+        }
+        if w.len() < 8 { continue }
+        let n = Swell { start_s: num(w[1]), crest_s: num(w[2]), hold_s: num(w[3]), end_s: num(w[4]), hz: num(w[5]), level_db: num(w[6]).to_f32(), pan: num(w[7]).to_f32() }
+        let k = w[0]
+        if k == "bow" { e.bow(n) }
+        if k == "bronze" { e.bronze(n) }
+        if k == "drum" { e.drum(n.start_s, n.hz.to_f32(), (n.end_s - n.start_s).to_f32(), n.level_db) }
+        if w.len() >= 10 {
+            if k == "sing" { e.sing(n, vowel(w[8]), vowel(w[9])) }
+            if k == "brass" { e.brass(n, num(w[8]).to_f32(), num(w[9]).to_f32()) }
+        }
+    }
+    let out: Vec<u8> = Vec.with_capacity(e.track.samples.len() * 4)
+    for v in e.track.samples {
+        let b = v.to_bits()
+        out.push((b & 255).to_u8())
+        out.push(((b >> 8) & 255).to_u8())
+        out.push(((b >> 16) & 255).to_u8())
+        out.push(((b >> 24) & 255).to_u8())
+    }
+    std.sys.Fs.write(args[2], out) catch { _ => return 5 }
+    0
+}

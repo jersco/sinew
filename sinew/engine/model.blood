@@ -1,0 +1,53 @@
+/// Dispatch from an instrument index and controls to its physical model.
+namespace engine.model
+
+/// Frames a note needs for its whole sound, from control values at the note's start.
+pub fn note_frames(instrument: u64, midi: f32, vel: f32, len_frames: u64, a: f32, b: f32, c: f32) -> u64 {
+    if instrument == 0 { return engine.piano.frames(midi, len_frames, b) }
+    if engine.stock.active(instrument) { return engine.stock.note_frames(instrument, midi, vel, len_frames, a, b) }
+    if instrument == 1 || instrument == 18 || instrument == 19 || instrument == 10 { return engine.consort.frames(instrument, midi, vel, len_frames, a, b, c) }
+    let _ = vel
+    let _ = a
+    let _ = c
+    engine.pluck.frames(midi, len_frames)
+}
+
+/// Frames a note needs when the part's whole control lines are known (one that rises later matters).
+pub fn part_note_frames(instrument: u64, midi: f32, vel: f32, len_frames: u64, part: engine.Part, beat: f32, tempo: engine.Tempo) -> u64 {
+    if instrument == 0 { return engine.piano.part_frames(midi, len_frames, part, beat, tempo) }
+    if engine.stock.active(instrument) {
+        let a = part.control_at(0, beat)
+        let b = part.control_at(1, beat)
+        return engine.stock.note_frames(instrument, midi, vel, len_frames, a, b)
+    }
+    if instrument == 1 || instrument == 18 || instrument == 19 || instrument == 10 { return engine.consort.part_frames(instrument, midi, vel, len_frames, part, beat, tempo) }
+    note_frames(instrument, midi, vel, len_frames, part.control_at(0, beat), part.control_at(1, beat), part.control_at(2, beat))
+}
+
+/// Add one note to the dry stereo buffers at `start`, with the part's `gain` and `pan`. Controls are
+/// read from `part` at the running beat, so lines change the sound as the note plays.
+pub fn add_note(instrument: u64, mut out_l: [f32], mut out_r: [f32], start: u64, midi: f32, vel: f32, len_frames: u64, tempo: engine.Tempo, part: engine.Part, seed: u64, gain: f32, pan: f32) {
+    if instrument == 0 {
+        let _ = engine.piano.add(mut out_l, mut out_r, start, midi, vel, len_frames, tempo, part, seed, gain, pan)
+        return
+    }
+    if instrument == 1 || instrument == 18 || instrument == 19 || instrument == 10 {
+        let _ = engine.consort.add(instrument, mut out_l, mut out_r, start, midi, vel, len_frames, tempo, part, seed, gain, pan)
+        return
+    }
+    if engine.stock.active(instrument) {
+        let _ = engine.stock.add_note(mut out_l, mut out_r, start, midi, vel, len_frames, tempo, part, seed, gain, pan)
+        return
+    }
+    let (gl, gr) = engine.pan_gains(pan, gain)
+    let _ = engine.pluck.add(mut out_l, mut out_r, start, midi, vel, len_frames, seed, gl, gr)
+}
+
+/// Send a finished part (or a single keyboard note) through the instrument's soundboard.
+/// Everything a piano bridge or knock emits goes through the board; the board is linear, so stems
+/// still sum to the mix.
+pub fn apply_body(instrument: u64, mut left: [f32], mut right: [f32], frames: u64) {
+    if instrument == 0 {
+        engine.body.through(engine.body.piano(), mut left, mut right, frames)
+    }
+}

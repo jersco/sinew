@@ -1,0 +1,370 @@
+/// Rendering: exciter -> body -> laws -> gain and pan, laid at `at`, then space and master.
+namespace foundry
+
+/// Levels of one layer, for tuning and for `foundry_cli --stats`.
+pub struct LayerStat {
+    pub ex_rms: f32
+    pub ex_peak: f32
+    pub out_rms: f32
+    pub out_peak: f32
+}
+
+fn buf_levels(x: [f32]) -> (f32, f32) {
+    let n = x.len()
+    let pk: f32 = 0.0
+    let sq: f32 = 0.0
+    for i in 0..n {
+        let v = x[i]
+        let a = v.abs()
+        if a > pk { pk = a }
+        sq += v * v
+    }
+    ((sq / maxf(n.to_f32(), 1.0)).sqrt(), pk)
+}
+
+fn render_exciter(ex: Exciter, n: u64, laws: Laws, mut rng: Rng, vary: f32, mut buf: [f32]) {
+    match ex {
+        .Strike(cfg) => exc_strike(cfg, n, laws, mut rng, vary, mut buf)
+        .Scrape(cfg) => exc_scrape(cfg, n, laws, mut rng, vary, mut buf)
+        .Blast(cfg) => exc_blast(cfg, n, mut rng, vary, mut buf)
+        .Flow(cfg) => exc_flow(cfg, n, laws, mut rng, vary, mut buf)
+        .Grit(cfg) => exc_grit(cfg, n, laws, mut rng, vary, mut buf)
+        .Throat(cfg) => exc_throat(cfg, n, laws, mut rng, vary, mut buf)
+        .Bubbles(cfg) => exc_bubbles(cfg, n, laws, mut rng, vary, mut buf)
+        .Chatter(cfg) => exc_chatter(cfg, n, laws, mut rng, vary, mut buf)
+        .Rub(cfg) => exc_rub(cfg, n, laws, mut rng, vary, mut buf)
+        .Whoosh(cfg) => exc_whoosh(cfg, n, laws, mut rng, vary, mut buf)
+        .Noise(cfg) => exc_noise(cfg, n, laws, mut rng, vary, mut buf)
+        .Pops(cfg) => exc_pops(cfg, n, laws, mut rng, vary, mut buf)
+        .Partials(cfg) => exc_partials(cfg, n, laws, mut rng, vary, mut buf)
+        .Thump(cfg) => exc_thump(cfg, n, laws, mut rng, vary, mut buf)
+    }
+}
+
+fn render_body(b: Body, input: [f32], laws: Laws, mut rng: Rng, vary: f32, in_scale: f32, mut out: [f32]) {
+    match b {
+        .Modes(cfg) => body_modes(cfg, input, laws, mut rng, vary, in_scale, mut out)
+        .Plate(cfg) => body_plate(cfg, input, laws, mut rng, vary, in_scale, mut out)
+        .String(cfg) => body_string(cfg, input, laws, mut rng, vary, in_scale, mut out)
+        .Tube(cfg) => body_tube(cfg, input, laws, mut rng, vary, in_scale, mut out)
+        .Crack(cfg) => body_crack(cfg, input, laws, mut rng, vary, in_scale, mut out)
+        .Blade(cfg) => body_blade(cfg, input, laws, mut rng, vary, in_scale, mut out)
+    }
+}
+
+/// Exciter kinds divide into impulses (strike, blast, chatter, thump, partials), which already carry their own
+/// level, and continuous sources (scrape, flow, grit, throat, bubbles, whoosh, noise, pops, rub), whose buffer
+/// is normalized to RMS 1 when it drives a body.
+pub fn exciter_is_impulse(ex: Exciter) -> bool {
+    ex is .Strike(_) || ex is .Blast(_) || ex is .Chatter(_) || ex is .Thump(_) || ex is .Partials(_)
+}
+
+fn body_scale(b: Body, impulse: bool) -> f32 {
+    match b {
+        .Modes(_) => if impulse { 1.0 } else { 55.0 },
+        .Plate(_) => if impulse { 1.0 } else { 55.0 },
+        .Crack(_) => if impulse { 1.0 } else { 55.0 },
+        .String(_) => if impulse { 0.0003 } else { 0.12 },
+        .Tube(_) => 0.16,
+        .Blade(_) => 1.0,
+    }
+}
+
+/// Normalize a buffer to a given RMS, so continuous sources push a body by their shape, not their raw units.
+pub fn normalize_rms(mut x: [f32], target: f32) {
+    let n = x.len()
+    let s: f32 = 0.0
+    for i in 0..n {
+        s += x[i] * x[i]
+    }
+    let rms = (s / maxf(n.to_f32(), 1.0)).sqrt()
+    if rms > 1e-7 {
+        let g = target / rms
+        for i in 0..n {
+            x[i] *= g
+        }
+    }
+}
+
+/// First-order DC blocker (about 11 Hz) so every layer is locally zero-mean: no long offset tails.
+pub fn dc_block(mut x: [f32]) {
+    let r: f32 = 0.9985
+    let xp: f32 = 0.0
+    let yp: f32 = 0.0
+    for i in 0..x.len() {
+        let v = if x[i].is_finite() { x[i] } else { 0.0 }
+        let y = v - xp + r * yp
+        xp = v
+        yp = y
+        x[i] = y
+    }
+}
+
+/// A layer's own distance: a little later, softer, duller, with one low ground reflection.
+fn layer_distance(mut x: [f32], dcv: CV) {
+    if dcv.max() <= 0.02 { return }
+    let n = x.len()
+    let src = x.clone()
+    let res: Vec<f32> = Vec.filled(n, 0.0)
+    let ref_a = 1.0 - (-TAU * 1100.0 / SRF).exp()
+    let air_a: f32 = 1.0
+    let lp: f32 = 0.0
+    let rl: f32 = 0.0
+    for i in 0..n {
+        let t = i.to_f32() / SRF
+        let d = clampf(dcv.at(t), 0.0, 400.0)
+        let delay = d / 343.0 * SRF
+        let refl_delay = delay * 1.55 + 0.011 * SRF
+        if i % 32 == 0 {
+            let fc = 22000.0 / (1.0 + d / 20.0)
+            air_a = 1.0 - (-TAU * fc / SRF).exp()
+        }
+        let xl: f32 = 0.0
+        let rd = i.to_f32() - delay
+        if rd >= 0.0 {
+            let i0 = rd.floor().to_u64()
+            let fr = rd - i0.to_f32()
+            if i0 + 1 < n {
+                xl = src[i0] + (src[i0 + 1] - src[i0]) * fr
+            } else if i0 < n {
+                xl = src[i0]
+            }
+        }
+        if d > 0.05 { lp += air_a * (xl - lp) } else { lp = xl }
+        let gl: f32 = 0.0
+        let rrd = i.to_f32() - refl_delay
+        if rrd >= 0.0 {
+            let j = rrd.floor().to_u64()
+            if j < n { gl = src[j] }
+        }
+        rl += ref_a * (gl - rl)
+        let refl_gain = 0.45 * (1.0 - (-d / 3.0).exp()) * (-d / 70.0).exp()
+        let atten = 1.0 / (1.0 + 0.055 * d)
+        res[i] = atten * (lp + refl_gain * rl)
+    }
+    for i in 0..n { x[i] = res[i] }
+}
+
+fn render_layer(layer: Layer, idx: u64, seed: u64, n_layer_in: u64, vary: f32, mut mixl: [f32], mut mixr: [f32], mut sendl: [f32], mut sendr: [f32], offset: u64, collect: bool, mut stats: Vec<LayerStat>) {
+    let n_layer = n_layer_in
+    // optional layer length: a one-shot event stops after `dur` (plus room for its own distance)
+    let active = if layer.dur > 0.0 {
+        let pad: f32 = 0.0
+        if layer.distance.max() > 0.02 { pad = layer.distance.max() / 343.0 * 1.55 + 0.08 }
+        minf(((layer.dur + pad) * SRF).round(), n_layer.to_f32()).to_u64()
+    } else { n_layer }
+    if active == 0 { return }
+    let ex: Vec<f32> = Vec.filled(active, 0.0)
+    render_exciter(layer.exciter, active, layer.laws, mut Rng.from(seed, idx, 1), vary, mut ex)
+    let out: Vec<f32> = Vec.filled(active, 0.0)
+    let impulse = exciter_is_impulse(layer.exciter)
+    if layer.body is .Some(b) {
+        // continuous sources are normalized to RMS 1 and scaled per body; impulses keep their force units
+        if !impulse { normalize_rms(mut ex, 1.0) }
+        let in_scale = body_scale(b, impulse)
+        render_body(b, ex, layer.laws, mut Rng.from(seed, idx, 2), vary, in_scale, mut out)
+        if layer.laws.couple is .Some(cp) {
+            let out2: Vec<f32> = Vec.filled(active, 0.0)
+            let drive = out.clone()
+            normalize_rms(mut drive, 1.0)
+            render_body(cp.body, drive, layer.laws, mut Rng.from(seed, idx, 3), vary, body_scale(cp.body, false), mut out2)
+            for i in 0..active {
+                let t = i.to_f32() / SRF
+                out[i] += cp.amount.at(t) * out2[i]
+            }
+        }
+    } else {
+        out = ex.clone()
+    }
+    if layer.laws.dirt.max() > 0.0005 {
+        apply_dirt(mut out, layer.laws.dirt, seed ^ idx)
+    }
+    if layer.distance.max() > 0.02 {
+        layer_distance(mut out, layer.distance)
+    }
+    // a bounded one-shot layer ends with a short smooth release so a cut tail never clicks
+    if layer.dur > 0.0 && active > 8 {
+        let fd = minf(active.to_f32(), 0.005 * SRF).to_u64()
+        if fd > 1 {
+            for j in 0..fd {
+                let x = j.to_f32() / fd.to_f32()
+                let g = 0.5 + 0.5 * (PI * x).cos()
+                let i = active - fd + j
+                out[i] *= g * g
+            }
+        }
+    }
+    if collect {
+        let (xr, xp) = buf_levels(ex)
+        let (orr, op) = buf_levels(out)
+        stats.push(LayerStat { ex_rms: xr, ex_peak: xp, out_rms: orr, out_peak: op })
+    }
+
+    // gain (linear, can move) and equal-power pan, into the dry mix and the room-send bus
+    if layer.gain.is_const() && layer.pan.is_const() && layer.send.is_const() {
+        let ang = (clampf(layer.pan.at(0.0), -1.0, 1.0) + 1.0) * (PI * 0.25)
+        let gl = ang.cos() * layer.gain.at(0.0)
+        let gr = ang.sin() * layer.gain.at(0.0)
+        let sd = clampf(layer.send.at(0.0), 0.0, 16.0)
+        for i in 0..active {
+            let vl = gl * out[i]
+            let vr = gr * out[i]
+            mixl[offset + i] += vl
+            mixr[offset + i] += vr
+            sendl[offset + i] += vl * sd
+            sendr[offset + i] += vr * sd
+        }
+    } else {
+        for i in 0..active {
+            let t = i.to_f32() / SRF
+            let ang = (clampf(layer.pan.at(t), -1.0, 1.0) + 1.0) * (PI * 0.25)
+            let g = layer.gain.at(t)
+            let sd = clampf(layer.send.at(t), 0.0, 16.0)
+            let v = g * out[i]
+            let vl = ang.cos() * v
+            let vr = ang.sin() * v
+            mixl[offset + i] += vl
+            mixr[offset + i] += vr
+            sendl[offset + i] += vl * sd
+            sendr[offset + i] += vr * sd
+        }
+    }
+}
+
+/// Render a whole patch to stereo, mastered to its loudness target. Looped patches are rendered longer
+/// and wrapped into a seamless loop.
+pub fn render_patch(p: Patch, seed_override: Option<u64>, vary_in: f32) -> Stereo {
+    let stats: Vec<LayerStat> = []
+    render_patch_full(p, seed_override, vary_in, false, mut stats)
+}
+
+/// Render without the spell tail (for busy fights): the space tail is switched off.
+pub fn render_patch_dry(p: Patch, seed_override: Option<u64>, vary_in: f32) -> Stereo {
+    let q = p.clone()
+    q.space.decay = CV.const(0.0)
+    // the dry version is the spell's own body as it was before the dark stage (no slow-down, no tail)
+    q.dark = DarkCfg.none()
+    render_patch(q, seed_override, vary_in)
+}
+
+/// Render and also collect each layer's levels.
+pub fn render_patch_stats(p: Patch, seed_override: Option<u64>, vary_in: f32) -> (Stereo, Vec<LayerStat>) {
+    let stats: Vec<LayerStat> = []
+    let st = render_patch_full(p, seed_override, vary_in, true, mut stats)
+    (st, stats)
+}
+
+pub const LOOP_XFADE: u64 = 72000
+
+priv fn lp4(mut x: [f32], cutoff: f32) {
+    if cutoff <= 0.0 { return }
+    let k = 1.0 - (-TAU * cutoff / SRF).exp()
+    let l1: f32 = 0.0
+    let l2: f32 = 0.0
+    let l3: f32 = 0.0
+    let l4: f32 = 0.0
+    for i in 0..x.len() {
+        l1 += k * (x[i] - l1)
+        l2 += k * (l1 - l2)
+        l3 += k * (l2 - l3)
+        l4 += k * (l3 - l4)
+        x[i] = l4
+    }
+}
+
+priv fn render_patch_full(p: Patch, seed_override: Option<u64>, vary_in: f32, collect: bool, mut stats: Vec<LayerStat>) -> Stereo {
+    let seconds = p.seconds
+    let n_out = (seconds * SRF).round().to_u64()
+    let xfade: u64 = if p.looped { LOOP_XFADE } else { 0 }
+    let n = n_out + xfade
+    let seed = if seed_override is .Some(s) { s } else { p.seed }
+    let vary = clampf(vary_in, 0.0, 1.0)
+    let mixl: Vec<f32> = Vec.filled(n, 0.0)
+    let mixr: Vec<f32> = Vec.filled(n, 0.0)
+    let sendl: Vec<f32> = Vec.filled(n, 0.0)
+    let sendr: Vec<f32> = Vec.filled(n, 0.0)
+    // layers marked raw skip the bus dirt: the clean sound beside it
+    let rawl: Vec<f32> = Vec.filled(n, 0.0)
+    let rawr: Vec<f32> = Vec.filled(n, 0.0)
+    let rawsl: Vec<f32> = Vec.filled(n, 0.0)
+    let rawsr: Vec<f32> = Vec.filled(n, 0.0)
+    // layers marked skip_dirt are added after the dirt stage
+    let skipl: Vec<f32> = Vec.filled(n, 0.0)
+    let skipr: Vec<f32> = Vec.filled(n, 0.0)
+    let skipsl: Vec<f32> = Vec.filled(n, 0.0)
+    let skipsr: Vec<f32> = Vec.filled(n, 0.0)
+    let idx: u64 = 0
+    while idx < p.layers.len() {
+        let lay = p.layers[idx]
+        let off = (clampf(lay.at, 0.0, seconds) * SRF).round().to_u64()
+        if lay.vary_at > 0.0 && vary > 0.0 {
+            // the start time moves with vary: each layer by its own draw, within +-vary*vary_at seconds
+            let jr = Rng.from(seed, idx, 9)
+            let j = jr.bip() * vary * lay.vary_at * SRF
+            let o = off.to_f32() + j
+            off = clampf(o, 0.0, (n - 1).to_f32()).to_u64()
+        }
+        if off < n {
+            let len = n - off
+            if lay.skip_dirt && !p.looped {
+                render_layer(lay, idx, seed, len, vary, mut skipl, mut skipr, mut skipsl, mut skipsr, off, collect, mut stats)
+            } else if lay.raw && !p.looped {
+                render_layer(lay, idx, seed, len, vary, mut rawl, mut rawr, mut rawsl, mut rawsr, off, collect, mut stats)
+            } else {
+                render_layer(lay, idx, seed, len, vary, mut mixl, mut mixr, mut sendl, mut sendr, off, collect, mut stats)
+            }
+        }
+        idx += 1
+    }
+    for i in 0..n {
+        mixl[i] += rawl[i]
+        mixr[i] += rawr[i]
+        sendl[i] += rawsl[i]
+        sendr[i] += rawsr[i]
+    }
+    // bus dirt: the whole dry mix grinds together through one lopsided stop, with a little clean beside it
+    if p.dirt.max() > 0.0005 && !p.looped {
+        let cl = mixl.clone()
+        let cr = mixr.clone()
+        let csl = sendl.clone()
+        let csr = sendr.clone()
+        apply_dirt(mut mixl, p.dirt, seed ^ 0x51)
+        apply_dirt(mut mixr, p.dirt, seed ^ 0x52)
+        apply_dirt(mut sendl, p.dirt, seed ^ 0x51)
+        apply_dirt(mut sendr, p.dirt, seed ^ 0x52)
+        if p.dirt_clean > 0.0 {
+            for i in 0..n {
+                mixl[i] += p.dirt_clean * cl[i]
+                mixr[i] += p.dirt_clean * cr[i]
+                sendl[i] += p.dirt_clean * csl[i]
+                sendr[i] += p.dirt_clean * csr[i]
+            }
+        }
+    }
+    if !p.looped {
+        for i in 0..n {
+            mixl[i] += skipl[i]
+            mixr[i] += skipr[i]
+            sendl[i] += skipsl[i]
+            sendr[i] += skipsr[i]
+        }
+    }
+    // an optional steep top cut on the whole mix (4 one-pole low-passes, 24 dB per octave in the far top)
+    if p.lowpass > 0.0 {
+        lp4(mut mixl, p.lowpass)
+        lp4(mut mixr, p.lowpass)
+        lp4(mut sendl, p.lowpass)
+        lp4(mut sendr, p.lowpass)
+    }
+    let dry = Stereo { left: mixl, right: mixr }
+    let send = Stereo { left: sendl, right: sendr }
+    let st = if p.looped { apply_space_split_loop(dry, send, p.space, seconds) } else { apply_space_split(dry, send, p.space, seconds) }
+    if p.looped {
+        let st2 = if p.loop_xfade { loopify_xfade(st, n_out) } else { loopify(st, n_out) }
+        master_loud_loop(mut st2, p.lufs)
+        return st2
+    }
+    let st2 = apply_dark(st, p.dark)
+    master_loud(mut st2, p.lufs)
+    st2
+}

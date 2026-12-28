@@ -1,0 +1,5 @@
+Package {
+    name: "players"
+    caps: []
+    deps: [Dep { name: "audio", source: .Path { path: "audio" }, caps: [] }, Dep { name: "audio.sfx", source: .Path { path: "audio/sfx" }, caps: [] }]
+}

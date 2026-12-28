@@ -1,0 +1,253 @@
+/// The goth look, in one place: every colour, hairline and type face the page and the canvases draw with. The
+/// canvases are handed the same numbers as JSON by `palette()` (a `synth.Call.Look` at boot), so the Blood UI and the
+/// drawings on the canvases cannot drift apart. A chapel at night: black with a breath of violet, oxblood candle light
+/// at the foot, stained glass for the instruments, Grenze Gotisch for names, Inter and mono for small text.
+namespace sinew
+
+// ---- colours ------------------------------------------------------------------------------------------------------
+/// Black with a breath of violet: the page.
+pub const GROUND: u32 = 0x070609u32
+/// Panels: near-black, a touch warm.
+pub const PANEL: u32 = 0x0c0a0eu32
+/// Wells inside panels: the editor's field, key slots.
+pub const PANEL_DEEP: u32 = 0x090709u32
+/// Hairline edges of panels, keys and windows (dark lead).
+pub const LEAD: u32 = 0x2a2127u32
+/// Brighter hairlines: dialogs, key outlines.
+pub const LEAD_HI: u32 = 0x4a3a42u32
+/// Text.
+pub const BONE: u32 = 0xe2d9cbu32
+/// Quiet text (5:1 on the panels).
+pub const ASH: u32 = 0x857d78u32
+/// The quietest small labels that still hold 4.5:1 on a panel.
+pub const ASH_DIM: u32 = 0x746c69u32
+/// The title's first word and the main button.
+pub const BLOOD: u32 = 0xc41e2cu32
+/// The candle glow at the foot of the page.
+pub const OXBLOOD: u32 = 0x3a0a12u32
+/// Only for what is alive now: the playhead, a flash on a strand, focus, a loop running.
+pub const CANDLE: u32 = 0xf0b66au32
+/// Words on blood or candle.
+pub const INK_DARK: u32 = 0x140507u32
+
+/// Names the rest of the app was written with, now these colours.
+pub const EMBER: u32 = BLOOD
+pub const GOLD: u32 = BLOOD
+pub const WHITE: u32 = BONE
+pub const TEXT: u32 = BONE
+pub const GREY: u32 = ASH
+pub const DIM: u32 = ASH_DIM
+pub const FAINT: u32 = 0x4a4145u32
+pub const EDGE: u32 = LEAD
+pub const EDGE_HI: u32 = LEAD_HI
+
+/// The twelve stained-glass colours as six hex digits: the swatches a new instrument from a sound chooses from.
+pub const PALETTE_HEX: [str; 12] = ["8fa3c4", "b23a48", "b5583a", "5f9c86", "8b6bb8", "c2a14d", "a8703c", "7f8f4e", "6f93a8", "b9a68c", "9e2233", "3f7f86"]
+
+/// The display face (Grenze Gotisch, OFL), for the title, scene names and instrument names, written as they come.
+pub const DISPLAY: str = "Grenze Gotisch"
+/// Hairline width.
+pub const HAIR: f32 = 1.0
+/// Panels are a touch translucent, so the candle light at the foot of the page warms what stands low on it.
+pub const PANEL_ALPHA: f32 = 0.8
+
+/// What the canvases draw with: the same numbers, as JSON.
+pub fn palette() -> str {
+    let s = "{\"ground\":\"070609\",\"panel\":\"0c0a0e\",\"panelDeep\":\"090709\",\"lead\":\"2a2127\",\"leadHi\":\"4a3a42\",\"bone\":\"e2d9cb\",\"ash\":\"857d78\",\"ashDim\":\"746c69\",\"blood\":\"c41e2c\",\"oxblood\":\"3a0a12\",\"candle\":\"f0b66a\",\"inkDark\":\"140507\",\"display\":\"Grenze Gotisch\",\"hair\":1.0,\"glass\":["
+    for i in 0..COUNT {
+        if i > 0u64 { s.push(",") }
+        let fresh = "\"${inst_hex(i)}\"" 
+        s.push(fresh)
+    }
+    s.push("],\"inst\":[")
+    for i in 0..COUNT {
+        if i > 0u64 { s.push(",") }
+        let it = inst(i)
+        let head = "{\"id\":\"${it.id}\",\"name\":\"${it.name}\",\"glass\":\"${it.hex}\",\"range\":\"${it.range}\",\"controls\":["
+        s.push(head)
+        for k in 0..control_count(i) {
+            if k > 0u64 { s.push(",") }
+            let c = if k == 0u64 { it.c0 } else if k == 1u64 { it.c1 } else { it.c2 }
+            let one = "{\"name\":\"${c.name}\",\"lo\":\"${c.lo}\",\"mid\":\"${c.mid}\",\"hi\":\"${c.hi}\",\"v\":0.5}"
+            s.push(one)
+        }
+        s.push("],\"pads\":[")
+        for p in 0..it.pads.count {
+            if p > 0u64 { s.push(",") }
+            let pd = "{\"key\":${it.pads.keys[p]},\"hint\":\"${it.pads.hints[p]}\",\"name\":\"${it.pads.names[p]}\",\"note\":${it.pads.notes[p]}}"
+            s.push(pd)
+        }
+        s.push("]}")
+    }
+    s.push("]}")
+    s
+}
+
+/// A colour from 0xRRGGBB and an opacity.
+pub fn rgb(hex: u32, a: f32 = 1.0) -> ui.Color { ui.Color.from_rgb(hex, a) }
+
+/// Instrument `i`'s glass colour.
+pub fn glass(i: u64, a: f32 = 1.0) -> ui.Color { rgb(inst_glass(i), a) }
+
+/// A colour mixed toward another, 0xRRGGBB.
+pub fn mix_u32(a: u32, b: u32, t: f32) -> u32 {
+    let k = ui.clamp01(t)
+    let ar = ((a >> 16u32) & 255u32).to_f32()
+    let ag = ((a >> 8u32) & 255u32).to_f32()
+    let ab = (a & 255u32).to_f32()
+    let br = ((b >> 16u32) & 255u32).to_f32()
+    let bg = ((b >> 8u32) & 255u32).to_f32()
+    let bb = (b & 255u32).to_f32()
+    let r = (ar + (br - ar) * k + 0.5).floor().to_u32() & 255u32
+    let g = (ag + (bg - ag) * k + 0.5).floor().to_u32() & 255u32
+    let bl = (ab + (bb - ab) * k + 0.5).floor().to_u32() & 255u32
+    (r << 16u32) | (g << 8u32) | bl
+}
+
+/// A colour brought down to dusty stained glass (as the timeline draws scene colours): mixed a little toward ash.
+pub fn glass_dust(hex: u32) -> u32 { mix_u32(hex, ASH, 0.30) }
+
+/// A scene's colour as a Colour, at opacity `a`. It is taken down to the dusty glass of the instruments, so a scene
+/// colour written brighter than the twelve still sits with them.
+pub fn scene_color(sc: SceneInfo, a: f32 = 1.0) -> ui.Color {
+    if sc.color == "" { return rgb(ASH, a) }
+    rgb(glass_dust(hex_u32(sc.color)), a)
+}
+
+// ---- type ---------------------------------------------------------------------------------------------------------
+
+/// Display words (Grenze Gotisch, weight 700) as written: "Hearthglow", never capitals.
+pub fn display<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, pt: f32, color: ui.Color, tracking: f32 = 0.0) {
+    let font = e.type_of(vein.family(DISPLAY), e.pt(pt), ui.FACE_BOLD, .Left).tracked(tracking)
+    v.text(key, words, v.style(ui.Style { font, color: .Some(color), pad: ui.Insets.zero() }))
+}
+
+/// Display words on one line: made smaller to fit, then cut with "…".
+pub fn display1<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, pt: f32, color: ui.Color, tracking: f32 = 0.0) {
+    let base = e.type_of(vein.family(DISPLAY), e.pt(pt), ui.FACE_BOLD, .Left).tracked(tracking)
+    let font = ui.Font { max_lines: 1u8, min_scale: 70u8, ..base }
+    v.text(key, words, v.style(ui.Style { font, color: .Some(color), pad: ui.Insets.zero() }))
+}
+
+/// Sans words (Inter) at `pt`, `weight`, `color`, with tracking.
+pub fn caps<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, pt: f32, weight: u8, color: ui.Color, tracking: f32 = 0.0) {
+    let font = e.type_at(e.pt(pt), weight, .Left).tracked(tracking)
+    v.text(key, words, v.style(ui.Style { font, color: .Some(color), pad: ui.Insets.zero() }))
+}
+
+/// The same, kept on one line: made smaller, then cut with "…", never wrapped.
+pub fn caps1<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, pt: f32, weight: u8, color: ui.Color, tracking: f32 = 0.0) {
+    let base = e.type_at(e.pt(pt), weight, .Left).tracked(tracking)
+    let font = ui.Font { max_lines: 1u8, min_scale: 72u8, ..base }
+    v.text(key, words, v.style(ui.Style { font, color: .Some(color), pad: ui.Insets.zero() }))
+}
+
+/// Monospaced words at `pt`, as the desk's small labels are set.
+pub fn mono<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, pt: f32, weight: u8, color: ui.Color, tracking: f32 = 0.0) {
+    let font = e.type_of(.Mono, e.pt(pt), weight, .Left).tracked(tracking)
+    v.text(key, words, v.style(ui.Style { font, color: .Some(color), pad: ui.Insets.zero() }))
+}
+
+/// Mono words on one line, cut with "…" if they do not fit.
+pub fn mono1<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, pt: f32, weight: u8, color: ui.Color, tracking: f32 = 0.0) {
+    let base = e.type_of(.Mono, e.pt(pt), weight, .Left).tracked(tracking)
+    let font = ui.Font { max_lines: 1u8, min_scale: 72u8, ..base }
+    v.text(key, words, v.style(ui.Style { font, color: .Some(color), pad: ui.Insets.zero() }))
+}
+
+// ---- grounds, panels, keys -----------------------------------------------------------------------------------------
+
+/// A flat fill, square cornered.
+pub fn fill<Msg>(mut v: ui.View<Msg>, color: ui.Color, radius: f32 = 0.0) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(color), radius, corners: .Rounded, pad: ui.Insets.zero(), transition: .Snap })
+}
+
+/// The ground of a panel: PANEL, a hairline of lead, square corners.
+pub fn panel<Msg>(mut v: ui.View<Msg>, pad: ui.Insets, radius: f32 = 0.0) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(rgb(PANEL, PANEL_ALPHA)), radius, corners: .Rounded, border_w: HAIR, border: .Some(rgb(LEAD)), pad, transition: .Snap })
+}
+
+/// The same panel with an edge of its own colour.
+pub fn panel_edge<Msg>(mut v: ui.View<Msg>, pad: ui.Insets, radius: f32, edge: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(rgb(PANEL, PANEL_ALPHA)), radius, corners: .Rounded, border_w: HAIR, border: .Some(edge), pad, transition: .Snap })
+}
+
+/// The ground of a dialog: PANEL, a hairline of brighter lead, square corners, and a deep shadow.
+pub fn dialog<Msg>(mut v: ui.View<Msg>, pad: ui.Insets, edge: ui.Color) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(rgb(PANEL, 0.97)), radius: 0.0, corners: .Rounded, border_w: HAIR, border: .Some(edge), pad,
+        shadow_blur: 48.0, shadow_dy: 16.0, shadow_alpha: 0.6, transition: .Snap,
+    })
+}
+
+/// A small key of the desk.
+pub struct Pill {
+    pub h: f32 = 32.0
+    pub pad_x: f32 = 14.0
+    pub pt: f32 = 10.5
+    pub weight: u8 = 2u8
+    pub tracking: f32 = 1.0
+    pub bg: u32 = 0x120e12u32
+    pub bg_a: f32 = 1.0
+    pub edge: u32 = LEAD_HI
+    pub edge_a: f32 = 1.0
+    pub ink: u32 = BONE
+    /// The main button: blood red with bone words.
+    pub gold: bool = false
+    /// Filled with its glass colour, words in ink.
+    pub lit: u32 = 0u32
+    pub radius: f32 = 2.0
+}
+
+/// A key of the desk's own: its visible label is decorative, its words are what a screen reader and a test hear.
+@inline
+pub fn pill<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, label: str, move msg: Msg, spec: Pill) {
+    let filled = spec.gold || spec.lit != 0u32
+    let bg = if spec.gold { BLOOD } else if spec.lit != 0u32 { spec.lit } else { spec.bg }
+    let ink = spec.ink
+    let st = v.style(ui.Style {
+        bg: .Some(rgb(bg, spec.bg_a)), radius: spec.radius, corners: .Rounded,
+        border_w: if spec.edge_a > 0.0 && !filled { HAIR } else { 0.0 }, border: .Some(rgb(spec.edge, spec.edge_a)),
+        pad: ui.Insets.zero(), transition: .Snap,
+    })
+    let b = ui.Box { w: .Hug, h: .Fixed(spec.h), align: .Center, justify: .Center, style: st }
+    vein.bare.press(mut v, e, key, words, b, move msg, vein.bare.PressSpec { give: 0.04, lit: .Some(rgb(0xffffffu32, if filled { 0.1 } else { 0.06 })) }) { mut v, move _s =>
+        v.col("row", ui.Box { w: .Hug, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.xy(spec.pad_x, 0.0) }) { mut v =>
+            v.decorative()
+            let font = e.type_at(e.pt(spec.pt), spec.weight, .Left).tracked(spec.tracking)
+            v.text("t", label, v.style(ui.Style { font, color: .Some(rgb(ink, 1.0)), pad: ui.Insets.zero() }))
+        }
+    }
+}
+
+/// The title in Grenze Gotisch, written as it comes, first word in blood red and the rest in bone. One line.
+pub fn title_line<Msg>(mut v: ui.View<Msg>, e: vein.Env, title: str, pt: f32) {
+    let (first, rest) = split_first(title)
+    let base = e.type_of(vein.family(DISPLAY), e.pt(pt), ui.FACE_BOLD, .Left).tracked(pt * 0.004)
+    let font = ui.Font { max_lines: 1u8, min_scale: 62u8, ..base }
+    v.row("title", ui.Box { w: .Hug, h: .Hug, gap: pt * 0.22, align: .End }) { mut v =>
+        v.text("first", first, v.style(ui.Style { font, color: .Some(rgb(BLOOD)), pad: ui.Insets.zero() }))
+        if rest != "" {
+            v.text("rest", rest, v.style(ui.Style { font, color: .Some(rgb(BONE)), pad: ui.Insets.zero() }))
+        }
+    }
+}
+
+/// "Night Watch" -> ("Night", "Watch").
+pub fn split_first(text: str) -> (str, str) {
+    let whole = text.trim().clone()
+    for i in 0..whole.len() {
+        if whole.byte(i) == 32u8 {
+            let head = whole[0..i].clone()
+            let tail = whole[i + 1u64..whole.len()].clone()
+            return (head, tail.trim().clone())
+        }
+    }
+    (whole, "")
+}
+
+/// How far a length divides a wider one, 0 to 1.
+pub fn share(part: f64, whole: f64) -> f32 {
+    if whole <= 0.0 { return 0.0 }
+    ui.clamp01((part / whole).to_f32())
+}

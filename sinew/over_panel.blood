@@ -1,0 +1,436 @@
+/// The instrument panel: click a stem card to open it. A playable keyboard (or pads for the drums) that also answers
+/// the computer keys, the instrument's own controls, its level, mute, solo, and looping the scene it plays in. Dressed
+/// in the same goth look as the desk: near-black panels, hairline lead, glass colours, candle for what is alive now.
+namespace sinew
+
+/// Keys of the two octaves C4..E5 (MIDI 60..76): their names, computer keys and MIDI numbers.
+pub const WHITE_NAME: [str; 10] = ["C4", "D4", "E4", "F4", "G4", "A4", "B4", "C5", "D5", "E5"]
+pub const WHITE_HINT: [str; 10] = ["A", "S", "D", "F", "G", "H", "J", "K", "L", ";"]
+pub const WHITE_KEY: [u32; 10] = [97u32, 115u32, 100u32, 102u32, 103u32, 104u32, 106u32, 107u32, 108u32, 59u32]
+pub const WHITE_MIDI: [i64; 10] = [60, 62, 64, 65, 67, 69, 71, 72, 74, 76]
+pub const BLACK_NAME: [str; 7] = ["C#4", "D#4", "F#4", "G#4", "A#4", "C#5", "D#5"]
+pub const BLACK_HINT: [str; 7] = ["W", "E", "T", "Y", "U", "O", "P"]
+pub const BLACK_KEY: [u32; 7] = [119u32, 101u32, 116u32, 121u32, 117u32, 111u32, 112u32]
+pub const BLACK_MIDI: [i64; 7] = [61, 63, 66, 68, 70, 73, 75]
+/// A black key sits between white key `n` and `n + 1`.
+pub const BLACK_AFTER: [u64; 7] = [0u64, 1u64, 3u64, 4u64, 5u64, 7u64, 8u64]
+
+/// The whole instrument layer, drawn over the desk when a card is open.
+@inline
+pub fn instrument_layer(s: App, mut v: ui.View<Msg>, e: vein.Env, w: f32, h: f32) {
+    if s.panel < 0 || s.panel >= COUNT.to_i64() + s.meta.caps.len().to_i64() { return }
+    let inst = s.panel.to_u64()
+    let wide = w >= 760.0
+    let hex = hex_u32(s.slot_hex(inst))
+    let col = rgb(hex)
+    let pw = std.num.min<f32>(if wide { 900.0 } else { w - 16.0 }, w - 16.0)
+    let edge = rgb(mix_u32(LEAD_HI, hex, 0.55))
+    let st = dialog(mut v, ui.Insets { left: if wide { 26.0 } else { 14.0 }, top: 18.0, right: if wide { 26.0 } else { 14.0 }, bottom: 20.0 }, edge)
+    v.stack("instrument-layer", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, bg: .Some(rgb(0x030203u32, 0.84)), pad: ui.Insets.zero(), transition: .Snap }) }) { mut v =>
+        v.col("around", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(if wide { 24.0 } else { 8.0 }) }) { mut v =>
+            v.col("instrument", ui.Box { w: .Fixed(pw), h: .Hug, gap: if wide { 14.0 } else { 10.0 }, style: st }) { mut v =>
+                // Escape closes the panel; the computer keys play its notes; undo and redo work here too.
+                vein.bare.shortcut(mut v, "escape", Msg.ClosePanel)
+                vein.bare.shortcut(mut v, "cmd+z", Msg.Undo)
+                vein.bare.shortcut(mut v, "cmd+shift+z", Msg.Redo)
+                if !(inst < COUNT && is_pads(inst)) {
+                    // Z and X shift the keys down and up an octave, inside the instrument's range.
+                    v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods {}, Msg.PanelOctave(-1))
+                    v.key(ui.KeyIn.Char { ch: 120u32 }, ui.Mods {}, Msg.PanelOctave(1))
+                }
+                let sc = s.scene_now()
+                panel_head(s, mut v, e, inst, col, wide, sc)
+                // The instrument's own strand, large, across the panel's top: playing a key makes it swing. (On a
+                // phone the panel has no room for it and the keys come straight under the name.)
+                if wide {
+                    v.col("strand-box", ui.Box { w: .Fill, h: .Fixed(58.0), style: v.style(ui.Style { pad: ui.Insets.zero() }) }) { mut v =>
+                        native.show(mut v, "strand", synth.View.Strand { instrument: inst.to_i64(), color: hex6(hex) }, .Fill, .Fill, 0.0) { ev => .Some(.Heard(ev)) }
+                    }
+                }
+                panel_keys(s, mut v, e, inst, col, hex, wide, pw)
+                panel_controls(s, mut v, e, inst, col, wide)
+                panel_foot(s, mut v, e, inst, col, wide)
+            }
+        }
+    }
+}
+
+/// The panel's head: the instrument's name as written, in Grenze Gotisch, how it plays in this scene, and Close.
+pub fn panel_head(s: App, mut v: ui.View<Msg>, e: vein.Env, inst: u64, col: ui.Color, wide: bool, sc: SceneInfo) {
+    v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+        // A small diamond of the instrument's glass beside its name.
+        v.rect("dot", ui.Box { w: .Fixed(9.0), h: .Fixed(9.0), style: v.style(ui.Style { bg: .Some(col), rotation: 45.0, pad: ui.Insets.zero() }) })
+        v.col("titles", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            display1(mut v, e, "name", if inst < COUNT { inst_name(inst) } else { s.slot_name(inst) }, if wide { 31.0 } else { 26.0 }, rgb(BONE), 0.2)
+            if inst < COUNT {
+                caps1(mut v, e, "how", "${stem_words(sc, inst)}  ·  ${control_notes(s, inst)}", 10.5, ui.FACE_MEDIUM, col.with_alpha(0.98), 0.2)
+            } else {
+                let what = if s.cap_kind == "held" { "HELD  ·  SIZE, ATTACK, RELEASE, VIBRATO, DIRT" } else { "STRUCK  ·  SIZE, MATERIAL, HARDNESS, STRIKE PLACE, DIRT" }
+                caps1(mut v, e, "how", "LEARNED FROM A SOUND  ·  $what  ·  KEYS ${midi_name(s.key_base)}–${midi_name(s.key_base + 16i64)}", if wide { 10.5 } else { 8.8 }, ui.FACE_MEDIUM, col.with_alpha(0.98), 0.2)
+            }
+        }
+        pill(mut v, e, "close", "Close", "CLOSE", Msg.ClosePanel, Pill { h: 30.0, pad_x: 15.0, pt: 10.0, tracking: 0.9, bg: 0x120e12, edge: LEAD_HI, ink: BONE })
+    }
+}
+
+/// The register of an instrument, as a quiet hint on the panel's head: the keys where they stand now.
+pub fn control_notes(s: App, inst: u64) -> str {
+    if inst >= COUNT { return "keys ${midi_name(s.key_base)}–${midi_name(s.key_base + 16i64)}" }
+    if is_pads(inst) { return "pads on A S D F" }
+    let keys = "keys ${midi_name(s.key_base)}–${midi_name(s.key_base + 16i64)}"
+    if inst_id(inst) == "waterphone" { "$keys · bowed cymbal on C" } else { keys }
+}
+
+/// The keyboard or pads, with the computer keys that play them live while the panel is open; keys light in the
+/// instrument's glass while they sound. Under them, Record and the grid.
+pub fn panel_keys(s: App, mut v: ui.View<Msg>, e: vein.Env, inst: u64, col: ui.Color, hex: u32, wide: bool, pw: f32) {
+    if inst < COUNT && is_pads(inst) {
+        v.row("pads", ui.Box { w: .Fill, h: .Fixed(if wide { 112.0 } else { 100.0 }), gap: 8.0 }) { mut v =>
+            for i in 0..pad_count(inst) {
+                let midi = pad_midi(inst, i)
+                let name = pad_name(inst, i)
+                let lit = s.lit_note == midi && s.lit_gen > 0u64
+                let key = "pad$i"
+                v.key(ui.KeyIn.Char { ch: pad_key(inst, i) }, ui.Mods {}, Msg.PlayNote(midi))
+                let bg = if lit { mix_u32(hex, BONE, 0.40) } else { mix_u32(PANEL_DEEP, hex, 0.16) }
+                let pst = v.style(ui.Style { bg: .Some(rgb(bg)), radius: 0.0, corners: .Rounded, border_w: HAIR, border: .Some(rgb(mix_u32(hex, BONE, if lit { 0.3 } else { 0.0 }), if lit { 0.95 } else { 0.6 })), pad: ui.Insets.zero(), transition: .Snap })
+                vein.bare.press(mut v, e, key, name, ui.Box { w: .Fill, h: .Fill, style: pst }, Msg.PlayNote(midi), vein.bare.PressSpec { give: 0.03, lit: .Some(rgb(mix_u32(hex, BONE, 0.40))) }) { mut v, move _p =>
+                    v.col("rows", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 4.0 }) { mut v =>
+                        v.decorative()
+                        display(mut v, e, "nm", name, if wide { 22.0 } else { 18.0 }, if lit { rgb(INK_DARK) } else { rgb(BONE) }, 0.2)
+                        mono(mut v, e, "hint", "${pad_hint(inst, i)}  ·  NOTE $midi", if wide { 9.0 } else { 8.0 }, ui.FACE_MEDIUM, if lit { rgb(INK_DARK) } else { col.with_alpha(0.95) }, 0.7)
+                    }
+                }
+            }
+        }
+        panel_record(s, mut v, e, inst, hex, wide, pw)
+        return
+    }
+    // The keyboard takes the panel's whole width: ten keys and the nine hairline gaps between them. The keys go from
+    // the C of the chosen octave up to E, and Z / X move that octave inside the instrument's range.
+    let b = s.key_bounds()
+    let base = s.key_base
+    let inner = if wide { pw - 52.0 } else { pw - 28.0 }
+    let kw = (inner - 9.0) / 10.0
+    let kh = if wide { 136.0 } else { 108.0 }
+    v.col("keyswrap", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 9.0 }) { mut v =>
+        v.stack("keys", ui.Box { w: .Fixed(inner), h: .Fixed(kh) }) { mut v =>
+            v.row("whites", ui.Box { w: .Fill, h: .Fill, gap: 1.0 }) { mut v =>
+                for i in 0..10u64 {
+                    let midi = base + WHITE_STEP[i]
+                    let on = midi >= b.lo && midi <= b.hi
+                    white_key(mut v, e, i, hex, wide, kh, s.lit_note == midi && s.lit_gen > 0u64, midi, on)
+                }
+            }
+            for i in 0..7u64 {
+                let midi = base + BLACK_STEP[i]
+                let on = midi >= b.lo && midi <= b.hi
+                let lit = s.lit_note == midi && s.lit_gen > 0u64
+                v.col_at("black", i, ui.Box { w: .Fixed(kw * 0.62), h: .Fixed(kh * 0.6) }) { mut v =>
+                    v.shift((BLACK_AFTER[i].to_f32() + 1.0) * (kw + 1.0) - kw * 0.31, 0.0)
+                    black_key(mut v, e, i, hex, wide, lit, midi, on)
+                }
+            }
+            for i in 0..10u64 {
+                let midi = base + WHITE_STEP[i]
+                if midi >= b.lo && midi <= b.hi { v.key(ui.KeyIn.Char { ch: WHITE_KEY[i] }, ui.Mods {}, Msg.PlayNote(midi)) }
+            }
+            for i in 0..7u64 {
+                let midi = base + BLACK_STEP[i]
+                if midi >= b.lo && midi <= b.hi { v.key(ui.KeyIn.Char { ch: BLACK_KEY[i] }, ui.Mods {}, Msg.PlayNote(midi)) }
+            }
+        }
+        // The octave shift: two small keys (Z and X too), the keys' range, and the instrument's range (or the home key).
+        v.row("octave", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            if base > b.min_base {
+                pill(mut v, e, "oct-down", "Octave down (Z)", "Z · OCT −", Msg.PanelOctave(-1), Pill { h: 28.0, pad_x: 9.0, pt: 9.5, tracking: 0.6, bg: 0x120e12, edge: LEAD_HI, ink: BONE })
+            } else {
+                mono1(mut v, e, "oct-down-off", "Z · OCT −", 8.5, ui.FACE_BOLD, rgb(ASH_DIM), 0.6)
+            }
+            mono1(mut v, e, "keys-range", "KEYS ${midi_name(base)}–${midi_name(base + 16i64)}", if wide { 9.0 } else { 8.0 }, ui.FACE_BOLD, rgb(ASH), 0.6)
+            if inst < COUNT {
+                caps1(mut v, e, "range-text", "· RANGE ${inst_range(inst)}", if wide { 8.5 } else { 7.5 }, ui.FACE_MEDIUM, rgb(ASH_DIM), 0.5)
+            } else {
+                caps1(mut v, e, "range-text", "· ${s.cap_home_text(inst)}", if wide { 8.5 } else { 7.5 }, ui.FACE_MEDIUM, rgb(ASH_DIM), 0.5)
+            }
+            vein.spacer(mut v)
+            if base < b.max_base {
+                pill(mut v, e, "oct-up", "Octave up (X)", "X · OCT +", Msg.PanelOctave(1), Pill { h: 28.0, pad_x: 9.0, pt: 9.5, tracking: 0.6, bg: 0x120e12, edge: LEAD_HI, ink: BONE })
+            } else {
+                mono1(mut v, e, "oct-up-off", "X · OCT +", 8.5, ui.FACE_BOLD, rgb(ASH_DIM), 0.6)
+            }
+        }
+        if inst < COUNT && inst_id(inst) == "waterphone" {
+            v.key(ui.KeyIn.Char { ch: 99u32 }, ui.Mods {}, Msg.PlayNote(49))
+            let lit = s.lit_note == 49 && s.lit_gen > 0u64
+            if lit {
+                pill(mut v, e, "cymbal", "Bowed cymbal", "BOWED CYMBAL  ·  C", Msg.PlayNote(49), Pill { h: 30.0, pad_x: 14.0, pt: 10.0, tracking: 1.0, lit: mix_u32(hex, BONE, 0.40), ink: INK_DARK, edge_a: 0.0 })
+            } else {
+                pill(mut v, e, "cymbal", "Bowed cymbal", "BOWED CYMBAL  ·  C", Msg.PlayNote(49), Pill { h: 30.0, pad_x: 14.0, pt: 10.0, tracking: 1.0, bg: mix_u32(0x141014, hex, 0.22), edge: hex, edge_a: 0.7, ink: BONE })
+            }
+        }
+    }
+    panel_record(s, mut v, e, inst, hex, wide, pw)
+}
+
+/// Record and the grid: a take puts the keys played into the scene being played, in time with it, as notes of the
+/// score; one take is one step of undo. Grid: off, an eighth, or a sixteenth.
+@inline
+pub fn panel_record(s: App, mut v: ui.View<Msg>, e: vein.Env, inst: u64, hex: u32, wide: bool, pw: f32) {
+    let _ = (inst, pw)
+    let hot = mix_u32(hex, BONE, 0.40)
+    v.row("record", ui.Box { w: .Fill, h: .Hug, gap: if wide { 8.0 } else { 6.0 }, align: .Center }) { mut v =>
+        if s.recording {
+            pill(mut v, e, "record", "Stop recording", "STOP · REC", Msg.ToggleRecord, Pill { h: 30.0, pad_x: 12.0, pt: 9.5, tracking: 0.9, lit: BLOOD, ink: BONE, edge_a: 0.0 })
+            mono(mut v, e, "rec-now", "${s.rec_count} ${if s.rec_count == 1u64 { "NOTE" } else { "NOTES" }}", 9.5, ui.FACE_BOLD, rgb(CANDLE), 0.7)
+        } else {
+            pill(mut v, e, "record", "Record", "RECORD", Msg.ToggleRecord, Pill { h: 30.0, pad_x: 12.0, pt: 9.5, tracking: 0.9, bg: 0x120e12, edge: mix_u32(hex, LEAD_HI, 0.4), edge_a: 0.9, ink: BONE })
+        }
+        mono1(mut v, e, "grid-lab", "GRID", if wide { 9.0 } else { 8.0 }, ui.FACE_BOLD, rgb(ASH), 0.6)
+        grid_key(s, mut v, e, 0u8, "OFF", "Grid off", hot)
+        grid_key(s, mut v, e, 1u8, "1/8", "Grid 1/8", hot)
+        grid_key(s, mut v, e, 2u8, "1/16", "Grid 1/16", hot)
+        if wide {
+            vein.spacer(mut v)
+            if s.recording {
+                caps1(mut v, e, "hint", "PLAY THE KEYS · NOTES GO INTO THE SCENE PLAYING NOW", 9.0, ui.FACE_MEDIUM, rgb(CANDLE), 0.6)
+            } else {
+                caps1(mut v, e, "hint", "RECORD PUTS THE KEYS PLAYED INTO THE SCENE AS NOTES · ONE TAKE IS ONE UNDO", 9.0, ui.FACE_MEDIUM, rgb(ASH), 0.4)
+            }
+        }
+    }
+}
+
+/// One grid choice key.
+@inline
+pub fn grid_key(s: App, mut v: ui.View<Msg>, e: vein.Env, g: u8, label: str, words: str, hot: u32) {
+    if s.rec_grid == g {
+        pill(mut v, e, "grid$g", words, label, Msg.RecordGrid(g), Pill { h: 26.0, pad_x: 9.0, pt: 8.5, tracking: 0.7, lit: hot, ink: INK_DARK, edge_a: 0.0 })
+    } else {
+        pill(mut v, e, "grid$g", words, label, Msg.RecordGrid(g), Pill { h: 26.0, pad_x: 9.0, pt: 8.5, tracking: 0.7, bg: 0x120e12, edge: LEAD_HI, ink: ASH })
+    }
+}
+
+/// The semitone steps of the ten white and seven black keys above a C.
+pub const WHITE_STEP: [i64; 10] = [0, 2, 4, 5, 7, 9, 11, 12, 14, 16]
+pub const BLACK_STEP: [i64; 7] = [1, 3, 6, 8, 10, 13, 15]
+
+/// One white key: "Note C4" to a screen reader, its computer key printed over the note name. Bone-ivory, square.
+/// A key outside the instrument's range is drawn dim and does nothing.
+@inline
+pub fn white_key(mut v: ui.View<Msg>, e: vein.Env, i: u64, hex: u32, wide: bool, kh: f32, lit: bool, midi: i64, on: bool) {
+    let name = midi_name(midi)
+    let key = "white$i"
+    // A shade darker than bone so the keys sit under the panel's light; lit in the instrument's glass while sounding.
+    let plain = if on { mix_u32(0xa89b89u32, hex, 0.08) } else { 0x2a2628u32 }
+    let hot = mix_u32(hex, BONE, 0.42)
+    let bg = if lit { hot } else { plain }
+    let st = v.style(ui.Style { bg: .Some(rgb(bg)), radius: 1.0, corners: .Rounded, border_w: HAIR, border: .Some(rgb(if lit { mix_u32(hex, BONE, 0.2) } else if on { 0x070506 } else { 0x1a1719 })), pad: ui.Insets.zero(), transition: .Snap })
+    if on {
+        vein.bare.press(mut v, e, key, "Note $name", ui.Box { w: .Fill, h: .Fixed(kh), style: st }, Msg.PlayNote(midi), vein.bare.PressSpec { give: 0.025, lit: .Some(rgb(hot)) }) { mut v, move _p =>
+            v.col("rows", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, gap: 1.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 7.0 } }) { mut v =>
+                v.decorative()
+                caps(mut v, e, "k", WHITE_HINT[i], if wide { 11.0 } else { 8.5 }, ui.FACE_BOLD, rgb(if lit { INK_DARK } else { 0x2a1f1d }), 0.2)
+                mono(mut v, e, "n", name, if wide { 7.5 } else { 6.5 }, ui.FACE_MEDIUM, rgb(if lit { INK_DARK } else { 0x453a36 }), 0.2)
+            }
+        }
+    } else {
+        v.col(key, ui.Box { w: .Fill, h: .Fixed(kh), style: st }) { mut v =>
+            v.decorative()
+            v.col("rows", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, gap: 1.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 7.0 } }) { mut v =>
+                v.decorative()
+                caps(mut v, e, "k", WHITE_HINT[i], if wide { 11.0 } else { 8.5 }, ui.FACE_BOLD, rgb(0x4a4145u32), 0.2)
+                mono(mut v, e, "n", name, if wide { 7.5 } else { 6.5 }, ui.FACE_MEDIUM, rgb(0x4a4145u32), 0.2)
+            }
+        }
+    }
+}
+
+/// One black key: dark lead, bone hint. A key outside the instrument's range is drawn dim and does nothing.
+@inline
+pub fn black_key(mut v: ui.View<Msg>, e: vein.Env, i: u64, hex: u32, wide: bool, lit: bool, midi: i64, on: bool) {
+    let name = midi_name(midi)
+    let key = "black$i"
+    let hot = mix_u32(hex, BONE, 0.38)
+    let st = v.style(ui.Style { bg: .Some(rgb(if lit { hot } else if on { 0x151015u32 } else { 0x0d0b0eu32 })), radius: 1.0, corners: .Rounded, border_w: HAIR, border: .Some(rgb(if lit { mix_u32(hex, BONE, 0.25) } else if on { 0x050405 } else { 0x141114 })), pad: ui.Insets.zero(), transition: .Snap })
+    if on {
+        vein.bare.press(mut v, e, key, "Note $name", ui.Box { w: .Fill, h: .Fill, style: st }, Msg.PlayNote(midi), vein.bare.PressSpec { give: 0.03, lit: .Some(rgb(hot)) }) { mut v, move _p =>
+            v.col("rows", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 6.0 } }) { mut v =>
+                v.decorative()
+                caps(mut v, e, "k", BLACK_HINT[i], if wide { 10.0 } else { 7.5 }, ui.FACE_BOLD, rgb(if lit { INK_DARK } else { 0xc9bfb0 }), 0.2)
+            }
+        }
+    } else {
+        v.col(key, ui.Box { w: .Fill, h: .Fill, style: st }) { mut v =>
+            v.decorative()
+            v.col("rows", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 6.0 } }) { mut v =>
+                v.decorative()
+                caps(mut v, e, "k", BLACK_HINT[i], if wide { 10.0 } else { 7.5 }, ui.FACE_BOLD, rgb(0x3a3336u32), 0.2)
+            }
+        }
+    }
+}
+
+/// The instrument's two or three controls as sliders, named as the score names them (`felt`, `pedal`, ...).
+@inline
+pub fn panel_controls(s: App, mut v: ui.View<Msg>, e: vein.Env, inst: u64, col: ui.Color, wide: bool) {
+    if inst >= COUNT {
+        // A learned instrument: five sliders for its body kind — struck: size, material, hardness, strike place, dirt;
+        // held: size, attack, release, vibrato, dirt — which are its change JSON.
+        if wide {
+            v.row("controls", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Start }) { mut v =>
+                for k in 0..CAP_N { cap_slider(s, mut v, e, inst, k, wide) }
+            }
+        } else {
+            v.col("controls", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                for r in 0..3u64 {
+                    v.row("c$r", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Start }) { mut v =>
+                        for c in 0..2u64 {
+                            let k = r * 2u64 + c
+                            if k < CAP_N { cap_slider(s, mut v, e, inst, k, false) } else { v.spacer("rest$c", .Fill, .Fixed(1.0)) }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+    let nc = control_count(inst)
+    v.row("controls", ui.Box { w: .Fill, h: .Hug, gap: if wide { 26.0 } else { 14.0 }, align: .Start }) { mut v =>
+        for k in 0..nc { control_slider(s, mut v, e, inst, k, col, wide) }
+    }
+}
+
+/// One slider of a learned instrument: the control's name and value, the slider, and the words at its two ends.
+@inline
+pub fn cap_slider(s: App, mut v: ui.View<Msg>, e: vein.Env, inst: u64, k: u64, wide: bool) {
+    let _ = wide
+    let id = cap_control_at(s.cap_kind.clone(), k)
+    let name = cap_control_name(id)
+    let (lo, hi) = cap_control_ends(id)
+    let val = if k < s.cap_ctl.len() { s.cap_ctl[k] } else { 0.5f32 }
+    v.col("ctl$k", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+        v.row("lab", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+            mono1(mut v, e, "name", std.text.upper(name), 10.0, ui.FACE_BOLD, rgb(BONE), 0.8)
+            vein.spacer(mut v)
+            mono(mut v, e, "pct", fmt_percent(val.to_f64()), 10.0, ui.FACE_MEDIUM, rgb(ASH), 0.4)
+        }
+        slider(mut v, e, "range", name.clone(), val, hex_u32(s.slot_hex(inst)), SliderTarget.Control(k))
+        v.row("ends", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+            mono1(mut v, e, "lo", lo, 9.0, ui.FACE_MEDIUM, rgb(ASH_DIM), 0.4)
+            vein.spacer(mut v)
+            mono1(mut v, e, "hi", hi, 9.0, ui.FACE_MEDIUM, rgb(ASH_DIM), 0.4)
+        }
+    }
+}
+
+/// One slider: rail, fill in the instrument's glass, and a bone knob. Words are the control's name.
+pub enum SliderTarget { Control(u64), Level }
+
+/// One slider: rail, fill in the instrument's glass, and a bone knob. Words are the control's name.
+@inline
+pub fn slider(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, value: f32, fill_u32: u32, target: SliderTarget) {
+    vein.bare.range(mut v, e, key, words, ui.Box { w: .Fill, h: .Fixed(32.0) }, value, { x =>
+        match target { .Control(k) => Msg.PanelControl(k, x), .Level => Msg.PanelLevel(x) }
+    }, vein.bare.RangeSpec { thumb: 14.0 }) { mut v, move r =>
+        v.col("railbox", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v =>
+            v.rect("rail", ui.Box { w: .Fill, h: .Fixed(3.0), style: fill(mut v, rgb(0x241c21), 0.0) })
+        }
+        v.col("fillbox", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v =>
+            v.col("filled", ui.Box { w: .Fixed(7.0), h: .Fixed(3.0), style: fill(mut v, rgb(fill_u32), 0.0) }) { mut v => r.fill(mut v) }
+        }
+        v.col("knob", ui.Box { w: .Fixed(14.0), h: .Fill, justify: .Center, align: .Center }) { mut v =>
+            r.thumb(mut v)
+            v.rect("knob-shape", ui.Box { w: .Fixed(9.0), h: .Fixed(9.0), style: v.style(ui.Style { bg: .Some(rgb(BONE)), rotation: 45.0, pad: ui.Insets.zero() }) })
+        }
+    }
+}
+
+/// One control: its name and value, a slider, and the words at its two ends.
+@inline
+pub fn control_slider(s: App, mut v: ui.View<Msg>, e: vein.Env, inst: u64, k: u64, col: ui.Color, wide: bool) {
+    let name = control_name(inst, k)
+    let (lo, hi) = control_ends(inst, k)
+    let val = s.controls[k]
+    let key = "ctl$k"
+    let _ = (wide, col)
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+        v.row("lab", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+            mono1(mut v, e, "name", std.text.upper(name), 10.0, ui.FACE_BOLD, rgb(BONE), 0.8)
+            vein.spacer(mut v)
+            mono(mut v, e, "pct", fmt_percent(val.to_f64()), 10.0, ui.FACE_MEDIUM, rgb(ASH), 0.4)
+        }
+        slider(mut v, e, "range", name, val, inst_glass(inst), SliderTarget.Control(k))
+        v.row("ends", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+            mono1(mut v, e, "lo", lo, 9.0, ui.FACE_MEDIUM, rgb(ASH_DIM), 0.4)
+            vein.spacer(mut v)
+            mono1(mut v, e, "hi", hi, 9.0, ui.FACE_MEDIUM, rgb(ASH_DIM), 0.4)
+        }
+    }
+}
+
+/// The panel's foot: level, Mute, Solo and Loop scene.
+@inline
+pub fn panel_foot(s: App, mut v: ui.View<Msg>, e: vein.Env, inst: u64, col: ui.Color, wide: bool) {
+    let _ = col
+    let muted = bit_on(s.muted, inst)
+    let soloed = bit_on(s.soloed, inst)
+    let looping = s.loop_scene >= 0
+    if wide {
+        v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .End }) { mut v =>
+            level_slider(s, mut v, e, inst)
+            v.row("acts", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                if muted {
+                    pill(mut v, e, "mute", "Unmute", "MUTED", Msg.PanelMute, Pill { bg: 0x2a1014, edge: BLOOD, ink: BONE, h: 32.0, pad_x: 14.0, pt: 10.0, tracking: 0.9 })
+                } else {
+                    pill(mut v, e, "mute", "Mute", "MUTE", Msg.PanelMute, Pill { h: 32.0, pad_x: 14.0, pt: 10.0, tracking: 0.9, bg: 0x120e12, edge: LEAD_HI, ink: BONE })
+                }
+                if soloed {
+                    pill(mut v, e, "solo", "Unsolo", "SOLO ON", Msg.PanelSolo, Pill { lit: mix_u32(inst_glass(inst), BONE, 0.42), ink: INK_DARK, edge_a: 0.0, h: 32.0, pad_x: 14.0, pt: 10.0, tracking: 0.9 })
+                } else {
+                    pill(mut v, e, "solo", "Solo", "SOLO", Msg.PanelSolo, Pill { h: 32.0, pad_x: 14.0, pt: 10.0, tracking: 0.9, bg: 0x120e12, edge: LEAD_HI, ink: BONE })
+                }
+                if looping {
+                    pill(mut v, e, "loop", "Stop loop", "STOP LOOP", Msg.PanelLoop, Pill { lit: CANDLE, ink: INK_DARK, edge_a: 0.0, h: 32.0, pad_x: 14.0, pt: 10.0, tracking: 0.9 })
+                } else {
+                    pill(mut v, e, "loop", "Loop scene", "LOOP SCENE", Msg.PanelLoop, Pill { h: 32.0, pad_x: 14.0, pt: 10.0, tracking: 0.9, bg: 0x120e12, edge: LEAD_HI, ink: BONE })
+                }
+            }
+        }
+    } else {
+        v.col("foot", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+            level_slider(s, mut v, e, inst)
+            v.row("acts", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                if muted {
+                    pill(mut v, e, "mute", "Unmute", "MUTED", Msg.PanelMute, Pill { bg: 0x2a1014, edge: BLOOD, ink: BONE, h: 32.0, pad_x: 12.0, pt: 9.5, tracking: 0.8 })
+                } else {
+                    pill(mut v, e, "mute", "Mute", "MUTE", Msg.PanelMute, Pill { h: 32.0, pad_x: 12.0, pt: 9.5, tracking: 0.8, bg: 0x120e12, edge: LEAD_HI, ink: BONE })
+                }
+                if soloed {
+                    pill(mut v, e, "solo", "Unsolo", "SOLO ON", Msg.PanelSolo, Pill { lit: mix_u32(inst_glass(inst), BONE, 0.42), ink: INK_DARK, edge_a: 0.0, h: 32.0, pad_x: 12.0, pt: 9.5, tracking: 0.8 })
+                } else {
+                    pill(mut v, e, "solo", "Solo", "SOLO", Msg.PanelSolo, Pill { h: 32.0, pad_x: 12.0, pt: 9.5, tracking: 0.8, bg: 0x120e12, edge: LEAD_HI, ink: BONE })
+                }
+                if looping {
+                    pill(mut v, e, "loop", "Stop loop", "STOP LOOP", Msg.PanelLoop, Pill { lit: CANDLE, ink: INK_DARK, edge_a: 0.0, h: 32.0, pad_x: 12.0, pt: 9.5, tracking: 0.8 })
+                } else {
+                    pill(mut v, e, "loop", "Loop scene", "LOOP SCENE", Msg.PanelLoop, Pill { h: 32.0, pad_x: 12.0, pt: 9.5, tracking: 0.8, bg: 0x120e12, edge: LEAD_HI, ink: BONE })
+                }
+            }
+        }
+    }
+}
+
+/// The instrument's level, 0 to 1, named "Level".
+@inline
+pub fn level_slider(s: App, mut v: ui.View<Msg>, e: vein.Env, inst: u64) {
+    let lvl = s.levels[inst]
+    v.col("level", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+        v.row("lab", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+            mono1(mut v, e, "name", "LEVEL", 10.0, ui.FACE_BOLD, rgb(BONE), 0.8)
+            vein.spacer(mut v)
+            mono(mut v, e, "pct", fmt_percent(lvl.to_f64()), 10.0, ui.FACE_MEDIUM, rgb(ASH), 0.4)
+        }
+        slider(mut v, e, "level-range", "Level", lvl, hex_u32(s.slot_hex(inst)), SliderTarget.Level)
+    }
+}

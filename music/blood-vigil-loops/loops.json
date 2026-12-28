@@ -1,0 +1,73 @@
+{
+ "title": "Blood Vigil",
+ "key": "D minor",
+ "bpm": 75,
+ "beats_per_bar": 4,
+ "bars": 16,
+ "seconds": 51.2,
+ "samples": 2457600,
+ "rate": 48000,
+ "seam": "sample exact; every part starts at the same sample, tails are folded to the start",
+ "loops": {
+  "threat": {
+   "parts": [
+    "low",
+    "choir",
+    "drums",
+    "strings_brass"
+   ],
+   "sections": [
+    {
+     "bar": 1,
+     "name": "heartbeat"
+    },
+    {
+     "bar": 5,
+     "name": "the tune, choir"
+    },
+    {
+     "bar": 13,
+     "name": "something wakes"
+    },
+    {
+     "bar": 16,
+     "beat": 4,
+     "name": "a breath of silence"
+    }
+   ]
+  },
+  "battle": {
+   "parts": [
+    "drums",
+    "strings",
+    "brass",
+    "choir"
+   ],
+   "sections": [
+    {
+     "bar": 1,
+     "name": "the walls shake"
+    },
+    {
+     "bar": 9,
+     "name": "the tune returns"
+    }
+   ]
+  }
+ },
+ "order": {
+  "threat": [
+   "low",
+   "choir",
+   "drums",
+   "strings_brass"
+  ],
+  "battle": [
+   "drums",
+   "strings",
+   "brass",
+   "choir"
+  ]
+ },
+ "note": "All eight parts share one clock: start them together and fade between them at any moment. All levels are set: play every part at the same gain for the finished mix. Threat is recorded 4 dB louder than in the song."
+}

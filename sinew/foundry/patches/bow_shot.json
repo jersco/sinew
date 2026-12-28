@@ -1,0 +1,96 @@
+{
+ "name": "bow_shot",
+ "seconds": 0.74,
+ "seed": 41,
+ "lufs": -20.0,
+ "set": "fight",
+ "heavy": false,
+ "dirt": 0.04286,
+ "layers": [
+  {
+   "at": 0.0,
+   "gain": 0.81,
+   "pan": 0.0,
+   "exciter": {
+    "type": "thump",
+    "hz": 96,
+    "drop": 0.5,
+    "tau": 0.1,
+    "rise": 0.002
+   }
+  },
+  {
+   "at": 0.0,
+   "gain": 0.75,
+   "pan": 0.0,
+   "exciter": {
+    "type": "thump",
+    "hz": 171,
+    "drop": 0.35,
+    "tau": 0.13,
+    "rise": 0.0015
+   }
+  },
+  {
+   "at": 0.0,
+   "gain": 0.46,
+   "pan": 0.0,
+   "exciter": {
+    "type": "thump",
+    "hz": 238,
+    "drop": 0.2,
+    "tau": 0.09,
+    "rise": 0.0015
+   }
+  },
+  {
+   "at": 0.0,
+   "gain": 0.395,
+   "pan": 0.0,
+   "exciter": {
+    "type": "thump",
+    "hz": 143,
+    "drop": 0.05,
+    "tau": 0.16,
+    "rise": 0.001,
+    "drop_tau": 0.05,
+    "am_hz": 26.0,
+    "am_depth": 0.4
+   }
+  },
+  {
+   "at": 0.0,
+   "gain": 0.9,
+   "pan": 0.0,
+   "exciter": {
+    "type": "noise",
+    "lo": 300,
+    "hi": 1500,
+    "order": 1,
+    "attack": 2e-05,
+    "tau": 0.006,
+    "tau2": 0.05,
+    "mix2": 0.18
+   }
+  },
+  {
+   "at": 0.01,
+   "gain": 0.48,
+   "pan": 0.0,
+   "exciter": {
+    "type": "whoosh",
+    "center": 0.07,
+    "width": 0.045,
+    "f0": 500,
+    "f1": 2300
+   },
+   "skip_dirt": true,
+   "dur": 0.4
+  }
+ ],
+ "space": {
+  "room": 0.24,
+  "room_decay": 0.6,
+  "width": 1.0
+ }
+}

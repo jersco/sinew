@@ -1,0 +1,5 @@
+Package {
+    name: "capture_cli"
+    deps: [Dep { name: "capture", source: .Path { path: "../capture" }, caps: [] }]
+    caps: [.Fs, .Stdio, .Env]
+}

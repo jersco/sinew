@@ -1,0 +1,407 @@
+/// Modal bodies: `modes` (a shape and a material), `plate` (modes feeding each other, so brightness blooms late)
+/// and `crack` (modes that jump higher and split when the body breaks). All three share the mode tables below.
+/// Each mode is a two-pole resonator driven by the exciter's force. The output is the modes' velocity
+/// (the change of displacement, rescaled), so a slow contact push cannot radiate as a low thump.
+namespace foundry
+
+struct MatProps { v: f32, t60: f32, p: f32 }
+
+fn mat_props(m: Material) -> MatProps {
+    match m {
+        .Steel => MatProps { v: 5100.0, t60: 2.2, p: 0.62 }
+        .Bronze => MatProps { v: 3600.0, t60: 3.2, p: 0.55 }
+        .Wood => MatProps { v: 1500.0, t60: 0.22, p: 0.95 }
+        .Bone => MatProps { v: 2900.0, t60: 0.11, p: 1.05 }
+        .Stone => MatProps { v: 3800.0, t60: 0.055, p: 1.15 }
+        .Glass => MatProps { v: 5000.0, t60: 0.8, p: 0.8 }
+        .Ice => MatProps { v: 3200.0, t60: 0.3, p: 0.9 }
+        .Flesh => MatProps { v: 60.0, t60: 0.05, p: 1.25 }
+    }
+}
+
+fn shape_k(s: Shape) -> f32 {
+    match s {
+        .Bar => 0.2
+        .Plate => 0.12
+        .Bell => 0.1
+        .Shell => 0.3
+        .Membrane => 1.2
+    }
+}
+
+/// First mode (Hz) of a shape and material at a given size, when the patch gives no explicit hz.
+fn auto_f0(s: Shape, m: Material, size: f32) -> f32 {
+    clampf(shape_k(s) * mat_props(m).v / maxf(size, 0.0005), 15.0, 9000.0)
+}
+
+const BAR_BETA: [f32; 6] = [4.7300407, 7.8532046, 10.995608, 14.137165, 17.27876, 20.420352]
+const BELL_RATIO: [f32; 16] = [0.5, 1.0, 1.183, 1.506, 2.0, 2.514, 2.662, 3.011, 4.166, 5.433, 6.796, 8.215, 9.7, 11.3, 13.0, 14.8]
+const MEMB_RATIO: [f32; 15] = [1.0, 1.593, 2.136, 2.295, 2.653, 2.917, 3.155, 3.5, 3.598, 4.058, 4.23, 4.6, 4.832, 4.903, 5.082]
+
+/// Frequency ratios above the first mode for each shape.
+fn mode_ratios(shape: Shape, count: u64) -> Vec<f32> {
+    let r: Vec<f32> = []
+    if shape is .Bar {
+        for k in 0..count {
+            let b = if k < 6 { BAR_BETA[k] } else { (k.to_f32() + 0.5) * PI }
+            let ratio = b / 4.7300407
+            r.push(ratio * ratio)
+        }
+    } else if shape is .Bell {
+        for k in 0..count {
+            if k < 16 { r.push(BELL_RATIO[k]) } else { r.push(14.8 * (1.0 + 0.30 * (k - 15).to_f32())) }
+        }
+    } else if shape is .Shell {
+        for k in 0..count {
+            let l = k.to_f32() + 1.0
+            r.push((l * (l + 1.0) / 2.0).sqrt())
+        }
+    } else if shape is .Membrane {
+        for k in 0..count {
+            if k < 15 { r.push(MEMB_RATIO[k]) } else { r.push(5.082 + 0.34 * (k - 14).to_f32()) }
+        }
+    } else {
+        // simply supported square plate: f(m,n) ~ m^2 + n^2, each pair (m>n) twice
+        let s: u32 = 2
+        while r.len() < count && s < 6000 {
+            let n: u32 = 1
+            while n * n * 2 <= s && r.len() < count {
+                let rest = s - n * n
+                let m = (rest.to_f32()).sqrt().round().to_u32()
+                if m >= n && m * m + n * n == s {
+                    r.push(s.to_f32() / 2.0)
+                    if m != n && r.len() < count { r.push(s.to_f32() / 2.0) }
+                }
+                n += 1
+            }
+            s += 1
+        }
+        while r.len() < count { r.push(2.0) }
+    }
+    r
+}
+
+struct ModeTable { freq: Vec<f32>, sig: Vec<f32>, gain: Vec<f32> }
+
+fn build_mode_table(shape: Shape, material: Material, f0: f32, n_req: u64, seed: u64, vary: f32) -> ModeTable {
+    let mp = mat_props(material)
+    let ratios = mode_ratios(shape, clampf(n_req.to_f32(), 1.0, 200.0).to_u64())
+    let doublet = shape is .Bell || shape is .Shell
+    let rng = Rng.from(seed, 77, 5)
+    // with vary the whole body also shifts a little in pitch (up to +-4% at vary 1), so variations
+    // are a little apart in pitch as well as in timbre
+    let cdet = 1.0 + vary * 0.04 * rng.bip()
+    let freq: Vec<f32> = []
+    let sig: Vec<f32> = []
+    let gain: Vec<f32> = []
+    for k in 0..ratios.len() {
+        let r = ratios[k]
+        let f = f0 * r * cdet
+        let det = 1.0 + vary * 0.012 * rng.bip()
+        let g = r.pow(-0.30) * (1.0 + vary * 0.18 * rng.bip())
+        let t60 = mp.t60 * (1000.0 / maxf(f, 20.0)).pow(mp.p)
+        let s = 0.14 + 6.908 / maxf(t60, 0.002)
+        freq.push(f * det)
+        sig.push(s)
+        gain.push(g)
+        if doublet {
+            let side: f32 = if rng.unit() < 0.5 { -1.0 } else { 1.0 }
+            freq.push(f * det * (1.0 + (0.0025 + vary * 0.007 * rng.bip()) * side))
+            sig.push(s * 1.1)
+            gain.push(g * 0.62)
+        }
+    }
+    // normalize modal energy so that the number of audible modes changes the tone, not the loudness
+    let s2: f32 = 0.0
+    for k in 0..gain.len() {
+        s2 += gain[k] * gain[k]
+    }
+    if s2 > 0.0001 {
+        let sc = (16.0 / s2).sqrt()
+        for k in 0..gain.len() {
+            gain[k] *= sc
+        }
+    }
+    ModeTable { freq, sig, gain }
+}
+
+const MODAL_IN: f32 = 1.875e-6
+
+struct LawFrame { fscale: f32, damp: f32, warp: f32, morph: f32 }
+
+fn law_frame(laws: Laws, has_morph: bool, cfg_damp: CV, t: f32) -> LawFrame {
+    let size_l = maxf(laws.size.at(t), 0.03)
+    let mass_l = maxf(laws.mass.at(t), 0.01)
+    let tens_l = maxf(laws.tension.at(t), 0.01)
+    let damp_l = maxf(cfg_damp.at(t), 0.01)
+    let warp = laws.time.at(t)
+    let morph: f32 = 0.0
+    if has_morph {
+        if laws.morph is .Some(mp) { morph = clampf(mp.amount.at(t), 0.0, 1.0) }
+    }
+    LawFrame { fscale: tens_l.sqrt() / (size_l * mass_l.sqrt()), damp: damp_l * warp, warp, morph }
+}
+
+/// Set one block of oscillator coefficients for a mode table under the current laws.
+fn mode_coeffs(tab: ModeTable, to_f: [f32], to_s: [f32], lf: LawFrame, in_gain: f32, mut a1: [f32], mut a2: [f32], mut drv: [f32], mut inv: [f32]) {
+    let n = tab.freq.len()
+    let m = lf.morph
+    for k in 0..n {
+        let f = tab.freq[k]
+        let s = tab.sig[k]
+        if m > 0.0 && to_f.len() == n {
+            f = f.pow(1.0 - m) * to_f[k].pow(m)
+            s = s.pow(1.0 - m) * to_s[k].pow(m)
+        }
+        f *= lf.fscale
+        let se = maxf(s * lf.damp, -30.0)
+        if f < 5.0 || f > 19000.0 {
+            a1[k] = 0.0
+            a2[k] = 0.0
+            drv[k] = 0.0
+            inv[k] = 0.0
+        } else {
+            let th = TAU * f / SRF
+            let r = (-se / SRF).exp()
+            if r > 1.012 { r = 1.012 }
+            if r < 0.0 { r = 0.0 }
+            let sn = th.sin()
+            a1[k] = 2.0 * r * th.cos()
+            a2[k] = r * r
+            drv[k] = clampf(tab.gain[k], 0.0, 4.0) * sn * MODAL_IN * in_gain
+            inv[k] = 1.0 / sn
+        }
+    }
+}
+
+fn morph_target(tab: ModeTable, laws: Laws, shape: Shape, size0: f32, hz: CV, modes: u32, seed: u64, vary: f32) -> (Vec<f32>, Vec<f32>) {
+    if laws.morph is .Some(mp) {
+        // the same oscillator layout with the target material's wave speed and damping
+        let f0t = f0_of(hz, shape, mp.to, size0, 0.0)
+        let t = build_mode_table(shape, mp.to, f0t, modes.to_u64(), seed, vary)
+        if t.freq.len() == tab.freq.len() { return (t.freq, t.sig) }
+    }
+    let tf: Vec<f32> = []
+    let ts: Vec<f32> = []
+    (tf, ts)
+}
+
+fn f0_of(hz: CV, shape: Shape, material: Material, size: f32, t: f32) -> f32 {
+    let h = hz.at(t)
+    if h > 0.0 { h } else { auto_f0(shape, material, size) }
+}
+
+fn size_at(cfg_size: CV, t: f32) -> f32 { maxf(cfg_size.at(t), 0.0005) }
+
+// ---------------------------------------------------------------------------
+// modes
+
+pub fn body_modes(cfg: ModesCfg, input: [f32], laws: Laws, mut rng: Rng, vary: f32, in_scale: f32, mut out: [f32]) {
+    let n = input.len()
+    let size0 = size_at(cfg.size, 0.0)
+    let f0 = f0_of(cfg.hz, cfg.shape, cfg.material, size0, 0.0)
+    let seed_tab = rng.next()
+    let tab = build_mode_table(cfg.shape, cfg.material, f0, cfg.modes.to_u64(), seed_tab, vary)
+    let has_morph = laws.morph is .Some(_)
+    let (to_f, to_s) = morph_target(tab, laws, cfg.shape, size0, cfg.hz, cfg.modes, seed_tab, vary)
+    let n_osc = tab.freq.len()
+    let a1: Vec<f32> = Vec.filled(n_osc, 0.0)
+    let a2: Vec<f32> = Vec.filled(n_osc, 0.0)
+    let drv: Vec<f32> = Vec.filled(n_osc, 0.0)
+    let inv: Vec<f32> = Vec.filled(n_osc, 0.0)
+    let y1: Vec<f32> = Vec.filled(n_osc, 0.0)
+    let y2: Vec<f32> = Vec.filled(n_osc, 0.0)
+    // bend: tension rises with the swing (a follower of the body's own motion) and falls back with bend_fall
+    let env: f32 = 0.0
+    let a_att = 1.0 - (-1.0 / (0.0015 * SRF)).exp()
+    let b: u64 = 0
+    while b < n {
+        let bend = if b + 32 < n { b + 32 } else { n }
+        let t = b.to_f32() / SRF
+        let lf = law_frame(laws, has_morph, cfg.damp, t)
+        let bend_v = maxf(cfg.bend.at(t), 0.0)
+        let a_r = a_att
+        if bend_v > 0.0 {
+            let fall = clampf(cfg.bend_fall.at(t), 0.01, 2.0)
+            a_r = 1.0 - (-1.0 / (fall * SRF)).exp()
+            lf.fscale *= (1.0 + bend_v * env).sqrt()
+        }
+        mode_coeffs(tab, to_f, to_s, lf, in_scale, mut a1, mut a2, mut drv, mut inv)
+        let a1v = a1.view_of()
+        let a2v = a2.view_of()
+        let dv = drv.view_of()
+        let iv = inv.view_of()
+        for i in b..bend {
+            let xin = input[i]
+            let acc: f32 = 0.0
+            for k in 0..n_osc {
+                let old = y1[k]
+                let osc = a1v[k] * old - a2v[k] * y2[k]
+                let y = osc + dv[k] * xin
+                y2[k] = old
+                y1[k] = y
+                acc += (y - old) * iv[k]
+            }
+            out[i] = acc
+            if bend_v > 0.0 {
+                let az = acc.abs()
+                if az > env { env += a_att * (az - env) } else { env += a_r * (az - env) }
+            }
+        }
+        b = bend
+    }
+}
+
+// ---------------------------------------------------------------------------
+// plate: low modes square into the high modes, so brightness blooms after the hit
+
+pub fn body_plate(cfg: PlateCfg, input: [f32], laws: Laws, mut rng: Rng, vary: f32, in_scale: f32, mut out: [f32]) {
+    let n = input.len()
+    let size0 = size_at(cfg.size, 0.0)
+    let f0 = f0_of(cfg.hz, .Plate, cfg.material, size0, 0.0)
+    let seed_tab = rng.next()
+    let tab = build_mode_table(.Plate, cfg.material, f0, cfg.modes.to_u64(), seed_tab, vary)
+    let has_morph = laws.morph is .Some(_)
+    let (to_f, to_s) = morph_target(tab, laws, .Plate, size0, cfg.hz, cfg.modes, seed_tab, vary)
+    let n_osc = tab.freq.len()
+    let k_low = if n_osc < 8 { 1 } else { 2 + n_osc / 7 }
+    let a1: Vec<f32> = Vec.filled(n_osc, 0.0)
+    let a2: Vec<f32> = Vec.filled(n_osc, 0.0)
+    let drv: Vec<f32> = Vec.filled(n_osc, 0.0)
+    let inv: Vec<f32> = Vec.filled(n_osc, 0.0)
+    let y1: Vec<f32> = Vec.filled(n_osc, 0.0)
+    let y2: Vec<f32> = Vec.filled(n_osc, 0.0)
+    let b: u64 = 0
+    while b < n {
+        let bend = if b + 32 < n { b + 32 } else { n }
+        let t = b.to_f32() / SRF
+        let lf = law_frame(laws, has_morph, cfg.damp, t)
+        mode_coeffs(tab, to_f, to_s, lf, in_scale, mut a1, mut a2, mut drv, mut inv)
+        let nl = 1000000.0 * maxf(cfg.couple.at(t), 0.0)
+        let a1v = a1.view_of()
+        let a2v = a2.view_of()
+        let dv = drv.view_of()
+        let iv = inv.view_of()
+        for i in b..bend {
+            let xin = input[i]
+            let acc: f32 = 0.0
+            let lowsum: f32 = 0.0
+            for k in 0..k_low {
+                let old = y1[k]
+                let osc = a1v[k] * old - a2v[k] * y2[k]
+                let y = osc + dv[k] * xin
+                y2[k] = old
+                y1[k] = y
+                let z = (y - old) * iv[k]
+                lowsum += z
+                acc += z
+            }
+            // the low modes' motion pumps the high modes: quadratic, so only a hard hit blooms
+            let feed = minf(lowsum * lowsum * nl, 1500.0)
+            for k in k_low..n_osc {
+                let old = y1[k]
+                let osc = a1v[k] * old - a2v[k] * y2[k]
+                let y = osc + dv[k] * (xin + feed)
+                y2[k] = old
+                y1[k] = y
+                acc += (y - old) * iv[k]
+            }
+            out[i] = acc
+        }
+        b = bend
+    }
+}
+
+// ---------------------------------------------------------------------------
+// crack: modes jump up and split at random moments; each break snaps the body with a short burst
+
+pub fn body_crack(cfg: CrackCfg, input: [f32], laws: Laws, mut rng: Rng, vary: f32, in_scale: f32, mut out: [f32]) {
+    let n = input.len()
+    let size0 = size_at(cfg.size, 0.0)
+    let f0 = f0_of(cfg.hz, cfg.shape, cfg.material, size0, 0.0)
+    let tab = build_mode_table(cfg.shape, cfg.material, f0, cfg.modes.to_u64(), rng.next(), vary)
+    let n_osc = tab.freq.len()
+    let mp = mat_props(cfg.material)
+    let fcur: Vec<f32> = tab.freq.clone()
+    let scur: Vec<f32> = tab.sig.clone()
+    let gain = tab.gain
+    let a1: Vec<f32> = Vec.filled(n_osc, 0.0)
+    let a2: Vec<f32> = Vec.filled(n_osc, 0.0)
+    let drv: Vec<f32> = Vec.filled(n_osc, 0.0)
+    let inv: Vec<f32> = Vec.filled(n_osc, 0.0)
+    let y1: Vec<f32> = Vec.filled(n_osc, 0.0)
+    let y2: Vec<f32> = Vec.filled(n_osc, 0.0)
+    let breaks_left: u32 = cfg.breaks
+    let every = maxf(cfg.every, 0.01)
+    let next_break = every * (1.0 + vary * 0.45 * rng.bip())
+    let burst_dec = (-1.0 / (0.009 * SRF)).exp()
+    let burst: f32 = 0.0
+    let burst_att: f32 = 1.0
+    let burst_lp: f32 = 0.0
+    let b: u64 = 0
+    while b < n {
+        let bend = if b + 32 < n { b + 32 } else { n }
+        let t = b.to_f32() / SRF
+        let lf = law_frame(laws, false, cfg.damp, t)
+        refresh_crack_coeffs(fcur, scur, gain, lf, in_scale, n_osc, mut a1, mut a2, mut drv, mut inv)
+        for i in b..bend {
+            let ts = i.to_f32() / SRF
+            if breaks_left > 0 && ts >= next_break {
+                breaks_left -= 1
+                let force = clampf(cfg.force.at(ts), 0.0, 2.0)
+                burst = maxf(burst, force * 260.0)
+                burst_att = 0.0
+                for k in 0..n_osc {
+                    if rng.unit() < 0.55 {
+                        let jump = 1.22 + 0.75 * rng.unit()
+                        let nf = fcur[k] * jump
+                        if nf < 19000.0 {
+                            fcur[k] = nf
+                            scur[k] = scur[k] * jump.pow(mp.p)
+                        }
+                    }
+                }
+                refresh_crack_coeffs(fcur, scur, gain, lf, in_scale, n_osc, mut a1, mut a2, mut drv, mut inv)
+                next_break = ts + every * (1.0 + vary * 0.6 * rng.bip())
+            }
+            burst_att += (1.0 - burst_att) * 0.007
+            burst_lp += 0.30 * (rng.bip() - burst_lp)
+            let xin = input[i] + burst * burst_att * burst_lp
+            burst *= burst_dec
+            let acc: f32 = 0.0
+            for k in 0..n_osc {
+                let old = y1[k]
+                let osc = a1[k] * old - a2[k] * y2[k]
+                let y = osc + drv[k] * xin
+                y2[k] = old
+                y1[k] = y
+                acc += (y - old) * inv[k]
+            }
+            out[i] = acc
+        }
+        b = bend
+    }
+}
+
+fn refresh_crack_coeffs(fcur: [f32], scur: [f32], gain: [f32], lf: LawFrame, in_scale: f32, n_osc: u64, mut a1: [f32], mut a2: [f32], mut drv: [f32], mut inv: [f32]) {
+    for k in 0..n_osc {
+        let f = fcur[k] * lf.fscale
+        let se = maxf(scur[k] * lf.damp, -30.0)
+        if f < 5.0 || f > 19000.0 {
+            a1[k] = 0.0
+            a2[k] = 0.0
+            drv[k] = 0.0
+            inv[k] = 0.0
+        } else {
+            let th = TAU * f / SRF
+            let r = (-se / SRF).exp()
+            if r > 1.012 { r = 1.012 }
+            if r < 0.0 { r = 0.0 }
+            let sn = th.sin()
+            a1[k] = 2.0 * r * th.cos()
+            a2[k] = r * r
+            drv[k] = clampf(gain[k], 0.0, 4.0) * sn * MODAL_IN * in_scale
+            inv[k] = 1.0 / sn
+        }
+    }
+}

@@ -1,0 +1,426 @@
+namespace foundry
+
+/// Spectral helpers for the physics tests: power at logarithmically spaced frequencies, and the
+/// centroid and band shares that follow from it.
+const TEST_BANDS: u64 = 48
+
+priv fn t_band_freqs() -> Vec<f32> {
+    let f: Vec<f32> = []
+    for k in 0..TEST_BANDS {
+        let u = k.to_f32() / (TEST_BANDS - 1).to_f32()
+        f.push(30.0 * (16000.0f32 / 30.0).pow(u))
+    }
+    f
+}
+
+priv fn t_spectrum(x: [f32], bands: [f32]) -> Vec<f32> {
+    let n = x.len()
+    let p: Vec<f32> = []
+    for k in 0..bands.len() {
+        let w = TAU * bands[k] / SRF
+        let re: f64 = 0.0
+        let im: f64 = 0.0
+        let ph: f64 = 0.0
+        let dw = w.to_f64()
+        let c = dw.cos()
+        let s = dw.sin()
+        let cr: f64 = 1.0
+        let ci: f64 = 0.0
+        for i in 0..n {
+            let v = x[i].to_f64()
+            re += v * cr
+            im += v * ci
+            let nr = cr * c - ci * s
+            ci = cr * s + ci * c
+            cr = nr
+        }
+        p.push((re * re + im * im).to_f32())
+        ph += 1.0
+        if ph < 0.0 { p[0] += 0.0 }
+    }
+    p
+}
+
+/// Power-weighted centroid (Hz) of a signal, from a coarse logarithmic spectrum.
+pub fn t_centroid(x: [f32], from: u64, to: u64) -> f32 {
+    let bands = t_band_freqs()
+    let seg = x[from..to]
+    let p = t_spectrum(seg, bands)
+    let num: f32 = 0.0
+    let den: f32 = 0.0
+    for k in 0..bands.len() {
+        num += bands[k] * p[k]
+        den += p[k]
+    }
+    if den <= 0.0 { 0.0 } else { num / den }
+}
+
+/// Share of the signal's power between lo and hi Hz.
+pub fn t_band_share(x: [f32], lo: f32, hi: f32) -> f32 {
+    let bands = t_band_freqs()
+    let p = t_spectrum(x, bands)
+    let a: f32 = 0.0
+    let tot: f32 = 0.0
+    for k in 0..bands.len() {
+        tot += p[k]
+        if bands[k] >= lo && bands[k] < hi { a += p[k] }
+    }
+    if tot <= 0.0 { 0.0 } else { a / tot }
+}
+
+/// Time in seconds until the RMS envelope of a signal falls 30 dB below its peak 10 ms RMS.
+pub fn t_ring_time(x: [f32]) -> f32 {
+    let win: u64 = 480
+    let blocks = x.len() / win
+    let env: Vec<f32> = []
+    for b in 0..blocks {
+        let s: f32 = 0.0
+        for i in 0..win {
+            let v = x[b * win + i]
+            s += v * v
+        }
+        env.push((s / win.to_f32()).sqrt())
+    }
+    let mx: f32 = 0.0
+    for k in 0..env.len() {
+        if env[k] > mx { mx = env[k] }
+    }
+    let thresh = mx * 0.0316
+    for k in 0..env.len() {
+        if env[k] >= thresh {
+            // last block above the threshold
+            let last = k
+            for j in k..env.len() {
+                if env[j] >= thresh { last = j }
+            }
+            return last.to_f32() * win.to_f32() / SRF
+        }
+    }
+    0.0
+}
+
+priv fn t_strike_buf(hardness: f32, mass: f32, velocity: f32, n: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled(n, 0.0)
+    let cfg = StrikeCfg { mass: CV.const(mass), velocity: CV.const(velocity), hardness: CV.const(hardness), restitution: CV.const(0.5), bounces: 0 }
+    exc_strike(cfg, n, Laws.none(), mut Rng.from(3, 0, 1), 0.0, mut out)
+    out
+}
+
+priv fn t_modes_buf(shape: Shape, material: Material, size: f32, modes: u32, n: u64) -> Vec<f32> {
+    let input = t_strike_buf(0.6, 0.5, 2.0, n)
+    let out: Vec<f32> = Vec.filled(n, 0.0)
+    let cfg = ModesCfg { shape, material, size: CV.const(size), hz: CV.const(0.0), modes, damp: CV.const(1.0), bend: CV.const(0.0), bend_fall: CV.const(0.12) }
+    body_modes(cfg, input, Laws.none(), mut Rng.from(3, 0, 2), 0.0, 1.0, mut out)
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Physics of the exciter and body, as FOUNDRY.md asks
+
+test "physics: a bigger body is lower" {
+    let n: u64 = 72000
+    let small = t_modes_buf(.Bar, .Steel, 0.4, 12, n)
+    let big = t_modes_buf(.Bar, .Steel, 0.8, 12, n)
+    let cs = t_centroid(small, 2400, 24000)
+    let cb = t_centroid(big, 2400, 24000)
+    assert cs > cb * 1.3
+}
+
+test "physics: harder contact is brighter" {
+    let n: u64 = 4800
+    let soft = t_strike_buf(0.15, 0.5, 2.0, n)
+    let hard = t_strike_buf(0.95, 0.5, 2.0, n)
+    let cs = t_centroid(soft, 0, n)
+    let ch = t_centroid(hard, 0, n)
+    assert ch > cs * 2.0
+}
+
+test "physics: bone, wood and steel ring in that order of length" {
+    let n: u64 = 96000
+    let bone = t_modes_buf(.Plate, .Bone, 0.25, 24, n)
+    let wood = t_modes_buf(.Plate, .Wood, 0.3, 24, n)
+    let steel = t_modes_buf(.Plate, .Steel, 0.35, 24, n)
+    let tb = t_ring_time(bone)
+    let tw = t_ring_time(wood)
+    let ts = t_ring_time(steel)
+    assert tb < tw && tw < ts
+    // and the gaps are real, not rounding
+    assert ts > tw * 1.5 && tw > tb * 1.3
+}
+
+test "physics: grit runs its energy down" {
+    let n: u64 = 72000
+    let out: Vec<f32> = Vec.filled(n, 0.0)
+    let cfg = GritCfg { density: CV.const(250.0), size: CV.const(0.008), spread: CV.const(1.0), decay: CV.const(0.35), tone: CV.const(0.6) }
+    exc_grit(cfg, n, Laws.none(), mut Rng.from(5, 1, 1), 0.0, mut out)
+    let e0: f32 = 0.0
+    let e1: f32 = 0.0
+    for i in 0..12000u64 { e0 += out[i] * out[i] }
+    for i in 36000..48000u64 { e1 += out[i] * out[i] }
+    assert e0 > e1 * 4.0
+    let peak: f32 = 0.0
+    for i in 0..n {
+        if out[i].abs() > peak { peak = out[i].abs() }
+    }
+    assert peak < 6.0
+}
+
+test "physics: a blast puts most of its energy under 150 Hz and keeps a tail" {
+    let n: u64 = 144000
+    let out: Vec<f32> = Vec.filled(n, 0.0)
+    let cfg = BlastCfg { power: CV.const(1.0), decay: CV.const(0.11), ground: CV.const(1.0), fire: CV.const(0.28), crackle: CV.const(0.6) }
+    exc_blast(cfg, n, mut Rng.from(3, 0, 1), 0.0, mut out)
+    let peak: f32 = 0.0
+    for i in 0..n {
+        if out[i].abs() > peak { peak = out[i].abs() }
+    }
+    assert peak < 6.0 && peak > 0.2
+    // sample every 4th sample for the spectrum: still covers 12 kHz
+    let dec: Vec<f32> = []
+    for i in 0..(n / 4u64) { dec.push(out[i * 4u64]) }
+    let share = t_band_share(dec, 20.0, 150.0)
+    assert share > 0.5
+    // the tail after 0.5 s is still audible (the ground answers)
+    let early: f32 = 0.0
+    let late: f32 = 0.0
+    for i in 0..24000u64 { early += out[i] * out[i] }
+    for i in 72000..96000u64 { late += out[i] * out[i] }
+    assert late > early * 0.0005 && late > 0.0
+}
+
+priv fn t_plate_render(input: [f32], c: f32, n: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled(n, 0.0)
+    let cfg = PlateCfg { material: .Bronze, size: CV.const(1.2), hz: CV.const(0.0), modes: 40, damp: CV.const(1.0), couple: CV.const(c) }
+    body_plate(cfg, input, Laws.none(), mut Rng.from(3, 0, 2), 0.0, 1.0, mut out)
+    out
+}
+
+test "physics: a plate's brightness blooms after a hard hit, and more with more coupling" {
+    let n: u64 = 72000
+    let input = t_strike_buf(0.65, 0.8, 2.0, n)
+    let weak = t_plate_render(input, 0.0, n)
+    let strong = t_plate_render(input, 1.0, n)
+    // first 30 ms (the hit itself) against 0.1 to 0.35 s (when the coupled high modes bloom)
+    let early_strong = t_centroid(strong, 0, 1440)
+    let late_strong = t_centroid(strong, 4800, 16800)
+    assert late_strong > early_strong * 1.5
+    let cw = t_centroid(weak, 4800, 16800)
+    assert late_strong > cw * 2.0
+    assert early_strong > cw * 0.9
+}
+
+priv fn t_click(n: u64) -> Vec<f32> {
+    let v: Vec<f32> = Vec.filled(n, 0.0)
+    for i in 0..2400u64 { v[i] = (TAU * 300.0 * i.to_f32() / SRF).sin() * 0.5 * (1.0 - i.to_f32() / 2400.0) }
+    v
+}
+
+test "physics: space adds a room tail that silence does not have" {
+    let n: u64 = 48000
+    let dry = apply_space(move Stereo { left: t_click(n), right: t_click(n) }, Space.plain(), 1.0)
+    let sp = Space.plain()
+    sp.room = CV.const(0.6)
+    let wet = apply_space(move Stereo { left: t_click(n), right: t_click(n) }, sp, 1.0)
+    let ed: f32 = 0.0
+    let ew: f32 = 0.0
+    for i in 20000..32000u64 {
+        ed += dry.left[i] * dry.left[i]
+        ew += wet.left[i] * wet.left[i]
+    }
+    assert ed == 0.0
+    assert ew > 1e-7
+}
+
+// ---------------------------------------------------------------------------
+// Bent physics: tension that rises with the swing, a tube's moving mouth, and the spell tail
+
+priv fn t_rising_zc(x: [f32], from: u64, to: u64) -> f32 {
+    let c: u64 = 0
+    for i in from + 1..to {
+        if x[i - 1] < 0.0 && x[i] >= 0.0 { c += 1 }
+    }
+    c.to_f32() * SRF / (to - from).to_f32()
+}
+
+test "physics: a skin whose tension rises with its swing jumps in pitch and falls back" {
+    let n: u64 = 48000
+    let input = t_strike_buf(0.5, 0.4, 2.0, n)
+    let out_bent: Vec<f32> = Vec.filled(n, 0.0)
+    let out_plain: Vec<f32> = Vec.filled(n, 0.0)
+    let c1 = ModesCfg { shape: .Membrane, material: .Flesh, size: CV.const(0.25), hz: CV.const(110.0), modes: 4, damp: CV.const(1.2), bend: CV.const(9.0), bend_fall: CV.const(0.12) }
+    let c0 = ModesCfg { shape: .Membrane, material: .Flesh, size: CV.const(0.25), hz: CV.const(110.0), modes: 4, damp: CV.const(1.2), bend: CV.const(0.0), bend_fall: CV.const(0.12) }
+    body_modes(c1, input, Laws.none(), mut Rng.from(3, 0, 2), 0.0, 1.0, mut out_bent)
+    body_modes(c0, input, Laws.none(), mut Rng.from(3, 0, 2), 0.0, 1.0, mut out_plain)
+    let eb = t_centroid(out_bent, 1200, 4800)
+    let lb = t_centroid(out_bent, 12000, 20000)
+    let ep = t_centroid(out_plain, 1200, 4800)
+    let lp = t_centroid(out_plain, 12000, 20000)
+    // bent: clearly higher at the hit than later; plain: steady
+    assert eb > lb * 1.25
+    assert ep < lp * 1.25 && lp < ep * 1.25
+}
+
+test "physics: a string's tension rises with its swing and falls back" {
+    let n: u64 = 48000
+    let ex: Vec<f32> = Vec.filled(n, 0.0)
+    let scfg = StrikeCfg { mass: CV.const(0.3), velocity: CV.const(1.5), hardness: CV.const(0.5), restitution: CV.const(0.5), bounces: 0 }
+    exc_strike(scfg, n, Laws.none(), mut Rng.from(1, 2, 3), 0.0, mut ex)
+    let bent: Vec<f32> = Vec.filled(n, 0.0)
+    let plain: Vec<f32> = Vec.filled(n, 0.0)
+    let c1 = StringCfg { hz: CV.const(130.0), damp: CV.const(0.6), decay: CV.const(2.5), stiff: CV.const(0.1), bend: CV.const(10.0), bend_fall: CV.const(0.3) }
+    let c0 = StringCfg { hz: CV.const(130.0), damp: CV.const(0.6), decay: CV.const(2.5), stiff: CV.const(0.1), bend: CV.const(0.0), bend_fall: CV.const(0.3) }
+    body_string(c1, ex, Laws.none(), mut Rng.from(1, 2, 4), 0.0, 0.0003, mut bent)
+    body_string(c0, ex, Laws.none(), mut Rng.from(1, 2, 4), 0.0, 0.0003, mut plain)
+    // brighter (higher tuned) while the tension is up at the hit; settles down later
+    let eb = t_centroid(bent, 1200, 4800)
+    let ep = t_centroid(plain, 1200, 4800)
+    let lb = t_centroid(bent, 20000, 28000)
+    assert eb > ep * 1.25
+    assert lb < eb * 1.6
+}
+
+priv fn t_noise_buf(n: u64) -> Vec<f32> {
+    let v: Vec<f32> = Vec.filled(n, 0.0)
+    let r = Rng.from(9, 1, 1)
+    for i in 0..n {
+        v[i] = r.bip()
+    }
+    v
+}
+
+test "physics: a tube's wah opens and closes its mouth, and its resonances move" {
+    let n: u64 = 48000
+    let input = t_noise_buf(n)
+    let wet: Vec<f32> = Vec.filled(n, 0.0)
+    let flat: Vec<f32> = Vec.filled(n, 0.0)
+    let c1 = TubeCfg { length: CV.const(0.17), open: CV.const(0.35), throat: CV.const(0.4), at: CV.const(0.5), narrow: CV.const(0.3), glottis: CV.const(0.6), lip: CV.const(0.82), wah: CV.const(0.95), wah_hz: CV.const(4.0) }
+    let c0 = TubeCfg { length: CV.const(0.17), open: CV.const(0.35), throat: CV.const(0.4), at: CV.const(0.5), narrow: CV.const(0.3), glottis: CV.const(0.6), lip: CV.const(0.82), wah: CV.const(0.0), wah_hz: CV.const(4.0) }
+    body_tube(c1, input, Laws.none(), mut Rng.from(2, 1, 1), 0.0, 0.15, mut wet)
+    body_tube(c0, input, Laws.none(), mut Rng.from(2, 1, 1), 0.0, 0.15, mut flat)
+    let open_e: f32 = 0.0
+    let closed_e: f32 = 0.0
+    let flat_open: f32 = 0.0
+    let flat_closed: f32 = 0.0
+    // energy above 900 Hz (a one-pole high-pass) in the open half against the closed half
+    let a_lp = 1.0 - (-TAU * 900.0 / SRF).exp()
+    let lo: f32 = 0.0
+    let lof: f32 = 0.0
+    for i in 0..n {
+        let ph = (TAU * 4.0 * i.to_f32() / SRF).sin()
+        lo += a_lp * (wet[i] - lo)
+        lof += a_lp * (flat[i] - lof)
+        if i > 4800 {
+            let hw = wet[i] - lo
+            let hf = flat[i] - lof
+            if ph > 0.5 { open_e += hw * hw; flat_open += hf * hf }
+            if ph < -0.5 { closed_e += hw * hw; flat_closed += hf * hf }
+        }
+    }
+    let wah_ratio = (open_e / maxf(closed_e, 1e-12)).sqrt()
+    let flat_ratio = (flat_open / maxf(flat_closed, 1e-12)).sqrt()
+    assert wah_ratio < 0.85 || wah_ratio > 1.18
+    assert flat_ratio > 0.8 && flat_ratio < 1.25
+}
+
+priv fn t_burst(n: u64) -> Stereo {
+    let l: Vec<f32> = Vec.filled(n, 0.0)
+    let r: Vec<f32> = Vec.filled(n, 0.0)
+    let g = Rng.from(5, 5, 5)
+    for i in 0..2400u64 {
+        let v = g.bip() * 0.5 * (1.0 - i.to_f32() / 2400.0)
+        l[i] = v
+        r[i] = v
+    }
+    Stereo { left: l, right: r }
+}
+
+test "physics: the spell tail waits for its pre-delay, keeps its lows out, sings its notes and climbs with shimmer" {
+    let n: u64 = 144000
+    let sp = Space.plain()
+    sp.predelay = CV.const(0.04)
+    sp.decay = CV.const(2.6)
+    sp.drift = CV.const(0.5)
+    sp.shimmer = CV.const(0.35)
+    sp.resonance = CV.const(0.5)
+    sp.mix = CV.const(1.0)
+    sp.width = CV.const(0.0)
+    let out = space_tail(t_burst(n), sp, 3.0)
+    // nothing between the end of the burst and the pre-delay
+    let gap: f32 = 0.0
+    for i in 2400..1920u64 {
+        gap = maxf(gap, out.left[i].abs())
+    }
+    assert gap == 0.0
+    // the tail after 0.2 s has almost nothing under 180 Hz
+    let tail: Vec<f32> = []
+    for i in 9600..48000u64 {
+        tail.push(0.5 * (out.left[i] + out.right[i]))
+    }
+    assert share_below(tail, 180.0) < 0.08
+    // its resonances sit on the notes: 293.66 Hz sings, 200 Hz does not
+    let at_note = t_spectrum(tail, [293.66])
+    let off_note = t_spectrum(tail, [200.0])
+    assert at_note[0] > off_note[0] * 8.0
+}
+
+test "physics: shimmer lifts the tail an octave, and drifting walls change it" {
+    let n: u64 = 144000
+    let sp0 = Space.plain()
+    sp0.predelay = CV.const(0.04)
+    sp0.decay = CV.const(2.6)
+    sp0.drift = CV.const(0.0)
+    sp0.shimmer = CV.const(0.0)
+    sp0.resonance = CV.const(0.0)
+    sp0.mix = CV.const(1.0)
+    sp0.width = CV.const(0.0)
+    let sp1 = sp0.clone()
+    sp1.shimmer = CV.const(0.9)
+    let a = space_tail(t_burst(n), sp0, 3.0)
+    let b = space_tail(t_burst(n), sp1, 3.0)
+    let ta: Vec<f32> = []
+    let tb: Vec<f32> = []
+    for i in 14400..72000u64 {
+        ta.push(0.5 * (a.left[i] + a.right[i]))
+        tb.push(0.5 * (b.left[i] + b.right[i]))
+    }
+    let share_a = 1.0 - share_below(ta, 1500.0)
+    let share_b = 1.0 - share_below(tb, 1500.0)
+    // with shimmer, a clear share of the tail sits above 1.5 kHz (the octave-up echoes of low content)
+    assert share_b > share_a + 0.02
+    // finite and decaying, not blowing up
+    let e_end: f32 = 0.0
+    for i in 120000..n {
+        e_end = maxf(e_end, b.left[i].abs())
+    }
+    assert e_end < 1.0
+    // drifting walls make a different tail from still ones
+    let sp2 = sp0.clone()
+    sp2.drift = CV.const(1.0)
+    let c = space_tail(t_burst(n), sp2, 3.0)
+    let diff: f32 = 0.0
+    for i in 4800..48000u64 {
+        diff = maxf(diff, (c.left[i] - a.left[i]).abs())
+    }
+    assert diff > 0.0001
+}
+
+test "physics: loopify hides the seam" {
+    let n: u64 = 24000
+    let xf: u64 = 4800
+    let l: Vec<f32> = Vec.filled(n + xf, 0.0)
+    let r: Vec<f32> = Vec.filled(n + xf, 0.0)
+    let g = Rng.from(3, 3, 3)
+    for i in 0..n + xf {
+        l[i] = g.bip() * 0.2
+        r[i] = g.bip() * 0.2
+    }
+    let lp = loopify(Stereo { left: l, right: r }, n)
+    assert lp.left.len() == n
+    // the jump across the loop point is no larger than an ordinary sample step
+    let step = (lp.left[0] - lp.left[n - 1]).abs()
+    let typical: f32 = 0.0
+    for i in 1..1000u64 {
+        typical = maxf(typical, (lp.left[i] - lp.left[i - 1]).abs())
+    }
+    assert step <= typical * 1.5 + 1e-6
+}

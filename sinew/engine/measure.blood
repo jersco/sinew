@@ -1,0 +1,703 @@
+/// Measurements used by tests: pitch by a windowed DFT search, K-weighted level, brightness, decay.
+namespace engine.measure
+
+const TAU: f32 = 6.283185307179586
+
+priv fn min_u64(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
+
+/// Power of a Hann-windowed sinusoid at frequency `f` over `len` samples from `from`.
+pub fn tone_power(x: [f32], from: u64, len: u64, f: f32) -> f32 {
+    let w = TAU * f / 48000.0
+    let re: f32 = 0.0
+    let im: f32 = 0.0
+    let n = min_u64(len, x.len() - from)
+    for i in 0..n {
+        let win = 0.5 - 0.5 * (TAU * i.to_f32() / (n - 1).to_f32()).cos()
+        let (s, c) = (w * i.to_f32()).sin_cos()
+        let v = x[from + i] * win
+        re += v * c
+        im -= v * s
+    }
+    re * re + im * im
+}
+
+/// Frequency of the strongest sinusoid within 6% of `expected`, to well under a cent.
+/// Searches a Hann-windowed segment from `from_sec` lasting `len` samples.
+pub fn pitch_hz(x: [f32], from_sec: f32, len: u64, expected: f32) -> f32 {
+    let from = (from_sec.to_f64() * 48000.0).round().to_u64()
+    let n = if from + len > x.len() { x.len() - from } else { len }
+    if n < 512 { return 0.0 }
+    let lo = expected * 0.94
+    let hi = expected * 1.06
+    let steps = 96u64
+    let best_i: u64 = 0
+    let best_p: f32 = -1.0
+    for i in 0..=steps {
+        let f = lo + (hi - lo) * i.to_f32() / steps.to_f32()
+        let p = tone_power(x, from, n, f)
+        if p > best_p {
+            best_p = p
+            best_i = i
+        }
+    }
+    let step = (hi - lo) / steps.to_f32()
+    let a = lo + (best_i.to_f32() - 1.0) * step
+    let b = lo + (best_i.to_f32() + 1.0) * step
+    if a < 1.0 { a = 1.0 }
+    let phi = 0.61803399f32
+    let c = b - phi * (b - a)
+    let d = a + phi * (b - a)
+    let pc = tone_power(x, from, n, c)
+    let pd = tone_power(x, from, n, d)
+    for _ in 0..26 {
+        if pc > pd {
+            b = d
+            d = c
+            pd = pc
+            c = b - phi * (b - a)
+            pc = tone_power(x, from, n, c)
+        } else {
+            a = c
+            c = d
+            pc = pd
+            d = a + phi * (b - a)
+            pd = tone_power(x, from, n, d)
+        }
+    }
+    0.5 * (a + b)
+}
+
+/// Pitch error in cents of `measured` against equal-tempered `midi` (A4 = 440).
+pub fn cents_off(measured: f32, midi: f32) -> f32 {
+    let target = 440.0 * ((midi - 69.0) / 12.0).exp2()
+    1200.0 * (measured / target).ln() / 0.6931472
+}
+
+/// RMS of a window in dBFS (0 dB = full scale sine RMS would be -3 dB).
+pub fn rms_db(x: [f32], from_sec: f32, len: u64) -> f32 {
+    let from = (from_sec.to_f64() * 48000.0).round().to_u64()
+    if from >= x.len() { return -200.0 }
+    let n = min_u64(len, x.len() - from)
+    let s: f64 = 0.0
+    for i in 0..n {
+        let v = x[from + i].to_f64()
+        s += v * v
+    }
+    if s <= 0.0 { return -200.0 }
+    (10.0 * (s / n.to_f64()).log10()).to_f32()
+}
+
+/// Peak absolute sample.
+pub fn peak(x: [f32]) -> f32 {
+    let p: f32 = 0.0
+    for v in x {
+        let a = v.abs()
+        if a > p { p = a }
+    }
+    p
+}
+
+/// Brightness: RMS of the first difference over RMS of the signal, over a window.
+/// Rises with the spectral centroid (about 2*pi*f/SR per sinusoid).
+pub fn brightness(x: [f32], from_sec: f32, len: u64) -> f32 {
+    let from = (from_sec.to_f64() * 48000.0).round().to_u64()
+    if from + 1 >= x.len() { return 0.0 }
+    let n = min_u64(len, x.len() - from - 1)
+    let e: f64 = 0.0
+    let d: f64 = 0.0
+    for i in 0..n {
+        let a = x[from + i].to_f64()
+        let b = x[from + i + 1].to_f64()
+        e += a * a
+        let df = b - a
+        d += df * df
+    }
+    if e <= 0.0 { return 0.0 }
+    (d / e).sqrt().to_f32()
+}
+
+priv fn k_filter(x: [f32]) -> Vec<f32> {
+    // BS.1770 K-weighting at 48 kHz: stage 1 high shelf, then stage 2 high pass.
+    let out: Vec<f32> = Vec.filled(x.len(), 0.0)
+    let x1: f64 = 0.0
+    let x2: f64 = 0.0
+    let y1: f64 = 0.0
+    let y2: f64 = 0.0
+    let z1: f64 = 0.0
+    let z2: f64 = 0.0
+    let w1: f64 = 0.0
+    let w2: f64 = 0.0
+    for i in 0..x.len() {
+        let v = x[i].to_f64()
+        let y = 1.53512485958697 * v - 2.69169618940638 * x1 + 1.19839281085285 * x2 + 1.69065929318241 * y1 - 0.73248077421585 * y2
+        x2 = x1
+        x1 = v
+        y2 = y1
+        y1 = y
+        let z = 1.0 * y - 2.0 * z1 + 1.0 * z2 + 1.99004745483398 * w1 - 0.99007225036621 * w2
+        z2 = z1
+        z1 = y
+        w2 = w1
+        w1 = z
+        out[i] = z.to_f32()
+    }
+    out
+}
+
+/// Integrated loudness in LUFS (BS.1770-style: K-weighting, 400 ms blocks every 100 ms, -70 LUFS
+/// absolute gate and -10 LU relative gate). Short signals fall back to their ungated mean square.
+pub fn lufs(left: [f32], right: [f32]) -> f32 {
+    let kl = k_filter(left)
+    let kr = k_filter(right)
+    let n = if kl.len() < kr.len() { kl.len() } else { kr.len() }
+    let blk: u64 = 19200
+    let hop: u64 = 4800
+    if n < blk {
+        let s: f64 = 0.0
+        for i in 0..n {
+            let a = kl[i].to_f64()
+            let b = kr[i].to_f64()
+            s += a * a + b * b
+        }
+        if n == 0 || s <= 0.0 { return -200.0 }
+        return (-0.691 + 10.0 * (s / n.to_f64()).log10()).to_f32()
+    }
+    let nb = (n - blk) / hop + 1
+    let powers: Vec<f64> = Vec.filled(nb, 0.0)
+    // Sliding sum of squares for both channels.
+    let acc: f64 = 0.0
+    for i in 0..blk {
+        let a = kl[i].to_f64()
+        let b = kr[i].to_f64()
+        acc += a * a + b * b
+    }
+    for b in 0..nb {
+        if b > 0 {
+            let out0 = (b - 1) * hop
+            let in0 = out0 + blk
+            for j in 0..hop {
+                let a0 = kl[out0 + j].to_f64()
+                let b0 = kr[out0 + j].to_f64()
+                let a1 = kl[in0 + j].to_f64()
+                let b1 = kr[in0 + j].to_f64()
+                acc += a1 * a1 + b1 * b1 - a0 * a0 - b0 * b0
+            }
+        }
+        powers[b] = acc / blk.to_f64()
+    }
+    let sum1: f64 = 0.0
+    let cnt1: u64 = 0
+    for b in 0..nb {
+        let l = -0.691 + 10.0 * (powers[b] + 1e-30).log10()
+        if l > -70.0 {
+            sum1 += powers[b]
+            cnt1 += 1
+        }
+    }
+    if cnt1 == 0 { return -200.0 }
+    let rel = -0.691 + 10.0 * (sum1 / cnt1.to_f64()).log10() - 10.0
+    let sum2: f64 = 0.0
+    let cnt2: u64 = 0
+    for b in 0..nb {
+        let l = -0.691 + 10.0 * (powers[b] + 1e-30).log10()
+        if l > -70.0 && l > rel {
+            sum2 += powers[b]
+            cnt2 += 1
+        }
+    }
+    if cnt2 == 0 { return -200.0 }
+    (-0.691 + 10.0 * (sum2 / cnt2.to_f64()).log10()).to_f32()
+}
+
+/// Plain (ungated) K-weighted RMS in dBFS of stereo buffers.
+pub fn k_rms_db(left: [f32], right: [f32]) -> f32 {
+    let kl = k_filter(left)
+    let kr = k_filter(right)
+    let n = kl.len()
+    if n == 0 { return -200.0 }
+    let s: f64 = 0.0
+    for i in 0..n {
+        let a = kl[i].to_f64()
+        let b = kr[i].to_f64()
+        s += a * a + b * b
+    }
+    if s <= 0.0 { return -200.0 }
+    (10.0 * (0.5 * s / n.to_f64()).log10()).to_f32()
+}
+
+/// RMS envelope in dB of `x` over a short window at `t` seconds.
+pub fn level_at(x: [f32], t: f32, window: u64) -> f32 {
+    let from = ((t.to_f64() * 48000.0).round().to_u64())
+    if from >= x.len() { return -200.0 }
+    let n = min_u64(window, x.len() - from)
+    let s: f64 = 0.0
+    for i in 0..n {
+        let v = x[from + i].to_f64()
+        s += v * v
+    }
+    if s <= 0.0 { return -200.0 }
+    (10.0 * (s / n.to_f64()).log10()).to_f32()
+}
+
+/// Rough T60 in seconds: slope of the RMS envelope (20 ms blocks) from the peak down 25 dB.
+pub fn t60(x: [f32], from_sec: f32) -> f32 {
+    let hop: u64 = 960
+    let start = (from_sec.to_f64() * 48000.0).to_u64()
+    if start + hop >= x.len() { return 0.0 }
+    let nb = (x.len() - start) / hop
+    if nb < 6 { return 0.0 }
+    let env: Vec<f32> = []
+    for b in 0..nb {
+        env.push(rms_db(x, (start + b * hop).to_f32() / 48000.0, hop))
+    }
+    let pk: u64 = 0
+    for b in 1..nb {
+        if env[b] > env[pk] { pk = b }
+    }
+    let sx: f64 = 0.0
+    let sy: f64 = 0.0
+    let sxx: f64 = 0.0
+    let sxy: f64 = 0.0
+    let m: u64 = 0
+    let b = pk
+    while b < nb {
+        if env[b] < env[pk] - 25.0 { break }
+        let t = b.to_f64() * 0.02
+        sx += t
+        sy += env[b].to_f64()
+        sxx += t * t
+        sxy += t * env[b].to_f64()
+        m += 1
+        b += 1
+    }
+    if m < 4 { return 0.0 }
+    let mf = m.to_f64()
+    let slope = (mf * sxy - sx * sy) / (mf * sxx - sx * sx)
+    if slope < -0.001 { (-60.0 / slope).to_f32() } else { 0.0 }
+}
+
+test "cent off zero for A4" { assert cents_off(440.0, 69.0).abs() < 0.001 }
+test "k rms of silence is very low" {
+    let z: Vec<f32> = Vec.filled(4800, 0.0)
+    assert k_rms_db(z, z) < -150.0
+}
+
+/// In-place radix-2 FFT on two power-of-two arrays.
+pub fn fft(mut re: [f32], mut im: [f32]) {
+    let n = re.len()
+    if n < 2 { return }
+    let j = 0u64
+    for i in 1..n {
+        let bit = n >> 1
+        while (j & bit) != 0 {
+            j ^= bit
+            bit >>= 1
+        }
+        j ^= bit
+        if i < j {
+            let tr = re[i]
+            re[i] = re[j]
+            re[j] = tr
+            let ti = im[i]
+            im[i] = im[j]
+            im[j] = ti
+        }
+    }
+    let len = 2u64
+    while len <= n {
+        let ang = -TAU / len.to_f32()
+        let (wi, wr) = ang.sin_cos()
+        let half = len >> 1
+        let start = 0u64
+        while start < n {
+            let cr: f32 = 1.0
+            let ci: f32 = 0.0
+            for k in 0..half {
+                let a = start + k
+                let b = a + half
+                let xr = re[b] * cr - im[b] * ci
+                let xi = re[b] * ci + im[b] * cr
+                re[b] = re[a] - xr
+                im[b] = im[a] - xi
+                re[a] += xr
+                im[a] += xi
+                let nr = cr * wr - ci * wi
+                ci = cr * wi + ci * wr
+                cr = nr
+            }
+            start += len
+        }
+        len <<= 1
+    }
+}
+
+/// Spectral centroid in Hz of a signal, averaged over Hann-windowed 4096-point frames (hop 2048),
+/// using bins up to 16 kHz. This is the same kind of measure as ears/measure.py's centroid_hz.
+pub fn centroid_hz(x: [f32]) -> f32 {
+    let n = 4096u64
+    let hop = 2048u64
+    if x.len() < n { return 0.0 }
+    let re: Vec<f32> = Vec.filled(n, 0.0)
+    let im: Vec<f32> = Vec.filled(n, 0.0)
+    let num: f64 = 0.0
+    let den: f64 = 0.0
+    let at = 0u64
+    while at + n <= x.len() {
+        for i in 0..n {
+            let w = 0.5 - 0.5 * (TAU * i.to_f32() / (n - 1).to_f32()).cos()
+            re[i] = x[at + i] * w
+            im[i] = 0.0
+        }
+        fft(mut re, mut im)
+        for k in 1..n / 2 {
+            let f = k.to_f32() * 48000.0 / n.to_f32()
+            if f > 16000.0 { break }
+            let p = (re[k] * re[k] + im[k] * im[k]).to_f64()
+            num += f.to_f64() * p
+            den += p
+        }
+        at += hop
+    }
+    if den <= 0.0 { 0.0 } else { (num / den).to_f32() }
+}
+
+/// Harmonic levels of a note from `from_sec` to `to_sec`: returns [h1, h2, h3, h4, h5, h6] in dB
+/// relative to h1. Each harmonic is the strongest FFT bin within +-2.5% of k*f0, as
+/// reference/piano_compare.py measures them.
+pub fn partials_db(x: [f32], f0: f32, from_sec: f32, to_sec: f32) -> Vec<f32> {
+    let from = (from_sec.to_f64() * 48000.0).round().to_u64()
+    let end = (to_sec.to_f64() * 48000.0).round().to_u64()
+    let n = if end > x.len() { if from < x.len() { x.len() - from } else { 0 } } else { end - from }
+    if n < 512 { return [0.0, -200.0, -200.0, -200.0, -200.0, -200.0] }
+    let size = 1u64
+    while size < n * 2 { size <<= 1 }
+    let re: Vec<f32> = Vec.filled(size, 0.0)
+    let im: Vec<f32> = Vec.filled(size, 0.0)
+    for i in 0..n {
+        let w = 0.5 - 0.5 * (TAU * i.to_f32() / (n - 1).to_f32()).cos()
+        re[i] = x[from + i] * w
+    }
+    fft(mut re, mut im)
+    let out: Vec<f32> = []
+    let p1: f32 = 0.0
+    for h in 1..=6u64 {
+        let target = f0 * h.to_f32()
+        let lo = ((target * 0.975).to_f64() * size.to_f64() / 48000.0).floor().to_u64()
+        let hi = ((target * 1.025).to_f64() * size.to_f64() / 48000.0).ceil().to_u64()
+        let best: f32 = 0.0
+        let k = if lo < 1 { 1 } else { lo }
+        while k <= hi && k < size / 2 {
+            let p = re[k] * re[k] + im[k] * im[k]
+            if p > best { best = p }
+            k += 1
+        }
+        if h == 1 { p1 = best }
+        out.push(best)
+    }
+    let db: Vec<f32> = []
+    for v in out {
+        db.push(10.0 * ((v + 1e-30) / (p1 + 1e-30)).log10())
+    }
+    db
+}
+
+/// Pearson correlation between left and right over the whole buffer.
+pub fn correlation(left: [f32], right: [f32]) -> f32 {
+    let n = min_u64(left.len(), right.len())
+    let sl: f64 = 0.0
+    let sr: f64 = 0.0
+    let sll: f64 = 0.0
+    let srr: f64 = 0.0
+    let slr: f64 = 0.0
+    for i in 0..n {
+        let a = left[i].to_f64()
+        let b = right[i].to_f64()
+        sl += a
+        sr += b
+        sll += a * a
+        srr += b * b
+        slr += a * b
+    }
+    let nf = n.to_f64()
+    let cov = slr - sl * sr / nf
+    let vl = sll - sl * sl / nf
+    let vr = srr - sr * sr / nf
+    if vl <= 0.0 || vr <= 0.0 { return 0.0 }
+    (cov / (vl * vr).sqrt()).to_f32()
+}
+
+test "fft of a cosine peaks at its frequency" {
+    let n = 1024u64
+    let re: Vec<f32> = Vec.filled(n, 0.0)
+    let im: Vec<f32> = Vec.filled(n, 0.0)
+    for i in 0..n { re[i] = (TAU * 100.0 * i.to_f32() / 48000.0).cos() }
+    fft(mut re, mut im)
+    // 100 Hz * 1024 / 48000 = 2.133 bins: bins 2 and 3 share the energy.
+    assert re[2].abs() > 100.0 && re[2].abs() > re[5].abs()
+}
+
+test "correlation is one for identical and lower for different signals" {
+    let a: Vec<f32> = Vec.filled(1000, 0.0)
+    let b: Vec<f32> = Vec.filled(1000, 0.0)
+    for i in 0..1000u64 {
+        a[i] = (i.to_f32() * 0.1).sin()
+        b[i] = (i.to_f32() * 0.23).sin()
+    }
+    assert (correlation(a, a) - 1.0).abs() < 0.001
+    assert correlation(a, b).abs() < 0.9
+}
+
+/// Spectral centroid in Hz of one Hann-windowed span `x[from..from+len]` (zero-padded to a power of
+/// two, bins up to 16 kHz). With len = 9600 this is the centroid of the first 200 ms.
+pub fn centroid_span(x: [f32], from: u64, len: u64) -> f32 {
+    if from >= x.len() { return 0.0 }
+    let n = min_u64(len, x.len() - from)
+    let size = 1u64
+    while size < n { size <<= 1 }
+    if size < 1024 { return 0.0 }
+    let re: Vec<f32> = Vec.filled(size, 0.0)
+    let im: Vec<f32> = Vec.filled(size, 0.0)
+    for i in 0..n {
+        let w = 0.5 - 0.5 * (TAU * i.to_f32() / (n - 1).to_f32()).cos()
+        re[i] = x[from + i] * w
+    }
+    fft(mut re, mut im)
+    let num: f64 = 0.0
+    let den: f64 = 0.0
+    for k in 1..size / 2 {
+        let f = k.to_f32() * 48000.0 / size.to_f32()
+        if f > 16000.0 { break }
+        let p = (re[k] * re[k] + im[k] * im[k]).to_f64()
+        num += f.to_f64() * p
+        den += p
+    }
+    if den <= 0.0 { 0.0 } else { (num / den).to_f32() }
+}
+
+/// Fraction of the energy of `x[from..from+len]` that lies between `lo` and `hi` Hz.
+pub fn band_fraction(x: [f32], from: u64, len: u64, lo: f32, hi: f32) -> f32 {
+    if from >= x.len() { return 0.0 }
+    let n = min_u64(len, x.len() - from)
+    let size = 1u64
+    while size < n { size <<= 1 }
+    if size < 1024 { return 0.0 }
+    let re: Vec<f32> = Vec.filled(size, 0.0)
+    let im: Vec<f32> = Vec.filled(size, 0.0)
+    for i in 0..n {
+        let w = 0.5 - 0.5 * (TAU * i.to_f32() / (n - 1).to_f32()).cos()
+        re[i] = x[from + i] * w
+    }
+    fft(mut re, mut im)
+    let inb: f64 = 0.0
+    let tot: f64 = 0.0
+    for k in 1..size / 2 {
+        let f = k.to_f32() * 48000.0 / size.to_f32()
+        if f > 16000.0 { break }
+        let p = (re[k] * re[k] + im[k] * im[k]).to_f64()
+        tot += p
+        if f >= lo && f < hi { inb += p }
+    }
+    if tot <= 0.0 { 0.0 } else { (inb / tot).to_f32() }
+}
+
+// ---- Attack, noise and band measures used by the piano, strings and winds tests ----
+
+/// Smoothed RMS envelope: at each sample, sqrt(mean of x*x over `win` samples around it), treating
+/// samples outside the buffer as silence (the same as numpy.convolve(x*x, ones(win)/win, "same")).
+pub fn smooth_env(x: [f32], win: u64) -> Vec<f32> {
+    let n = x.len()
+    let pre: Vec<f64> = Vec.filled(n + 1, 0.0)
+    for i in 0..n { pre[i + 1] = pre[i] + x[i].to_f64() * x[i].to_f64() }
+    let out: Vec<f32> = Vec.filled(n, 0.0)
+    let h = win >> 1
+    for i in 0..n {
+        let a = if i > h { i - h } else { 0 }
+        let b0 = i + h
+        let b = if b0 < n { b0 } else { n }
+        out[i] = ((pre[b] - pre[a]) / win.to_f64()).max(0.0).sqrt().to_f32()
+    }
+    out
+}
+
+/// Where a note starts: 48 samples before the 5 ms RMS envelope first rises above 5% of its peak
+/// (reference/like.py's cut). Returned as a start index, 0 if the buffer is silent.
+pub fn like_onset(x: [f32]) -> u64 {
+    let e = smooth_env(x, 240)
+    let top: f32 = 0.0
+    for v in e {
+        if v > top { top = v }
+    }
+    if top <= 0.0 { return 0 }
+    for i in 0..e.len() {
+        if e[i] > top * 0.05 { return if i > 48 { i - 48 } else { 0 } }
+    }
+    0
+}
+
+/// Where a loud attack starts, for reference/piano_attack.py's measure: 24 samples before the
+/// absolute waveform first rises above 3% of its peak. Returned as a start index.
+pub fn attack_onset(x: [f32]) -> u64 {
+    let top: f32 = 0.0
+    for v in x { if v.abs() > top { top = v.abs() } }
+    if top <= 0.0 { return 0 }
+    for i in 0..x.len() {
+        if x[i].abs() > top * 0.03 { return if i > 24 { i - 24 } else { 0 } }
+    }
+    0
+}
+
+/// Milliseconds to -3 dB from the attack of the note, as reference/like.py measures it: the smoothed
+/// 2 ms RMS envelope's peak within the first 0.6 s, and the first time the envelope crosses 0.707 of it.
+pub fn rise_ms(x: [f32]) -> f32 {
+    let on = like_onset(x)
+    let n = x.len() - on
+    let y: Vec<f32> = Vec.filled(n, 0.0)
+    for i in 0..n { y[i] = x[on + i] }
+    let e = smooth_env(y, 96)
+    let lim = if y.len() < 28800 { y.len() } else { 28800 }
+    let top: f32 = 0.0
+    for i in 0..lim {
+        if e[i] > top { top = e[i] }
+    }
+    if top <= 0.0 { return 0.0 }
+    let target = top * 0.70710678
+    for i in 0..e.len() {
+        if e[i] > target { return i.to_f32() / 48.0 }
+    }
+    0.0
+}
+
+/// The attack cut reference/piano_attack.py uses: from 24 samples before the first 3%-of-peak sample,
+/// then exactly 2 s.
+pub fn attack_cut(x: [f32]) -> Vec<f32> {
+    let on = attack_onset(x)
+    let y: Vec<f32> = Vec.filled(96000u64, 0.0)
+    let n = if x.len() - on < 96000u64 { x.len() - on } else { 96000u64 }
+    for i in 0..n { y[i] = x[on + i] }
+    y
+}
+
+/// Milliseconds to -3 dB from the attack as reference/piano_attack.py measures it: 2 ms smoothed RMS
+/// envelope of the attack-cut note, its peak within the first 0.3 s, first crossing of 0.707 of it.
+pub fn attack_ms(x: [f32]) -> f32 {
+    let y = attack_cut(x)
+    let e = smooth_env(y, 96)
+    let top: f32 = 0.0
+    for i in 0..14400u64 {
+        if e[i] > top { top = e[i] }
+    }
+    if top <= 0.0 { return 0.0 }
+    let target = top * 0.70710678
+    for i in 0..14400u64 {
+        if e[i] > target { return i.to_f32() / 48.0 }
+    }
+    0.0
+}
+
+/// Mean-square power (sums to the mean square of the span) of x[a..b] between lo and hi Hz: Hann
+/// window, zero-padded to a power of two at least `nmin`, one-sided spectrum doubled. So a sine of
+/// amplitude A filling the span has power A*A/2, and the full band 0..24000 sums to the mean square.
+pub fn band_power(x: [f32], a: u64, b: u64, lo: f32, hi: f32, nmin: u64) -> f64 {
+    if a >= x.len() || b <= a { return 0.0 }
+    let end = if b < x.len() { b } else { x.len() }
+    let len = end - a
+    let sz = 1u64
+    while sz < len || sz < nmin { sz <<= 1 }
+    let size = sz
+    let re: Vec<f32> = Vec.filled(size, 0.0)
+    let im: Vec<f32> = Vec.filled(size, 0.0)
+    let w2: f64 = 0.0
+    for i in 0..len {
+        let w = 0.5 - 0.5 * (TAU * i.to_f32() / (len - 1).to_f32()).cos()
+        w2 += w.to_f64() * w.to_f64()
+        re[i] = x[a + i] * w
+    }
+    fft(mut re, mut im)
+    let scale = 48000.0 / size.to_f32()
+    let k0 = (lo / scale).ceil().to_u64()
+    let klo = if k0 < 1 { 1 } else { k0 }
+    let kh0 = (hi / scale).ceil().to_u64()
+    let khi = if kh0 < size / 2 { kh0 } else { size / 2 }
+    let e: f64 = 0.0
+    for k in klo..khi {
+        e += (re[k] * re[k] + im[k] * im[k]).to_f64()
+    }
+    if w2 <= 0.0 { 0.0 } else { 2.0 * e / (w2 * size.to_f64()) }
+}
+
+/// The reference level for band levels: the loudest 100 ms of the note (mean square, starting every
+/// 25 ms within the first second), as reference/like.py uses.
+pub fn loudest_100ms(x: [f32]) -> f64 {
+    let lim = if x.len() < 48000 { x.len() } else { 48000 }
+    let refv: f64 = 0.0
+    let i0: u64 = 0
+    while i0 + 4800 <= lim {
+        let sm: f64 = 0.0
+        for j in 0..4800u64 {
+            let v = x[i0 + j].to_f64()
+            sm += v * v
+        }
+        if sm / 4800.0 > refv { refv = sm / 4800.0 }
+        i0 += 1200
+    }
+    refv
+}
+
+/// Level in dB of one band of a window, against the loudest 100 ms of the note (like.py's bands).
+/// Uses a window at least 32768 long: the 40 Hz bands and low notes need that resolution.
+pub fn like_band_db(x: [f32], a_sec: f32, b_sec: f32, lo: f32, hi: f32, ref: f64) -> f32 {
+    if ref <= 0.0 { return -90.0 }
+    let a = (a_sec.to_f64() * 48000.0).round().to_u64()
+    let b = (b_sec.to_f64() * 48000.0).round().to_u64()
+    let p = band_power(x, a, b, lo, hi, 32768)
+    let v = (10.0 * (p / ref + 1e-12).log10()).to_f32()
+    if v < -90.0 { -90.0 } else { v }
+}
+
+/// Energy between the partials of a note, in dB of the total 40 Hz..9 kHz energy, measured on the
+/// first 250 ms of the attack-cut note (reference/piano_attack.py's between-partials number).
+/// Partials sit at f0*k*sqrt(1 + 0.0004 k*k) for k=1..60, each with a guard of max(14 Hz, 1.2%).
+pub fn between_partials_db(x: [f32], f0: f32) -> f32 {
+    let y = attack_cut(x)
+    let len = 12000u64
+    let n = 16384u64
+    let re: Vec<f32> = Vec.filled(n, 0.0)
+    let im: Vec<f32> = Vec.filled(n, 0.0)
+    let w2: f64 = 0.0
+    for i in 0..len {
+        let w = 0.5 - 0.5 * (TAU * i.to_f32() / (len - 1).to_f32()).cos()
+        w2 += w.to_f64() * w.to_f64()
+        re[i] = y[i] * w
+    }
+    fft(mut re, mut im)
+    let df = 48000.0 / n.to_f32()
+    let tot: f64 = 0.0
+    let off: f64 = 0.0
+    for k in 1..n / 2 {
+        let f = k.to_f32() * df
+        if f <= 40.0 || f >= 9000.0 { continue }
+        let near0 = false
+        for h in 1..=60u64 {
+            let fh = f0 * h.to_f32() * (1.0 + 0.0004 * h.to_f32() * h.to_f32()).sqrt()
+            let tol = (14.0f32).max(fh * 0.012)
+            if (f - fh).abs() < tol { near0 = true; break }
+        }
+        let p = (re[k] * re[k] + im[k] * im[k]).to_f64()
+        tot += p
+        if !near0 { off += p }
+    }
+    if tot <= 0.0 { -90.0 } else { (10.0 * (off / tot + 1e-30).log10()).to_f32() }
+}
+
+/// Level in dB of a piano_attack.py band (lo..hi Hz) in window a..b s, against the whole note's
+/// loudest 100 ms (its 20 Hz..16 kHz power). Used with windows 10-30, 30-80 and 80-200 ms and the
+/// bands 100-250, 250-500, 500-1000, 1000-2000, 2000-4000 Hz.
+pub fn attack_band_db(x: [f32], a_sec: f32, b_sec: f32, lo: f32, hi: f32) -> f32 {
+    let y = attack_cut(x)
+    let ref = band_power(y, 0, 4800, 20.0, 16000.0, 8192)
+    if ref <= 0.0 { return -90.0 }
+    let a = (a_sec.to_f64() * 48000.0).round().to_u64()
+    let b = (b_sec.to_f64() * 48000.0).round().to_u64()
+    let p = band_power(y, a, b, lo, hi, 8192)
+    (10.0 * (p / ref + 1e-12).log10()).to_f32()
+}

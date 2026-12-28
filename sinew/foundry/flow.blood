@@ -1,0 +1,73 @@
+/// `flow`: turbulence shed at speed and size (Strouhal): a narrower band at f = 0.2 * speed / size plus broadband air.
+namespace foundry
+
+pub fn exc_flow(cfg: FlowCfg, n: u64, laws: Laws, mut rng: Rng, vary: f32, mut out: [f32]) {
+    // tone resonator (bandpass biquad)
+    let x1: f32 = 0.0
+    let x2: f32 = 0.0
+    let y1: f32 = 0.0
+    let y2: f32 = 0.0
+    let b0: f32 = 0.0
+    let b2: f32 = 0.0
+    let a1: f32 = 0.0
+    let a2: f32 = 0.0
+    let norm1: f32 = 1.0
+    // turbulence resonator
+    let u1: f32 = 0.0
+    let u2: f32 = 0.0
+    let w1: f32 = 0.0
+    let w2: f32 = 0.0
+    let c0: f32 = 0.0
+    let c2: f32 = 0.0
+    let d1: f32 = 0.0
+    let d2: f32 = 0.0
+    let norm2: f32 = 1.0
+    let hiss: f32 = 0.0
+    let a_hiss = 1.0 - (-TAU * 1400.0 / SRF).exp()
+    let gust_off = rng.unit() * 100.0
+    let seed = rng.next()
+    let strouhal = 0.2 * (1.0 + vary * 0.08 * rng.bip())
+    for i in 0..n {
+        let t = i.to_f32() / SRF
+        if i % 32 == 0 {
+            let speed = clampf(cfg.speed.at(t), 0.0, 300.0)
+            let size = clampf(cfg.size.at(t) * laws.size.at(t), 0.0002, 5.0)
+            let q = 2.5 + 11.0 * clampf(cfg.tone.at(t), 0.0, 1.0)
+            let f = clampf(strouhal * speed / size, 30.0, 11000.0)
+            let wc = TAU * f / SRF
+            let alpha = wc.sin() / (2.0 * q)
+            let a0 = 1.0 + alpha
+            b0 = alpha / a0
+            b2 = -alpha / a0
+            a1 = -2.0 * wc.cos() / a0
+            a2 = (1.0 - alpha) / a0
+            norm1 = clampf((q * SRF / (PI * f)).sqrt() * 0.5, 0.4, 16.0)
+            let f2 = clampf(f * 0.45, 40.0, 6000.0)
+            let q2: f32 = 0.8
+            let wv = TAU * f2 / SRF
+            let al2 = wv.sin() / (2.0 * q2)
+            let a02 = 1.0 + al2
+            c0 = al2 / a02
+            c2 = -al2 / a02
+            d1 = -2.0 * wv.cos() / a02
+            d2 = (1.0 - al2) / a02
+            norm2 = clampf((q2 * SRF / (PI * f2)).sqrt() * 0.5, 0.4, 8.0)
+        }
+        let wn = rng.bip()
+        let yo = b0 * wn + b2 * x2 - a1 * y1 - a2 * y2
+        x2 = x1
+        x1 = wn
+        y2 = y1
+        y1 = yo
+        let uo = c0 * wn + c2 * u2 - d1 * w1 - d2 * w2
+        u2 = u1
+        u1 = wn
+        w2 = w1
+        w1 = uo
+        hiss += a_hiss * (wn - hiss)
+        let tone = clampf(cfg.tone.at(t), 0.0, 1.0)
+        let turb = clampf(cfg.turbulence.at(t), 0.0, 1.0)
+        let gust = 1.0 + vary * 0.45 * noise1(t * 5.0 + gust_off, seed)
+        out[i] = gust * (tone * 0.6 * yo * norm1 + turb * (0.55 * uo * norm2 + 0.14 * (wn - hiss)))
+    }
+}

@@ -1,0 +1,157 @@
+/// Log-spectrogram difference: 64 bands from 40 Hz to 16 kHz, floored 60 dB under the strongest band,
+/// both signals at the same RMS loudness. This is the measure CAPTURE.md sets for rebuilt sounds.
+namespace capture
+
+pub const SPEC_BANDS: u64 = 64
+pub const SPEC_LO: f64 = 40.0
+pub const SPEC_HI: f64 = 16000.0
+pub const SPEC_FLOOR_DB: f64 = 60.0
+pub const SPEC_N: u64 = 4096
+pub const SPEC_HOP: u64 = 2048
+
+fn rms_of(x: [f32]) -> f64 {
+    let s: f64 = 0.0
+    for v in x {
+        let d = if v == v { v.to_f64() } else { 0.0 }
+        s += d * d
+    }
+    if x.len() == 0 { 0.0 } else { (s / x.len().to_f64()).sqrt() }
+}
+
+/// Power spectral density of one Hann-windowed frame, as a new Vec of n/2+1 values.
+fn frame_psd(x: [f32], at: u64, n: u64, gain: f64) -> Vec<f64> {
+    let half = n / 2
+    let re: Vec<f64> = Vec.with_capacity(n)
+    let im: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let w = 0.5 - 0.5 * (TAU * i.to_f64() / (n - 1).to_f64()).cos()
+        let idx = at + i
+        let v0 = if idx < x.len() { x[idx].to_f64() * gain } else { 0.0 }
+        let v = if v0 == v0 { v0 } else { 0.0 }
+        re.push(v * w)
+        im.push(0.0)
+    }
+    fft(mut re, mut im, false)
+    let psd: Vec<f64> = Vec.with_capacity(half + 1)
+    for k in 0..=half {
+        psd.push(re[k] * re[k] + im[k] * im[k])
+    }
+    psd
+}
+
+/// Log spectrogram in dB: rows are frames, columns are 64 log-spaced bands (40 Hz..16 kHz).
+/// Each FFT bin's power is shared between the bands its width covers, so narrow low bands are right.
+/// The strongest band is 0 dB and every value is floored at -60 dB.
+pub fn log_spectrogram_db(x: [f32], gain: f64) -> Vec<f64> {
+    let n = SPEC_N
+    let hop = SPEC_HOP
+    let frames = if x.len() < n { 1 } else { (x.len() - n) / hop + 1 }
+    let nb = SPEC_BANDS
+    let half = n / 2
+    let binw = 48000.0 / n.to_f64()
+    let ratio = (SPEC_HI / SPEC_LO).pow(1.0 / nb.to_f64())
+    let edges: Vec<f64> = Vec.with_capacity(nb + 1)
+    for j in 0..=nb { edges.push(SPEC_LO * ratio.pow(j.to_f64())) }
+    let raw: Vec<f64> = Vec.with_capacity(frames * nb)
+    for f in 0..frames {
+        let psd = frame_psd(x, f * hop, n, gain)
+        for j in 0..nb {
+            let lo = edges[j]
+            let hi = edges[j + 1]
+            let k0 = (lo / binw).floor().to_u64()
+            let k1 = (hi / binw).floor().to_u64()
+            let p: f64 = 0.0
+            for k in k0..=k1 {
+                if k > half { break }
+                let blo = k.to_f64() * binw
+                let bhi = blo + binw
+                let a = if lo > blo { lo } else { blo }
+                let b = if hi < bhi { hi } else { bhi }
+                if b > a { p += psd[k] * (b - a) / binw }
+            }
+            raw.push(p)
+        }
+    }
+    // dB with floor
+    let top: f64 = -1000.0
+    for i in 0..raw.len() {
+        let p = raw[i]
+        let d = 10.0 * (if p > 1e-30 { p } else { 1e-30 }).log10()
+        if d > top { top = d }
+    }
+    let floor_db = top - SPEC_FLOOR_DB
+    let out: Vec<f64> = Vec.with_capacity(raw.len())
+    for i in 0..raw.len() {
+        let p = raw[i]
+        let d = 10.0 * (if p > 1e-30 { p } else { 1e-30 }).log10()
+        out.push(if d < floor_db { -SPEC_FLOOR_DB } else { d - top })
+    }
+    out
+}
+
+fn win_energy(n: u64) -> f64 {
+    // sum of Hann^2 for the normalised window used here (w[0]=0, w[i] as computed)
+    let s: f64 = 0.0
+    for i in 0..n {
+        let w = 0.5 - 0.5 * (TAU * i.to_f64() / (n - 1).to_f64()).cos()
+        s += w * w
+    }
+    s
+}
+
+/// Mean absolute difference in dB between the log spectrograms of two mono 48 kHz signals,
+/// each scaled to the same RMS loudness. 0 dB is identical; a silent side counts as 60 dB.
+pub fn spectrogram_diff(a: [f32], b: [f32]) -> f64 {
+    let ra = rms_of(a)
+    let rb = rms_of(b)
+    if ra < 1e-9 && rb < 1e-9 { return 0.0 }
+    if ra < 1e-9 || rb < 1e-9 { return SPEC_FLOOR_DB }
+    let ga = 1.0 / ra
+    let gb = 1.0 / rb
+    let sa = log_spectrogram_db(a, ga)
+    let sb = log_spectrogram_db(b, gb)
+    let n = if sa.len() < sb.len() { sa.len() } else { sb.len() }
+    if n == 0 { return SPEC_FLOOR_DB }
+    let sum: f64 = 0.0
+    for i in 0..n { sum += (sa[i] - sb[i]).abs() }
+    sum / n.to_f64()
+}
+
+/// Centres (Hz) of the 64 log-spaced bands.
+pub fn band_centres() -> Vec<f64> {
+    let out: Vec<f64> = Vec.with_capacity(SPEC_BANDS)
+    let ratio = (SPEC_HI / SPEC_LO).pow(1.0 / SPEC_BANDS.to_f64())
+    for j in 0..SPEC_BANDS {
+        let lo = SPEC_LO * ratio.pow(j.to_f64())
+        out.push(lo * ratio.sqrt())
+    }
+    out
+}
+
+/// Centre of mass (Hz) of the long-term spectrum of a signal, up to 16 kHz: a brightness measure.
+pub fn spectral_centroid(x: [f32]) -> f64 {
+    let n = 4096u64
+    if x.len() < n { return 0.0 }
+    let re: Vec<f64> = Vec.filled(n, 0.0)
+    let im: Vec<f64> = Vec.filled(n, 0.0)
+    let num: f64 = 0.0
+    let den: f64 = 0.0
+    let at: u64 = 0
+    while at + n <= x.len() {
+        for i in 0..n {
+            let w = 0.5 - 0.5 * (TAU * i.to_f64() / (n - 1).to_f64()).cos()
+            re[i] = x[at + i].to_f64() * w
+            im[i] = 0.0
+        }
+        fft(mut re, mut im, false)
+        for k in 1..n / 2 {
+            let f = k.to_f64() * 48000.0 / n.to_f64()
+            if f > 16000.0 { break }
+            let p = re[k] * re[k] + im[k] * im[k]
+            num += f * p
+            den += p
+        }
+        at += 2048
+    }
+    if den <= 0.0 { 0.0 } else { num / den }
+}

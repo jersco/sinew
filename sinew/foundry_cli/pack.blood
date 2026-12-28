@@ -1,0 +1,339 @@
+/// foundry_cli pack PACK.json -o OUTDIR [--no-ogg] [--force]
+///
+/// Renders every sound of a pack (a list of patches with their variation seeds), checks each render
+/// against the rules, and writes the folder Studio and the game read: NAME.wav with its variations,
+/// NAME_dry.wav for spells, NAME.ogg beside each WAV when ffmpeg is on the PATH (Vorbis q5), and
+/// manifest.json in the shape of sinew/assets/sounds/manifest.json. A small cache file remembers what each
+/// file was rendered from, so a second run only renders what changed.
+namespace foundry_cli
+
+pub struct OggState { pub ok: bool, pub checked: bool }
+
+struct PackSound {
+    name: str
+    title: str
+    set_id: str
+    patch_file: str
+    vary: f32
+    seeds: Vec<u64>
+    dry: bool
+    source: str
+    licence: str
+}
+
+struct CacheLine { file: str, key: str, length: str, loudness: str, peak: str, looped: str }
+
+priv fn jfield(v: foundry.JVal, key: str) -> Option<foundry.JVal> {
+    if v.kind != 5 { return .None }
+    for i in 0..v.obj.len() {
+        if v.obj[i].key == key { return .Some(v.obj[i].val.clone()) }
+    }
+    .None
+}
+
+priv fn bytes_of(s: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(s.len())
+    for i in 0..s.len() { out.push(s.byte(i)) }
+    out
+}
+priv fn jstr(v: foundry.JVal) -> str { if v.kind == 3 { v.text.clone() } else { "" } }
+priv fn jbool(v: foundry.JVal) -> bool { v.kind == 1 && v.num > 0.5 }
+
+priv fn get_str(v: foundry.JVal, key: str, fallback: str) -> str {
+    match jfield(v, key) {
+        .Some(x) => if x.kind == 3 { x.text.clone() } else { fallback.clone() }
+        .None => fallback.clone()
+    }
+}
+
+priv fn get_f32(v: foundry.JVal, key: str, fallback: f32) -> f32 {
+    match jfield(v, key) {
+        .Some(x) => if x.kind == 2 { x.num.to_f32() } else { fallback }
+        .None => fallback
+    }
+}
+
+priv fn get_bool(v: foundry.JVal, key: str, fallback: bool) -> bool {
+    match jfield(v, key) {
+        .Some(x) => x.kind == 1 && x.num > 0.5
+        .None => fallback
+    }
+}
+
+priv fn parent_dir(path: str) -> str {
+    let out = ""
+    let last = -1i64
+    for i in 0..path.len() {
+        if path.byte(i) == 47u8 { last = i.to_i64() }
+    }
+    if last >= 0 { out = path[0..last.to_u64()] }
+    out
+}
+
+priv fn cache_key(patch_bytes: [u8], seed: u64, vary: f32, dry: bool, lufs: f32, seconds: f32) -> str {
+    let sum: u64 = 7u64
+    for i in 0..patch_bytes.len() {
+        sum = (sum * 131u64 + patch_bytes[i].to_u64()) % 1000000007u64
+    }
+    "${patch_bytes.len()}:${sum}:${seed}:${vary}:${dry}:${lufs}:${seconds}"
+}
+
+priv fn cache_read(path: str) -> Vec<CacheLine> needs { std.sys.Fs } {
+    let out: Vec<CacheLine> = []
+    let bytes = std.sys.Fs.read(path) catch { _ => { return out } }
+    let text = str.from_utf8(bytes) catch { _ => { return out } }
+    for line in text.split("\n") {
+        let p = line.split("\t")
+        if p.len() == 6 {
+            out.push(CacheLine { file: p[0].clone(), key: p[1].clone(), length: p[2].clone(), loudness: p[3].clone(), peak: p[4].clone(), looped: p[5].clone() })
+        }
+    }
+    out
+}
+
+priv fn cache_find(c: [CacheLine], file: str) -> Option<CacheLine> {
+    for i in 0..c.len() {
+        if c[i].file == file { return .Some(c[i].clone()) }
+    }
+    .None
+}
+
+struct Emit { file: str, key: str, length: str, loudness: str, peak: str, looped: str, wrote: bool, bad: Vec<str> }
+
+priv fn emit_one(p: foundry.Patch, seed_opt: Option<u64>, seed_key: u64, vary: f32, dry: bool, out_dir: str, file: str, patch_bytes: [u8], cache: [CacheLine], force: bool) -> Emit needs { std.sys.Fs, std.sys.Stdio } {
+    let key = cache_key(patch_bytes, seed_key, vary, dry, p.lufs, p.seconds)
+    let full = "${out_dir}/${file}"
+    let old = cache_find(cache, file)
+    let fresh = std.sys.Fs.exists(full) catch { _ => false }
+    let hit = false
+    let length = ""
+    let loudness = ""
+    let peak = ""
+    let looped = if p.looped { "1" } else { "0" }
+    if !force && fresh {
+        match old {
+            .Some(c) => {
+                if c.key == key {
+                    hit = true
+                    length = c.length.clone()
+                    loudness = c.loudness.clone()
+                    peak = c.peak.clone()
+                }
+            }
+            .None => {}
+        }
+    }
+    let bad: Vec<str> = []
+    if hit {
+        return Emit { file: file.clone(), key, length, loudness, peak, looped: looped.clone(), wrote: false, bad }
+    }
+    let st = if dry { foundry.render_patch_dry(p, seed_opt, vary) } else { foundry.render_patch(p, seed_opt, vary) }
+    let r = foundry.make_report(p, st)
+    let v = foundry.report_violations(p, r, dry)
+    for i in 0..v.len() { bad.push(v[i].clone()) }
+    let frames = st.left.len()
+    let len_s = frames.to_f64() / 48000.0
+    let len_s_rd = (len_s * 1000.0 + 0.5).floor() / 1000.0
+    let length_s = std.text.fmt_f64_fixed(len_s_rd, 3)
+    let loud_s = std.text.fmt_f32_fixed(r.lufs, 1)
+    let peak_s = std.text.fmt_f32_fixed(r.peak, 2)
+    let wav = foundry.wav_bytes(st)
+    std.sys.Fs.write(full, wav) catch { e => {
+        std.sys.Stdio.eprintln("foundry pack: cannot write ${full}: ${e}")
+    } }
+    Emit { file: file.clone(), key, length: length_s, loudness: loud_s, peak: peak_s, looped: looped.clone(), wrote: true, bad }
+}
+
+priv fn try_run(program: str, args: [str]) -> bool needs { std.sys.Process } {
+    try {
+        let cmd = std.sys.command(program)
+        for i in 0..args.len() { std.sys.arg(mut cmd, args[i].clone()) }
+        let o = std.sys.Process.run(cmd)?
+        let _ = o
+        true
+    } catch { _ => false }
+}
+
+priv fn to_ogg(ogg: OggState, wav: str, ogg_path: str) -> OggState needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if !ogg.ok { return ogg }
+    let there = std.sys.Fs.exists(wav) catch { _ => false }
+    if ogg.checked && !there { return ogg }
+    // libvorbis when the build of ffmpeg has it; ffmpeg's own Vorbis encoder (experimental) otherwise
+    let ok = try_run("ffmpeg", ["-y", "-loglevel", "error", "-i", wav.clone(), "-c:a", "libvorbis", "-ac", "2", "-q:a", "5", ogg_path.clone()])
+    if !ok {
+        ok = try_run("ffmpeg", ["-y", "-loglevel", "error", "-i", wav.clone(), "-c:a", "vorbis", "-strict", "-2", "-ac", "2", "-q:a", "5", ogg_path.clone()])
+    }
+    if !ok {
+        if !ogg.checked {
+            std.sys.Stdio.eprintln("foundry pack: ffmpeg could not write OGG here; writing WAV only")
+        }
+        return OggState { ok: false, checked: true }
+    }
+    OggState { ok: true, checked: true }
+}
+
+pub fn cmd_pack(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process } {
+    let pack_path = ""
+    let out_dir = ""
+    let no_ogg = false
+    let force = false
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "-o" || a == "--out" {
+            if i + 1 >= args.len() { std.sys.Stdio.eprintln("foundry: pack: ${a} needs a folder"); return 2 }
+            out_dir = args[i + 1].clone()
+            i += 2
+        } else if a == "--no-ogg" {
+            no_ogg = true
+            i += 1
+        } else if a == "--force" {
+            force = true
+            i += 1
+        } else if a.starts_with("-") {
+            std.sys.Stdio.eprintln("foundry: pack: unknown option ${a}")
+            return 2
+        } else if pack_path == "" {
+            pack_path = a.clone()
+            i += 1
+        } else {
+            std.sys.Stdio.eprintln("foundry: pack: unexpected argument ${a}")
+            return 2
+        }
+    }
+    if pack_path == "" || out_dir == "" {
+        std.sys.Stdio.eprintln("usage: foundry_cli pack PACK.json -o OUTDIR [--no-ogg] [--force]")
+        return 2
+    }
+    let pbytes = std.sys.Fs.read(pack_path) catch { e => {
+        std.sys.Stdio.eprintln("cannot read ${pack_path}: ${e}")
+        return 1
+    } }
+    let root0 = foundry.json_parse(pbytes) catch { e => {
+        std.sys.Stdio.eprintln("${pack_path}:${e.line}:${e.col}: ${e.message}")
+        return 1
+    } }
+    let snds_opt = jfield(root0.clone(), "sounds")
+    let snds_v = match snds_opt { .Some(x) => x, .None => foundry.JVal { line: 0u32, col: 0u32, kind: 0u8, num: 0.0, text: "", arr: [], obj: [] } }
+    if snds_v.kind != 4 { std.sys.Stdio.eprintln("${pack_path}: sounds: expected a list"); return 1 }
+    let base = parent_dir(pack_path)
+    // read the sound list
+    let sounds: Vec<PackSound> = []
+    for k in 0..snds_v.arr.len() {
+        let e = snds_v.arr[k]
+        let name = get_str(e.clone(), "name", "")
+        let title = get_str(e.clone(), "title", name.clone())
+        let set_id = get_str(e.clone(), "set", "")
+        let pf = get_str(e.clone(), "patch", "")
+        let vary = get_f32(e.clone(), "vary", 0.6)
+        let dry = get_bool(e.clone(), "dry", false)
+        let source = get_str(e.clone(), "source", "foundry")
+        let licence = get_str(e.clone(), "licence", "Sinew original, rendered by the Foundry")
+        let seeds: Vec<u64> = []
+        if jfield(e, "seeds") is .Some(sv) {
+            for j in 0..sv.arr.len() { seeds.push(sv.arr[j].num.to_u64()) }
+        }
+        if name == "" || pf == "" {
+            std.sys.Stdio.eprintln("${pack_path}: sound ${k}: needs a name and a patch")
+            return 1
+        }
+        let pp = if base == "" { pf.clone() } else { "${base}/${pf}" }
+        sounds.push(PackSound { name, title, set_id, patch_file: pp, vary, seeds, dry, source, licence })
+    }
+    std.sys.Fs.make_dir_all(out_dir) catch { e => {
+        std.sys.Stdio.eprintln("foundry pack: cannot make ${out_dir}: ${e}")
+        return 1
+    } }
+    let cache = cache_read("${out_dir}/.pack-cache.tsv")
+    let new_cache: Vec<CacheLine> = []
+    let ogg = OggState { ok: !no_ogg, checked: !no_ogg }
+    let failed: u8 = 0
+    // manifest pieces
+    let set_order = ["fight", "magic", "creatures", "building", "city", "nature", "music"]
+    let set_names = ["Fight", "Magic", "Creatures", "Building", "City", "Nature", "Music"]
+    let used = [false, false, false, false, false, false, false]
+    let keys: Vec<str> = []
+    let vals: Vec<str> = []
+    for si in 0..sounds.len() {
+        let s = sounds[si]
+        let pb = std.sys.Fs.read(s.patch_file) catch { e => {
+            std.sys.Stdio.eprintln("foundry pack: cannot read ${s.patch_file}: ${e}")
+            failed = 1
+            continue
+        } }
+        let p = foundry.read_patch(pb) catch { e => {
+            std.sys.Stdio.eprintln("${s.patch_file}:${e.line}:${e.col}: ${e.message}")
+            failed = 1
+            continue
+        } }
+        let seed0 = p.seed
+        let canon = emit_one(p, .None, seed0, 0.0, false, out_dir, "${s.name}.wav", pb, cache, force)
+        if canon.wrote { ogg = to_ogg(ogg, "${out_dir}/${canon.file}", "${out_dir}/${s.name}.ogg") }
+        new_cache.push(CacheLine { file: canon.file.clone(), key: canon.key.clone(), length: canon.length.clone(), loudness: canon.loudness.clone(), peak: canon.peak.clone(), looped: canon.looped.clone() })
+        let nbad = canon.bad.len()
+        for b in 0..nbad { std.sys.Stdio.eprintln("  ${s.name}.wav: ${canon.bad[b]}") }
+        let files: Vec<str> = []
+        files.push("\"${canon.file}\"")
+        for vi in 0..s.seeds.len() {
+            let vname = "${s.name}-${vi + 1}.wav"
+            let r = emit_one(p, .Some(s.seeds[vi]), s.seeds[vi], s.vary, false, out_dir, vname, pb, cache, force)
+            if r.wrote { ogg = to_ogg(ogg, "${out_dir}/${r.file}", "${out_dir}/${s.name}-${vi + 1}.ogg") }
+            new_cache.push(CacheLine { file: r.file.clone(), key: r.key.clone(), length: r.length.clone(), loudness: r.loudness.clone(), peak: r.peak.clone(), looped: r.looped.clone() })
+            for b in 0..r.bad.len() { std.sys.Stdio.eprintln("  ${vname}: ${r.bad[b]}") }
+            if r.bad.len() > 0 { failed = 1 }
+            files.push("\"${r.file}\"")
+        }
+        if nbad > 0 { failed = 1 }
+        let dry_json = ""
+        if s.dry {
+            let dname = "${s.name}_dry.wav"
+            let d = emit_one(p, .None, seed0, 0.0, true, out_dir, dname, pb, cache, force)
+            if d.wrote { ogg = to_ogg(ogg, "${out_dir}/${d.file}", "${out_dir}/${s.name}_dry.ogg") }
+            new_cache.push(CacheLine { file: d.file.clone(), key: d.key.clone(), length: d.length.clone(), loudness: d.loudness.clone(), peak: d.peak.clone(), looped: d.looped.clone() })
+            for b in 0..d.bad.len() { std.sys.Stdio.eprintln("  ${dname}: ${d.bad[b]}") }
+            if d.bad.len() > 0 { failed = 1 }
+            dry_json = ",\n   \"dry\": [\"${dname}\"]"
+        }
+        let si_set = 99
+        for k in 0..set_order.len() { if set_order[k] == s.set_id { si_set = k; used[k] = true } }
+        let loop_json = if canon.looped == "1" { ",\n   \"loop_points\": {\"start\": 0.0, \"end\": ${canon.length}}" } else { "" }
+        let entry = "  {\n   \"name\": \"${s.name}\",\n   \"title\": \"${s.title.replace("\"", "'")}\",\n   \"set\": \"${s.set_id}\",\n   \"files\": [${std.text.join(files, ", ")}],\n   \"length\": ${canon.length},\n   \"loudness\": ${canon.loudness},\n   \"peak\": ${canon.peak},\n   \"seed\": ${seed0},\n   \"source\": \"${s.source}\",\n   \"licence\": \"${s.licence}\"${loop_json}${dry_json}\n  }"
+        let key = "${si_set}:${s.name}"
+        keys.push(key)
+        vals.push(entry)
+        std.sys.Stdio.eprintln("${s.set_id}/${s.name}: ${files.len()} files${if s.dry { " + dry" } else { "" }} ${canon.length} s ${canon.loudness} LUFS peak ${canon.peak}${if canon.bad.len() == 0 && canon.wrote { " (rendered)" } else { "" }}")
+    }
+    // sort by (set order, name)
+    let n = keys.len()
+    for a in 0..n {
+        let b = a + 1
+        while b < n {
+            if keys[b] < keys[a] {
+                let tk = keys[a].clone(); keys[a] = keys[b].clone(); keys[b] = tk
+                let tv = vals[a].clone(); vals[a] = vals[b].clone(); vals[b] = tv
+            }
+            b += 1
+        }
+    }
+    // write the cache
+    let cache_text = ""
+    for i in 0..new_cache.len() {
+        let c = new_cache[i]
+        cache_text = "${cache_text}${c.file}\t${c.key}\t${c.length}\t${c.loudness}\t${c.peak}\t${c.looped}\n"
+    }
+    std.sys.Fs.write("${out_dir}/.pack-cache.tsv", bytes_of(cache_text)) catch { _ => () }
+    // manifest.json in the shape Studio reads
+    let set_parts: Vec<str> = []
+    for k in 0..set_order.len() {
+        if used[k] { set_parts.push("  {\"id\": \"${set_order[k]}\", \"name\": \"${set_names[k]}\"}") }
+    }
+    let yes = [true, true, true, true, true, true, true]
+    let _ = yes
+    let manifest = "{\n \"version\": 1,\n \"generator\": \"foundry_cli pack (${pack_path})\",\n \"sets\": [\n${std.text.join(set_parts, ",\n")}\n ],\n \"sounds\": [\n${std.text.join(vals, ",\n")}\n ]\n}\n"
+    std.sys.Fs.write("${out_dir}/manifest.json", bytes_of(manifest)) catch { e => {
+        std.sys.Stdio.eprintln("foundry pack: cannot write manifest: ${e}")
+        return 1
+    } }
+    std.sys.Stdio.eprintln("pack: ${vals.len()} sounds, ${new_cache.len()} files -> ${out_dir}/manifest.json${if ogg.ok { " (Vorbis beside WAV)" } else { " (no ffmpeg: WAV only)" }}")
+    failed
+}

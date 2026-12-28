@@ -1,0 +1,132 @@
+namespace engine.tempo_tests
+
+priv fn err_of(text: str) -> str {
+    engine.read(text) catch { e => return e.message.clone() }
+    ""
+}
+
+priv fn has(m: str, needle: str) { assert m.contains(needle) }
+
+/// A two-scene score with a tempo curve [[0,60],[8,120]]: scene A is 12 beats (4 beats a bar, 3 bars)
+/// and scene B is 4 beats at 120. Room wet is 0 so a rendered onset is the note's own.
+priv fn curve_score() -> str {
+    r#"{"title":"Tempo","seed":5,"room":{"size":0.5,"damp":0.4,"wet":0},"scenes":[{"name":"A","bpm":60,"tempo":[[0,60],[8,120]],"beats_per_bar":4,"bars":3,"parts":[{"instrument":"taiko","controls":{"size":[[0,0.5]],"hit":[[0,0.7]]},"notes":[[8,1,36,0.8]]},{"instrument":"piano","controls":{"felt":[[0,0.5]],"pedal":[[0,0.5]]},"notes":[[0,8,60,0.6],[8,1,62,0.6]]}]},{"name":"B","bpm":120,"beats_per_bar":4,"bars":1,"parts":[]}]}"#
+}
+
+/// A score with no `tempo` field at all, touching every model family (piano, consort, pluck, drum).
+fn baseline_score() -> str {
+    r#"{"title":"Baseline","seed":42,"room":{"size":0.6,"damp":0.4,"wet":0.25},"scenes":[{"name":"A","bpm":120,"beats_per_bar":4,"bars":2,"parts":[{"instrument":"piano","gain":0.9,"pan":-0.2,"controls":{"felt":[[0,0.8],[4,0.3]],"pedal":[[0,0.5],[3,0.1],[5,0.8]]},"notes":[[0,1,48,0.7],[1,1,55,0.6],[2.5,1.5,64,0.8]]},{"instrument":"strings","gain":0.8,"pan":0.1,"controls":{"bridge":[[0,0.2],[6,0.7]],"pressure":[[0,0.5]],"vibrato":[[0,0.3]]},"notes":[[0,1,60,0.6],[1,1,62,0.6],[2,1,64,0.6],[4,1.5,67,0.5]]},{"instrument":"clarinet","gain":0.7,"pan":-0.5,"controls":{"breath":[[0,0.4],[4,0.9]]},"notes":[[0.5,0.5,62,0.6],[1,0.5,65,0.6],[2,2,69,0.7]]},{"instrument":"taiko","gain":0.8,"pan":0.3,"controls":{"size":[[0,0.5]],"hit":[[0,0.7]]},"notes":[[0,0.5,36,0.8],[2,0.5,38,0.7]]},{"instrument":"choir","gain":0.7,"pan":0.0,"controls":{"vowel":[[0,0.4],[5,0.9]],"breath":[[0,0.5]],"dirt":[[0,0.2]]},"notes":[[0,1,60,0.6],[1,1,64,0.6],[2,1,67,0.6]]},{"instrument":"horns","gain":0.8,"pan":0.2,"controls":{"grit":[[0,0.4]],"bell":[[0,0.6]]},"notes":[[0,1,57,0.6],[1,1,60,0.6],[2.5,1,65,0.7]]}]},{"name":"B","bpm":90,"beats_per_bar":3,"bars":2,"parts":[{"instrument":"piano","gain":0.8,"pan":0.3,"controls":{"pedal":[[0,0.2],[2,0.9]]},"notes":[[0,2,50,0.6],[1,1,57,0.5]]},{"instrument":"strings","gain":0.7,"pan":-0.3,"notes":[[0,1,55,0.6],[1,2,62,0.6]]}]}]}"#
+}
+
+test "a tempo curve lands a note at beat 8 where the integral says within 1 ms" {
+    let s = engine.read(curve_score())?
+    let sc = s.scenes[0]
+    assert sc.tempo.has_points()
+    // bpm is linear in beats between the points (60 at 0, 90 at 4, 120 at 8) and constant after.
+    assert (sc.tempo.bpm_at(0.0) - 60.0).abs() < 0.0001
+    assert (sc.tempo.bpm_at(4.0) - 90.0).abs() < 0.0001
+    assert (sc.tempo.bpm_at(8.0) - 120.0).abs() < 0.0001
+    assert (sc.tempo.bpm_at(40.0) - 120.0).abs() < 0.0001
+    // Integral of 60 / (60 + 7.5 b) from 0 to 8 is 8 ln 2 seconds; then 4 beats at 120 is 2 s.
+    let t8 = 8.0 * 0.6931471805599453
+    let sc_sec = sc.frames().to_f64() / 48000.0
+    assert (sc_sec - (t8 + 2.0)).abs() < 0.001
+    assert sc.frames() == 362169
+    assert s.scene_start(1) == 362169
+    assert s.frames() == 362169 + 96000
+    // Note starts and lengths come from the same integral.
+    let piano = sc.parts[1]
+    let n0 = piano.notes[0]
+    let n1 = piano.notes[1]
+    let start8 = n1.start_frame(sc.tempo)
+    assert (start8.to_f64() / 48000.0 - t8).abs() < 0.001
+    assert n1.start_frame(sc.tempo) == 266169
+    assert (n0.len_frames(sc.tempo).to_f64() / 48000.0 - t8).abs() < 0.001
+    // From beat 8 to 9 the bpm is the last point's, 120: one beat is half a second.
+    assert n1.len_frames(sc.tempo) >= 23999 && n1.len_frames(sc.tempo) <= 24001
+    // The part lasts from the note's start to its end plus the room tail, all through tempo.
+    let pf = engine.part_frames(s, 0, 10)
+    let want = start8 + engine.consort.frames(10, 36.0, 0.8, n1.len_frames(sc.tempo), 0.0, 0.0, 0.0) + engine.room.tail_frames(s.room)
+    assert pf == want
+    // And the sound itself starts there: the rendered taiko's first audible sample is within 1 ms.
+    let st = engine.render_part(s, 0, 10)
+    let first: u64 = 0
+    let heard = false
+    for i in 0..st.left.len() {
+        if st.left[i].abs() > 0.0001 || st.right[i].abs() > 0.0001 {
+            first = i
+            heard = true
+            break
+        }
+    }
+    assert heard
+    assert first >= start8 - 48 && first <= start8 + 48
+}
+
+test "tempo drives controls, phrase splitting and loops" {
+    let s = engine.read(curve_score())?
+    let sc = s.scenes[0]
+    // The frame <-> beat inverse that controls use to read beat lines while rendering.
+    for k in 0..10u64 {
+        let b = k.to_f64() * 1.5
+        let back = sc.tempo.beat_at_frame(sc.tempo.frames_at(b))
+        assert (back - b).abs() < 0.0001
+    }
+    // A 0.2-beat gap is 0.1 s at 120 bpm (joined into one phrase) but about 0.18 s near 66 bpm
+    // under the curve (a new phrase).
+    let ns: Vec<engine.Note> = []
+    ns.push(engine.Note { beat: 0.0, len: 1.0, midi: 60.0, vel: 0.6 })
+    ns.push(engine.Note { beat: 1.2, len: 0.5, midi: 62.0, vel: 0.6 })
+    let flat = engine.consort.phrases(ns, engine.Tempo.constant(120.0))
+    let curved = engine.consort.phrases(ns, sc.tempo)
+    assert flat.len() == 1 && flat[0].notes.len() == 2
+    assert curved.len() == 2
+    // A note's length in seconds is the integral over its own beats.
+    let p = curved[0].notes[0]
+    assert (p.len - (sc.tempo.seconds_at(1.0) - sc.tempo.seconds_at(0.0))).abs() < 0.000001
+    // Loops are exactly the scene's length, which is the tempo's integral (362169 frames here).
+    let lp = engine.r#loop(s, 0, -1)
+    assert lp.frames() == sc.frames()
+    assert lp.frames() == 362169
+    let stem = engine.r#loop(s, 0, 10)
+    assert stem.frames() == 362169
+}
+
+test "a score without tempo renders byte for byte as before" {
+    let s = engine.read(baseline_score())?
+    assert !s.scenes[0].tempo.has_points() && !s.scenes[1].tempo.has_points()
+    assert s.scenes[0].parts[0].dirt == 0.0
+    let w = engine.wav(engine.mix(s))
+    let h: u64 = 0xcbf29ce484222325
+    for b in w {
+        h = (h ^ b.to_u64()).wrapping_mul(0x100000001b3)
+    }
+    assert w.len() == 4575596
+    assert h == 18368032296304991996
+}
+
+test "a wrong tempo is refused with plain words naming the field" {
+    let base = "{\"title\":\"T\",\"scenes\":[{\"name\":\"A\",\"bpm\":120,"
+    let tail = ",\"beats_per_bar\":4,\"bars\":1,\"parts\":[]}]}"
+    let m0 = err_of("$base\"tempo\":\"fast\"$tail")
+    has(m0, "scenes[0].tempo")
+    has(m0, "expected a list")
+    let m1 = err_of("$base\"tempo\":[]$tail")
+    has(m1, "a tempo needs at least one [beat, bpm] point")
+    let m2 = err_of("$base\"tempo\":[[0,120,1]]$tail")
+    has(m2, "a tempo point is [beat, bpm], got 3 values")
+    let m3 = err_of("$base\"tempo\":[[0,0]]$tail")
+    has(m3, "scenes[0].tempo[0].bpm")
+    has(m3, "tempo bpm must be more than 0 and at most 1000")
+    let m4 = err_of("$base\"tempo\":[[0,120],[4,-10]]$tail")
+    has(m4, "tempo bpm must be more than 0")
+    let m5 = err_of("$base\"tempo\":[[-1,120]]$tail")
+    has(m5, "tempo beat must be zero or more")
+    let m6 = err_of("$base\"tempo\":[[0,120],[4,90],[2,60]]$tail")
+    has(m6, "tempo beats must go up")
+    let m7 = err_of("$base\"tempo\":[[0,120],[0,90]]$tail")
+    has(m7, "tempo beats must go up")
+    // bpm is still required beside a tempo curve.
+    let m8 = err_of("{\"title\":\"T\",\"scenes\":[{\"name\":\"A\",\"tempo\":[[0,120]],\"beats_per_bar\":4,\"bars\":1,\"parts\":[]}]}")
+    has(m8, "has no bpm")
+}

@@ -1,0 +1,273 @@
+/// A wooden soundboard: a dense set of damped modes, and the FFT convolution that sends a whole
+/// part through it. `size`, `wood` and `shape` are the knobs the piano, strings, harp, guitar and
+/// the later lute and dulcimer share.
+///
+/// Modes run from 58/size Hz to 9 kHz/size with a spacing of about 20 Hz + 1.2% of the frequency
+/// (150-300 of them), random signs and phases from the seed, a loss factor near 2% that grows with
+/// frequency (scaled by `wood`: larger wood rings longer) and a spectral envelope shaped by `shape`.
+/// Left and right each see the board a little differently: 0.88 of a common response + 0.475 of
+/// their own (the squares sum to 1, so a stereo pair keeps most of its correlation).
+namespace engine.body
+
+/// A soundboard's parameters. `size` 1.0 is a concert grand; bigger is a bigger, lower board.
+/// `wood` 1.0 is the piano's damping (bigger rings longer); `shape` tilts the spectrum (`f/800)^shape).
+/// `direct` is the fraction of dry signal left beside the board (at most 0.05 for a real board).
+pub struct Board {
+    pub size: f32 = 1.0
+    pub wood: f32 = 1.0
+    pub shape: f32 = 0.3
+    pub seed: u64 = 11
+    pub direct: f32 = 0.04
+}
+
+/// Length of the board's impulse response in seconds.
+pub const IR_SECONDS: f32 = 0.5
+
+pub fn ir_frames() -> u64 { (IR_SECONDS * 48000.0).round().to_u64() }
+
+pub fn frames() -> u64 { ir_frames() }
+
+/// The concert grand's soundboard.
+pub fn piano() -> Board { Board { size: 1.0, wood: 0.774, shape: -0.25, seed: 46, direct: 0.05 } }
+
+/// A new random stream for mode building.
+priv fn gauss(mut r: engine.mathx.Rng) -> f32 {
+    // Sum of four uniforms, rescaled to unit variance: plenty for signs and sizes of modes.
+    let s = r.unit() + r.unit() + r.unit() + r.unit() - 2.0
+    s * 1.7320508
+}
+
+/// Build the board's impulse response (one channel), normalized to unit energy.
+/// `variant` 0 gives the common response, 1 and 2 the left and right variations.
+pub fn impulse(b: Board, variant: u64) -> Vec<f32> {
+    let n = ir_frames()
+    let h: Vec<f32> = Vec.filled(n, 0.0)
+    let size = if b.size > 0.05 { b.size } else { 0.05 }
+    let wood = if b.wood > 0.05 { b.wood } else { 0.05 }
+    let seed = b.seed.wrapping_add(variant.wrapping_mul(0x9e3779b97f4a7c15))
+    let rng = engine.mathx.Rng.from(seed, variant, 0, 0, 101)
+    let fgen: f32 = 58.0
+    while fgen < 9000.0 {
+        let f = fgen / size
+        if f < 22000.0 {
+            // Loss factor: about 2% at mid frequencies rising with frequency; low modes are more
+            // heavily damped (a small stiff board does not ring long at low frequencies).
+            let lowd = 1.0 + 6.0 / (1.0 + (fgen / 300.0).pow(2.0))
+            let eta = 0.022 * (1.0 + (fgen / 2500.0).pow(1.2)) / wood * lowd
+            let tau = 1.0 / (engine.mathx.PI * f * eta) // seconds
+            // Mode weight: high-passed below 70 Hz, tilted by shape, rolled off above 2.6 kHz.
+            let low = 1.0 / (1.0 + (68.889 / fgen).pow(4.0))
+            let tilt = (fgen / 800.0).pow(b.shape)
+            let high = 1.0 / (1.0 + (fgen / 1769.0).pow(2.0))
+            let g = gauss(mut rng) * low * tilt * high
+            let amp = g * f.sqrt()
+            let phi = (rng.unit() - 0.5) * 0.8
+            let w = engine.mathx.TAU * f / 48000.0
+            let (sw, cw) = w.sin_cos()
+            let rr = (-1.0 / (tau * 48000.0)).exp()
+            let s = amp * phi.sin()
+            let c = amp * phi.cos()
+            for i in 0..n {
+                h[i] += s
+                let ns = rr * (s * cw + c * sw)
+                let nc = rr * (c * cw - s * sw)
+                s = ns
+                c = nc
+            }
+        }
+        fgen += (20.0 + 0.012 * fgen) * (0.5 + rng.unit())
+    }
+    // Fade the very end so a truncated low mode never ends on a step, then normalize to unit energy.
+    let fade: u64 = 2400
+    for i in 0..fade {
+        let k = n - fade + i
+        let w = 0.5 + 0.5 * (engine.mathx.PI * i.to_f32() / fade.to_f32()).cos()
+        h[k] *= w
+    }
+    let e = 0.0
+    for v in h { e += v * v }
+    // Unit energy, then brought to a typical pass-band response of about 1: the board's many narrow
+    // modes make its resonance peaks 3-7 times its average, so the average is put at ~0.36.
+    let inv = 0.36 / (e.sqrt() + 1e-20)
+    for i in 0..n { h[i] *= inv }
+    h
+}
+
+/// In-place radix-2 complex FFT. With `inverse`, the unnormalized sum (caller divides by n).
+priv fn fft(mut re: [f32], mut im: [f32], inverse: bool) {
+    let n = re.len()
+    if n < 2 { return }
+    let j = 0u64
+    for i in 1..n {
+        let bit = n >> 1
+        while (j & bit) != 0 {
+            j ^= bit
+            bit >>= 1
+        }
+        j ^= bit
+        if i < j {
+            let tr = re[i]
+            re[i] = re[j]
+            re[j] = tr
+            let ti = im[i]
+            im[i] = im[j]
+            im[j] = ti
+        }
+    }
+    let len = 2u64
+    let sign: f32 = if inverse { 1.0 } else { -1.0 }
+    while len <= n {
+        let ang = sign * engine.mathx.TAU / len.to_f32()
+        let (wi, wr) = ang.sin_cos()
+        let half = len >> 1
+        let start = 0u64
+        while start < n {
+            let cr: f32 = 1.0
+            let ci: f32 = 0.0
+            for k in 0..half {
+                let a = start + k
+                let b = a + half
+                let xr = re[b] * cr - im[b] * ci
+                let xi = re[b] * ci + im[b] * cr
+                re[b] = re[a] - xr
+                im[b] = im[a] - xi
+                re[a] += xr
+                im[a] += xi
+                let nr = cr * wr - ci * wi
+                ci = cr * wi + ci * wr
+                cr = nr
+            }
+            start += len
+        }
+        len <<= 1
+    }
+}
+
+/// Send up to `frames` samples of the stereo buffers through the board, in place: wet + direct.
+/// Two real signals are packed into one complex FFT (left = real part, right = imaginary), so a
+/// whole part costs three transforms. Linear, so stems still add up to the mix.
+pub fn through(b: Board, mut left: [f32], mut right: [f32], frames: u64) {
+    let n_in = frames
+    if left.len() < n_in { n_in = left.len() }
+    if right.len() < n_in { n_in = right.len() }
+    if n_in == 0 { return }
+    let ir_n = ir_frames()
+    let needed = n_in + ir_n - 1
+    let n = 1u64
+    while n < needed { n <<= 1 }
+    let nu = n
+    // Packed inputs: z = left + i*right, w = hl + i*hr.
+    let zr: Vec<f32> = Vec.filled(nu, 0.0)
+    let zi: Vec<f32> = Vec.filled(nu, 0.0)
+    let wr: Vec<f32> = Vec.filled(nu, 0.0)
+    let wi: Vec<f32> = Vec.filled(nu, 0.0)
+    for i in 0..n_in {
+        zr[i] = left[i]
+        zi[i] = right[i]
+    }
+    let hc = impulse(b, 0)
+    let hl = impulse(b, 1)
+    let hr = impulse(b, 2)
+    for i in 0..ir_n {
+        wr[i] = 0.88 * hc[i] + 0.475 * hl[i]
+        wi[i] = 0.88 * hc[i] + 0.475 * hr[i]
+    }
+    fft(mut zr, mut zi, false)
+    fft(mut wr, mut wi, false)
+    // Unpack the two real spectra, multiply each channel by its own board, pack the result. The packed
+    // input is read while the output is written, so the output needs its own pair of buffers: bin k's
+    // partner is bin nu-k, which is still unread when bin k is finished.
+    let yr: Vec<f32> = Vec.filled(nu, 0.0)
+    let yi: Vec<f32> = Vec.filled(nu, 0.0)
+    let mask = nu - 1
+    for k in 0..nu {
+        let k2 = (nu - k) & mask
+        // Z[k] and conj(Z[k2])
+        let ar = zr[k]
+        let ai = zi[k]
+        let br = zr[k2]
+        let bi = -zi[k2]
+        let xlr = 0.5 * (ar + br)
+        let xli = 0.5 * (ai + bi)
+        // X_R = -0.5j (Z[k] - conj(Z[k2]))
+        let dr = ar - br
+        let di = ai - bi
+        let xrr = 0.5 * di
+        let xri = -0.5 * dr
+        // W[k] and conj(W[k2])
+        let cr = wr[k]
+        let ci = wi[k]
+        let er = wr[k2]
+        let ei = -wi[k2]
+        let hlr = 0.5 * (cr + er)
+        let hli = 0.5 * (ci + ei)
+        let gh_r = cr - er
+        let gh_i = ci - ei
+        let hrr = 0.5 * gh_i
+        let hri = -0.5 * gh_r
+        // Y_L = X_L * H_L, Y_R = X_R * H_R, Y = Y_L + j Y_R
+        let ylr = xlr * hlr - xli * hli
+        let yli = xlr * hli + xli * hlr
+        let yrr = xrr * hrr - xri * hri
+        let yri = xrr * hri + xri * hrr
+        // (ylr + j yli) + j (yrr + j yri) = (ylr - yri) + j (yli + yrr)
+        yr[k] = ylr - yri
+        yi[k] = yli + yrr
+    }
+    fft(mut yr, mut yi, true)
+    let scale = 1.0 / nu.to_f32()
+    let d = engine.mathx.clamp(b.direct, 0.0, 0.05)
+    let wetg = 1.0 - d
+    for i in 0..n_in {
+        left[i] = wetg * yr[i] * scale + d * left[i]
+        right[i] = wetg * yi[i] * scale + d * right[i]
+    }
+}
+
+test "board impulse has a finite, decaying response" {
+    let b = piano()
+    let h = impulse(b, 0)
+    assert h.len() == ir_frames()
+    let e = 0.0
+    for v in h { e += v * v }
+    assert e > 0.05 && e < 0.5
+    // It starts small (it is a sum of many board modes starting from rest) and ends near silence.
+    let first: f32 = 0.0
+    for i in 0..480 { first = first.max(h[i].abs()) }
+    let last: f32 = 0.0
+    for i in h.len() - 480..h.len() { last = last.max(h[i].abs()) }
+    assert first < 0.5 && last < 0.01
+}
+
+test "board is linear: two inputs give the sum of their outputs" {
+    let b = piano()
+    let n = 4800u64
+    let a_l: Vec<f32> = Vec.filled(n, 0.0)
+    let a_r: Vec<f32> = Vec.filled(n, 0.0)
+    let b_l: Vec<f32> = Vec.filled(n, 0.0)
+    let b_r: Vec<f32> = Vec.filled(n, 0.0)
+    let ab_l: Vec<f32> = Vec.filled(n, 0.0)
+    let ab_r: Vec<f32> = Vec.filled(n, 0.0)
+    let rng = engine.mathx.Rng.from(3, 0, 0, 0, 9)
+    for i in 0..n {
+        let x = rng.bipolar()
+        let y = rng.bipolar()
+        a_l[i] = x
+        a_r[i] = x * 0.5
+        b_l[i] = y
+        b_r[i] = -y * 0.3
+        ab_l[i] = 0.7 * x - 0.4 * y
+        // b_r is -0.3 y, so 0.7 a_r + 0.4 b_r = 0.35 x - 0.12 y.
+        ab_r[i] = 0.7 * x * 0.5 - 0.4 * y * 0.3
+    }
+    through(b, mut a_l.view_of_mut(), mut a_r.view_of_mut(), n)
+    through(b, mut b_l.view_of_mut(), mut b_r.view_of_mut(), n)
+    through(b, mut ab_l.view_of_mut(), mut ab_r.view_of_mut(), n)
+    let worst: f32 = 0.0
+    for i in 0..n {
+        let el = (0.7 * a_l[i] - 0.4 * b_l[i] - ab_l[i]).abs()
+        let er = (0.7 * a_r[i] + 0.4 * b_r[i] - ab_r[i]).abs()
+        worst = worst.max(el).max(er)
+    }
+    assert worst < 0.002
+}

@@ -1,0 +1,177 @@
+/// Dark: the "play it slower and heavier" stage for the spells the owner liked.
+/// It is the Foundry version of the owner's `dark()` sketch: the finished spell (body + tail) is played
+/// slower (`speed` < 1: longer and lower), the part under ~1.4 kHz is driven through `dirt`, a little of
+/// the top (1.4 to 7 kHz) is kept at `top`, a slow waver moves the whole thing, and a low D1 body sits
+/// under it. A final 6 kHz low-pass and 30 Hz high-pass keep it dark and tight.
+namespace foundry
+
+pub struct DarkCfg {
+    pub speed: f32
+    pub drive: f32
+    pub top: f32
+    pub waver: f32
+    pub waver_depth: f32
+    pub sub: f32
+    pub sub_hz: f32
+    pub sub_fall: f32
+    pub sink: f32
+    pub clean: f32
+}
+
+pub fn DarkCfg.none() -> DarkCfg {
+    DarkCfg { speed: 1.0, drive: 0.0, top: 0.35, waver: 5.0, waver_depth: 0.0, sub: 0.0, sub_hz: 36.71, sub_fall: 0.9, sink: 0.0236, clean: 0.0 }
+}
+
+pub fn DarkCfg.active(d: DarkCfg) -> bool {
+    d.speed < 0.999 || d.drive > 0.001 || d.sub > 0.001 || (d.waver_depth > 0.001 && d.waver > 0.001)
+}
+
+struct BQ { b0: f32, b1: f32, b2: f32, a1: f32, a2: f32 }
+
+priv fn bq_lp(fc: f32, q: f32) -> BQ {
+    let w = TAU * fc / SRF
+    let c = w.cos()
+    let al = w.sin() / (2.0 * q)
+    let a0 = 1.0 + al
+    BQ { b0: (1.0 - c) * 0.5 / a0, b1: (1.0 - c) / a0, b2: (1.0 - c) * 0.5 / a0, a1: -2.0 * c / a0, a2: (1.0 - al) / a0 }
+}
+
+priv fn bq_hp(fc: f32, q: f32) -> BQ {
+    let w = TAU * fc / SRF
+    let c = w.cos()
+    let al = w.sin() / (2.0 * q)
+    let a0 = 1.0 + al
+    BQ { b0: (1.0 + c) * 0.5 / a0, b1: -(1.0 + c) / a0, b2: (1.0 + c) * 0.5 / a0, a1: -2.0 * c / a0, a2: (1.0 - al) / a0 }
+}
+
+/// Low-pass at `hi` then high-pass at `lo` (2nd order each), in place.
+priv fn band_filter(mut x: [f32], hi: f32, lo: f32) {
+    if hi < SRF * 0.45 {
+        let bq = bq_lp(hi, 0.707)
+        let x1: f32 = 0.0
+        let x2: f32 = 0.0
+        let y1: f32 = 0.0
+        let y2: f32 = 0.0
+        for i in 0..x.len() {
+            let v = x[i]
+            let y = bq.b0 * v + bq.b1 * x1 + bq.b2 * x2 - bq.a1 * y1 - bq.a2 * y2
+            x2 = x1
+            x1 = v
+            y2 = y1
+            y1 = y
+            x[i] = y
+        }
+    }
+    if lo > 1.0 {
+        let bq = bq_hp(lo, 0.707)
+        let x1: f32 = 0.0
+        let x2: f32 = 0.0
+        let y1: f32 = 0.0
+        let y2: f32 = 0.0
+        for i in 0..x.len() {
+            let v = x[i]
+            let y = bq.b0 * v + bq.b1 * x1 + bq.b2 * x2 - bq.a1 * y1 - bq.a2 * y2
+            x2 = x1
+            x1 = v
+            y2 = y1
+            y1 = y
+            x[i] = y
+        }
+    }
+}
+
+/// The result length for a dark stage at this speed.
+pub fn dark_length(n: u64, d: DarkCfg) -> u64 {
+    let s = clampf(d.speed, 0.4, 1.0)
+    // the sink deepens the slow-down over the first 1.2 s: the result is a little over n/s long
+    let sink = clampf(d.sink, 0.0, 0.1)
+    let extra = sink * minf(1.0, (n.to_f32() / SRF) / 1.2) * 0.5 * (n.to_f32() / s)
+    (n.to_f32() / s + extra).round().to_u64()
+}
+
+/// Play `st` slower, drive its low part, keep a little top, waver and put D1 under it.
+pub fn apply_dark(move st: Stereo, d: DarkCfg) -> Stereo {
+    let n0 = st.left.len()
+    let n2 = dark_length(n0, d)
+    if n2 == 0 || !DarkCfg.active(d) { return st }
+    let speed = clampf(d.speed, 0.4, 1.0)
+    // normalise to peak 1 first: the drive should not depend on the level the spell happened to have
+    let pk: f32 = 0.0
+    for i in 0..n0 {
+        pk = maxf(pk, maxf(st.left[i].abs(), st.right[i].abs()))
+    }
+    if pk < 1e-9 { return st }
+    let src_l = st.left
+    let src_r = st.right
+    let outl: Vec<f32> = Vec.filled(n2, 0.0)
+    let outr: Vec<f32> = Vec.filled(n2, 0.0)
+    for c in 0..2u64 {
+        // 1. slower (and lower): linear interpolation at speed
+        let x: Vec<f32> = Vec.filled(n2, 0.0)
+        let pos: f32 = 0.0
+        let sinkv = clampf(d.sink, 0.0, 0.1)
+        for i in 0..n2 {
+            let t_out = i.to_f32() / SRF
+            // playback rate: speed, deepening by `sink` over the first 1.2 s (the tail sours and sinks)
+            let rate = speed * (1.0 - sinkv * clampf(t_out / 1.2, 0.0, 1.0))
+            pos += rate
+            if pos < (n0 - 1).to_f32() {
+                let i0 = pos.floor().to_u64()
+                let fr = pos - i0.to_f32()
+                let a = if c == 0 { src_l[i0] } else { src_r[i0] }
+                let b = if c == 0 { src_l[i0 + 1] } else { src_r[i0 + 1] }
+                x[i] = ((1.0 - fr) * a + fr * b) / pk
+            }
+        }
+        // 2. split: the part under ~1.4 kHz (driven) and the top 1.4-7 kHz (kept low)
+        let lo: Vec<f32> = x.clone()
+        band_filter(mut lo, 1300.0, 45.0)
+        let hi: Vec<f32> = x.clone()
+        band_filter(mut hi, 7000.0, 1400.0)
+        if d.drive > 0.001 {
+            // the sketch's dirt(): the band in units of the whole spell's peak goes through a raw
+            // lopsided tanh (quiet parts are lifted, peaks stop at the limit), then DC is removed
+            let db0: f32 = 0.25
+            let dlp: f32 = 0.0
+            let ddc = 1.0 - (-TAU * 12.0 / SRF).exp()
+            // `clean`: a little of the driven band left clean beside the dirt, so its peaks stay alive
+            let cl = clampf(d.clean, 0.0, 0.9)
+            for i in 0..n2 {
+                let raw = lo[i]
+                let dv = dirt_curve(raw, d.drive, db0)
+                lo[i] = (1.0 - cl) * dv + cl * raw
+                dlp += ddc * (lo[i] - dlp)
+                lo[i] -= dlp
+            }
+        }
+        // 3. mix, waver, D1 under it, final roll-off (6 kHz low-pass, 30 Hz high-pass)
+        let blp = bq_lp(6000.0, 0.707)
+        let bhp = bq_hp(30.0, 0.707)
+        let lx1: f32 = 0.0
+        let lx2: f32 = 0.0
+        let ly1: f32 = 0.0
+        let ly2: f32 = 0.0
+        let hx1: f32 = 0.0
+        let hx2: f32 = 0.0
+        let hy1: f32 = 0.0
+        let hy2: f32 = 0.0
+        for i in 0..n2 {
+            let t = i.to_f32() / SRF
+            let sag = 1.0 + d.waver_depth * (TAU * d.waver * t).sin()
+            let v0 = (0.55 * lo[i] + d.top * hi[i]) * sag
+            let v = v0 + d.sub * (TAU * d.sub_hz * t).sin() * (-t / maxf(d.sub_fall, 0.05)).exp() * (1.0 - (-t / 0.01).exp())
+            let y1 = blp.b0 * v + blp.b1 * lx1 + blp.b2 * lx2 - blp.a1 * ly1 - blp.a2 * ly2
+            lx2 = lx1
+            lx1 = v
+            ly2 = ly1
+            ly1 = y1
+            let y2 = bhp.b0 * y1 + bhp.b1 * hx1 + bhp.b2 * hx2 - bhp.a1 * hy1 - bhp.a2 * hy2
+            hx2 = hx1
+            hx1 = y1
+            hy2 = hy1
+            hy1 = y2
+            if c == 0 { outl[i] = y2 } else { outr[i] = y2 }
+        }
+    }
+    Stereo { left: outl, right: outr }
+}

@@ -1,0 +1,191 @@
+/// Pitch and harmonicity by harmonic summation (used to judge the kind of a sound, and by held learning).
+namespace capture
+
+/// Magnitude spectrum of a Hann-windowed segment of `x`, zero-padded to `nfft` (power of two).
+pub fn segment_spectrum(x: [f64], from: u64, len: u64, nfft: u64) -> Vec<f64> {
+    let re: Vec<f64> = Vec.filled(nfft, 0.0)
+    let im: Vec<f64> = Vec.filled(nfft, 0.0)
+    let n = if from + len > x.len() { if from < x.len() { x.len() - from } else { 0 } } else { len }
+    let m = if n > nfft { nfft } else { n }
+    for i in 0..m {
+        let w = if m > 1 { 0.5 - 0.5 * (TAU * i.to_f64() / (m - 1).to_f64()).cos() } else { 1.0 }
+        let v = x[from + i]
+        re[i] = if v == v { v * w } else { 0.0 }
+        im[i] = 0.0
+    }
+    fft(mut re, mut im, false)
+    let half = nfft / 2 + 1
+    let out: Vec<f64> = Vec.with_capacity(half)
+    for k in 0..half { out.push((re[k] * re[k] + im[k] * im[k]).sqrt()) }
+    out
+}
+
+fn mag_at(spec: [f64], nfft: u64, f: f64) -> f64 {
+    let pos = f * nfft.to_f64() / 48000.0
+    let half = nfft / 2
+    if pos <= 0.0 || pos >= half.to_f64() { return 0.0 }
+    let k0 = pos.floor().to_u64()
+    let k1 = if k0 + 1 > half { half } else { k0 + 1 }
+    let fr = pos - k0.to_f64()
+    spec[k0] * (1.0 - fr) + spec[k1] * fr
+}
+
+/// Harmonic-sum pitch estimate in `fmin..fmax`: returns (Hz, harmonic power share 0..1).
+/// The share is the part of the power from 60 Hz to 8 kHz that sits near harmonics 1..12 of the pitch.
+pub fn shs_pitch(x: [f64], from: u64, len: u64, fmin: f64, fmax: f64) -> (f64, f64) {
+    let nfft = 8192u64
+    let spec = segment_spectrum(x, from, len, nfft)
+    let lo = if fmin < 30.0 { 30.0 } else { fmin }
+    let hi = if fmax > 2000.0 { 2000.0 } else { fmax }
+    let steps = ((hi / lo).ln() / 0.003).ceil().to_u64()
+    let best_f: f64 = lo
+    let best_s: f64 = -1.0
+    for i in 0..=steps {
+        let f = lo * ((hi / lo).ln() * i.to_f64() / steps.to_f64()).exp()
+        let s = shs_score(spec, nfft, f)
+        if s > best_s {
+            best_s = s
+            best_f = f
+        }
+    }
+    // fine search around the best, then check octave-down candidates
+    let fine_f = refine_pitch(spec, nfft, best_f)
+    let fine_s = shs_score(spec, nfft, fine_f)
+    let half_f = fine_f * 0.5
+    if half_f >= lo {
+        let hs = shs_score(spec, nfft, half_f)
+        if hs > fine_s * 0.88 {
+            let rf = refine_pitch(spec, nfft, half_f)
+            let st = harmonic_stats(spec, nfft, rf)
+            return (rf, st.share)
+        }
+    }
+    (fine_f, harmonic_stats(spec, nfft, fine_f).share)
+}
+
+fn shs_score(spec: [f64], nfft: u64, f: f64) -> f64 {
+    let s: f64 = 0.0
+    for h in 1..=8u64 {
+        let fh = f * h.to_f64()
+        if fh > 12000.0 { break }
+        s += mag_at(spec, nfft, fh) * (1.0 / (h.to_f64()).sqrt())
+    }
+    s
+}
+
+fn refine_pitch(spec: [f64], nfft: u64, f0: f64) -> f64 {
+    let steps = 40u64
+    let span = 0.03
+    let best_f: f64 = f0
+    let best_s = shs_score(spec, nfft, f0)
+    for i in 0..=steps {
+        let d = (i.to_f64() / steps.to_f64() - 0.5) * 2.0 * span
+        for rep in 0..2 {
+            let f = best_f * (1.0 + d * if rep == 0 { 1.0 } else { 0.1 })
+            let s = shs_score(spec, nfft, f)
+            if s > best_s {
+                best_s = s
+                best_f = f
+            }
+        }
+    }
+    best_f
+}
+
+struct HStats { share: f64, upper: f64, rich: u64 }
+
+fn harmonic_stats(spec: [f64], nfft: u64, f0: f64) -> HStats {
+    let half = nfft / 2
+    let bin = 48000.0 / nfft.to_f64()
+    let lo_bin = (60.0 / bin).ceil().to_u64()
+    let hi_bin = if (8000.0 / bin).floor().to_u64() > half { half } else { (8000.0 / bin).floor().to_u64() }
+    let total: f64 = 0.0
+    for k in lo_bin..=hi_bin { total += spec[k] * spec[k] }
+    if total <= 0.0 { return HStats { share: 0.0, upper: 0.0, rich: 0 } }
+    let near: f64 = 0.0
+    let upper: f64 = 0.0
+    let h1: f64 = 0.0
+    let rich: u64 = 0
+    for h in 1..=12u64 {
+        let fh = f0 * h.to_f64()
+        if fh > 7900.0 { break }
+        let w = (fh * 0.008).max(1.2 * bin)
+        let k0 = ((fh - w) / bin).floor().to_u64()
+        let k1 = ((fh + w) / bin).ceil().to_u64()
+        let a = if k0 < lo_bin { lo_bin } else { k0 }
+        let b = if k1 > hi_bin { hi_bin } else { k1 }
+        let p: f64 = 0.0
+        for k in a..=b { p += spec[k] * spec[k] }
+        near += p
+        if h == 1 { h1 = p } else { upper += p }
+    }
+    // how many harmonics 1..12 stand within 30 dB of the first
+    for h in 1..=8u64 {
+        let fh = f0 * h.to_f64()
+        if fh > 7900.0 { break }
+        let w = (fh * 0.008).max(1.2 * bin)
+        let k0 = ((fh - w) / bin).floor().to_u64()
+        let k1 = ((fh + w) / bin).ceil().to_u64()
+        let a = if k0 < lo_bin { lo_bin } else { k0 }
+        let b = if k1 > hi_bin { hi_bin } else { k1 }
+        let p: f64 = 0.0
+        for k in a..=b { p += spec[k] * spec[k] }
+        if p > h1 * 0.001 { rich += 1 }
+    }
+    HStats { share: clamp01(near / total), upper: clamp01(upper / total), rich }
+}
+
+/// Harmonic-sum pitch plus detail: (Hz, share of power in harmonics 1..12, share in harmonics 2..12,
+/// count of harmonics 1..12 within 30 dB of the first).
+pub fn shs_pitch_full(x: [f64], from: u64, len: u64, fmin: f64, fmax: f64) -> (f64, f64, f64, u64) {
+    let nfft = 8192u64
+    let spec = segment_spectrum(x, from, len, nfft)
+    let lo = if fmin < 30.0 { 30.0 } else { fmin }
+    let hi = if fmax > 2000.0 { 2000.0 } else { fmax }
+    let steps = ((hi / lo).ln() / 0.003).ceil().to_u64()
+    let best_f: f64 = lo
+    let best_s: f64 = -1.0
+    for i in 0..=steps {
+        let f = lo * ((hi / lo).ln() * i.to_f64() / steps.to_f64()).exp()
+        let s = shs_score(spec, nfft, f)
+        if s > best_s {
+            best_s = s
+            best_f = f
+        }
+    }
+    let fine_f = refine_pitch(spec, nfft, best_f)
+    let fine_s = shs_score(spec, nfft, fine_f)
+    let half_f = fine_f * 0.5
+    if half_f >= lo {
+        let hs = shs_score(spec, nfft, half_f)
+        if hs > fine_s * 0.88 {
+            let rf = refine_pitch(spec, nfft, half_f)
+            let st = harmonic_stats(spec, nfft, rf)
+            return (rf, st.share, st.upper, st.rich)
+        }
+    }
+    let st = harmonic_stats(spec, nfft, fine_f)
+    (fine_f, st.share, st.upper, st.rich)
+}
+
+test "shs finds a harmonic pitch and its share" {
+    let n = 48000u64
+    let x: Vec<f64> = Vec.filled(n, 0.0)
+    for i in 0..n {
+        let t = i.to_f64() / 48000.0
+        let s: f64 = 0.0
+        for h in 1..=6u64 { s += (TAU * 146.83 * h.to_f64() * t).sin() / (h.to_f64()).pow(1.2) }
+        x[i] = s
+    }
+    let (f, share) = shs_pitch(x, 4800, 16384, 60.0, 800.0)
+    assert (f - 146.83).abs() < 0.5
+    assert share > 0.8
+    // inharmonic partials get a low share
+    let y: Vec<f64> = Vec.filled(n, 0.0)
+    for i in 0..n {
+        let t = i.to_f64() / 48000.0
+        y[i] = (TAU * 331.0 * t).sin() + (TAU * 1109.0 * t).sin() + (TAU * 2417.0 * t).sin()
+    }
+    let (f2, share2) = shs_pitch(y, 4800, 16384, 60.0, 800.0)
+    assert share2 < 0.6
+}

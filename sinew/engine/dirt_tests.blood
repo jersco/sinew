@@ -1,0 +1,90 @@
+namespace engine.dirt_tests
+
+priv fn score_with(dirt: str, instrument: str) -> str {
+    "{\"title\":\"Dirt\",\"seed\":3,\"room\":{\"size\":0.5,\"damp\":0.5,\"wet\":0},\"scenes\":[{\"name\":\"s\",\"bpm\":120,\"beats_per_bar\":4,\"bars\":2,\"parts\":[{\"instrument\":\"$instrument\",$dirt\"notes\":[[0,0.5,60,0.7],[0.75,0.75,64,0.6]]}]}]}"
+}
+
+priv fn err_of(text: str) -> str {
+    engine.read(text) catch { e => return e.message.clone() }
+    ""
+}
+
+/// Blocks (10 ms) whose second difference jumps well past the block's own rms: a click detector.
+priv fn click_blocks(st: engine.Stereo) -> u64 {
+    let n = st.left.len()
+    let bad: u64 = 0
+    let blk: u64 = 480
+    let i0: u64 = 0
+    while i0 + blk + 1 < n {
+        let m: f32 = 0.0
+        let e: f64 = 0.0
+        for j in 0..blk {
+            let i = i0 + j + 1
+            let dl = (st.left[i + 1] - 2.0 * st.left[i] + st.left[i - 1]).abs()
+            let dr = (st.right[i + 1] - 2.0 * st.right[i] + st.right[i - 1]).abs()
+            let d = if dl > dr { dl } else { dr }
+            if d > m { m = d }
+            e += (d * d).to_f64()
+        }
+        let rms = (e / blk.to_f64()).sqrt().to_f32()
+        if rms > 1e-5 && m > rms * 14.0 { bad += 1 }
+        i0 += blk
+    }
+    bad
+}
+
+priv fn rms_diff(a: engine.Stereo, b: engine.Stereo) -> f64 {
+    let s: f64 = 0.0
+    let n = if a.left.len() < b.left.len() { a.left.len() } else { b.left.len() }
+    for i in 0..n {
+        let dl = (a.left[i] - b.left[i]).to_f64()
+        let dr = (a.right[i] - b.right[i]).to_f64()
+        s += dl * dl + dr * dr
+    }
+    (s / n.to_f64()).sqrt()
+}
+
+test "dirt is a level-matched parallel overload, default 0 unchanged, no clicks" {
+    let s_clean = engine.read(score_with("", "clarinet"))?
+    let s_zero = engine.read(score_with("\"dirt\":0,", "clarinet"))?
+    let s_lo = engine.read(score_with("\"dirt\":0.25,", "clarinet"))?
+    let s_hi = engine.read(score_with("\"dirt\":1,", "clarinet"))?
+    assert s_clean.scenes[0].parts[0].dirt == 0.0
+    assert s_zero.scenes[0].parts[0].dirt == 0.0
+    assert (s_hi.scenes[0].parts[0].dirt - 1.0).abs() < 1e-6
+    let clean = engine.render_part(s_clean, 0, 2)
+    let zero = engine.render_part(s_zero, 0, 2)
+    let lo = engine.render_part(s_lo, 0, 2)
+    let hi = engine.render_part(s_hi, 0, 2)
+    assert clean.frames() > 0 && clean.frames() == zero.frames() && clean.frames() == lo.frames() && clean.frames() == hi.frames()
+    // Dirt left out and dirt 0 are the same bytes.
+    let same = true
+    for i in 0..clean.left.len() {
+        if clean.left[i] != zero.left[i] || clean.right[i] != zero.right[i] { same = false }
+    }
+    assert same
+    // Dirt changes the sound, more dirt differs more, and the loudness stays within 1.5 dB.
+    let l0 = engine.measure.k_rms_db(clean.left, clean.right)
+    let llo = engine.measure.k_rms_db(lo.left, lo.right)
+    let lhi = engine.measure.k_rms_db(hi.left, hi.right)
+    assert (llo - l0).abs() <= 1.5
+    assert (lhi - l0).abs() <= 1.5
+    let dlo = rms_diff(clean, lo)
+    let dhi = rms_diff(clean, hi)
+    assert dlo > 0.0005 && dhi > dlo * 1.5
+    // Still finite, within bounds, and no clicks at either end or inside.
+    assert lo.within(4.0) && hi.within(4.0)
+    assert click_blocks(lo) <= click_blocks(clean)
+    assert click_blocks(hi) <= click_blocks(clean) + 1
+    // The first sample is no bigger than the clean part's (the overload copy starts at silence),
+    // and the fade leaves the end quiet.
+    assert hi.left[0].abs() <= clean.left[0].abs() + 0.0001
+    let last = hi.left.len() - 1
+    assert hi.left[last].abs() < 0.001 && hi.right[last].abs() < 0.001
+    // Values outside 0..1 are refused by name.
+    assert err_of(score_with("\"dirt\":1.5,", "clarinet")).contains("dirt must be between 0 and 1")
+    assert err_of(score_with("\"dirt\":-0.1,", "clarinet")).contains("dirt must be between 0 and 1")
+    // A path with dirt still loops to the scene's exact length.
+    let lp = engine.r#loop(s_hi, 0, 2)
+    assert lp.frames() == s_hi.scenes[0].frames()
+}

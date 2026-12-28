@@ -1,0 +1,117 @@
+/// Radix-2 complex FFT in f64, plus small helpers.
+namespace capture
+
+pub fn next_pow2(n: u64) -> u64 {
+    let p: u64 = 1
+    while p < n { p <<= 1 }
+    p
+}
+
+/// In-place radix-2 FFT of `re` and `im` (same power-of-two length). Inverse when `inverse`.
+pub fn fft(mut re: [f64], mut im: [f64], inverse: bool) {
+    let n = re.len()
+    if n < 2 || im.len() < n { return }
+    let bits: u64 = if n <= 2 { 1 } else { 64 - (n - 1).leading_zeros() }
+    // bit reversal
+    for i in 0..n {
+        let j = bit_reverse(i, bits)
+        if i < j {
+            let tr = re[i]
+            re[i] = re[j]
+            re[j] = tr
+            let ti = im[i]
+            im[i] = im[j]
+            im[j] = ti
+        }
+    }
+    let sign: f64 = if inverse { 1.0 } else { -1.0 }
+    let len: u64 = 2
+    while len <= n {
+        let ang = sign * TAU / len.to_f64()
+        let (s, c) = ang.sin_cos()
+        let half = len >> 1
+        let start: u64 = 0
+        while start < n {
+            let cr: f64 = 1.0
+            let ci: f64 = 0.0
+            for k in 0..half {
+                let a = start + k
+                let b = a + half
+                let xr = re[b] * cr - im[b] * ci
+                let xi = re[b] * ci + im[b] * cr
+                re[b] = re[a] - xr
+                im[b] = im[a] - xi
+                re[a] += xr
+                im[a] += xi
+                let nr = cr * c - ci * s
+                ci = cr * s + ci * c
+                cr = nr
+            }
+            start += len
+        }
+        len <<= 1
+    }
+    if inverse {
+        let inv = 1.0 / n.to_f64()
+        for i in 0..n {
+            re[i] *= inv
+            im[i] *= inv
+        }
+    }
+}
+
+priv fn bit_reverse(x: u64, bits: u64) -> u64 {
+    let r: u64 = 0
+    let v = x
+    for _ in 0..bits {
+        r = (r << 1) | (v & 1)
+        v >>= 1
+    }
+    r
+}
+
+/// Magnitudes of the first `nfft/2 + 1` bins of a real signal (zero-padded to `nfft`).
+pub fn real_magnitudes(x: [f64], nfft: u64) -> Vec<f64> {
+    let re: Vec<f64> = Vec.filled(nfft, 0.0)
+    let im: Vec<f64> = Vec.filled(nfft, 0.0)
+    let n = if x.len() < nfft { x.len() } else { nfft }
+    for i in 0..n { re[i] = x[i] }
+    fft(mut re, mut im, false)
+    let half = nfft / 2 + 1
+    let out: Vec<f64> = Vec.with_capacity(half)
+    for k in 0..half { out.push((re[k] * re[k] + im[k] * im[k]).sqrt()) }
+    out
+}
+
+test "fft of a cosine peaks at its frequency" {
+    let n = 1024u64
+    let re: Vec<f64> = Vec.filled(n, 0.0)
+    let im: Vec<f64> = Vec.filled(n, 0.0)
+    for i in 0..n { re[i] = (TAU * 100.0 * i.to_f64() / 48000.0).cos() }
+    fft(mut re, mut im, false)
+    assert re[2].abs() > 100.0 && re[2].abs() > re[5].abs()
+}
+
+test "fft round trip is exact enough" {
+    let n = 512u64
+    let a: Vec<f64> = Vec.filled(n, 0.0)
+    let b: Vec<f64> = Vec.filled(n, 0.0)
+    for i in 0..n {
+        let ra = Rng.from(i + 3)
+        let rb = Rng.from(i + 99)
+        a[i] = ra.bipolar()
+        b[i] = rb.bipolar()
+    }
+    let orig_a = a.clone()
+    let orig_b = b.clone()
+    fft(mut a, mut b, false)
+    fft(mut a, mut b, true)
+    for i in 0..n {
+        assert (a[i] - orig_a[i]).abs() < 1e-9
+        assert (b[i] - orig_b[i]).abs() < 1e-9
+    }
+}
+
+test "next_pow2 rounds up" {
+    assert next_pow2(1) == 1 && next_pow2(1000) == 1024 && next_pow2(1024) == 1024 && next_pow2(1025) == 2048
+}

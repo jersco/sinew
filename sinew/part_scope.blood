@@ -1,0 +1,13 @@
+/// The scope panel: a canvas the synth's `Scope` view draws (the nave: two slender pillars, the strands hanging
+/// between them, organ pipes of frequency behind, the badge and the scene's sentence). Its edge is a hairline in the
+/// scene's colour.
+namespace sinew
+
+@inline
+pub fn scope_panel(s: App, mut v: ui.View<Msg>, e: vein.Env, h: f32) {
+    let sc = s.scene_now()
+    let edge = if sc.color == "" { rgb(LEAD) } else { scene_color(sc, 0.55) }
+    v.stack("scope-panel", ui.Box { w: .Fill, h: .Fixed(h), style: panel_edge(mut v, ui.Insets.zero(), 0.0, edge) }) { mut v =>
+        native.show(mut v, "scope", synth.View.Scope { color: sc.color.clone() }, .Fill, .Fill, 0.0) { ev => .Some(.Heard(ev)) }
+    }
+}

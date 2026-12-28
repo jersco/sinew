@@ -1,0 +1,128 @@
+{
+ "name": "sword_clash",
+ "seconds": 0.8,
+ "seed": 21,
+ "lufs": -20.0,
+ "set": "fight",
+ "heavy": false,
+ "dirt": 0.136,
+ "dirt_clean": 0.389,
+ "layers": [
+  {
+   "at": 0.0,
+   "gain": 1.0,
+   "pan": 0.0,
+   "exciter": {
+    "type": "chatter",
+    "count": 8,
+    "spread": 0.006,
+    "width": 0.00014
+   },
+   "body": {
+    "type": "blade",
+    "f1": 17,
+    "damp": 0.32,
+    "modes": 60,
+    "lo": 420,
+    "hi": 9500,
+    "peak": 2700,
+    "second": 0.8,
+    "second_lo": 1.12,
+    "second_hi": 1.24,
+    "second_damp": 0.8
+   }
+  },
+  {
+   "at": 0.0,
+   "gain": 0.6,
+   "pan": 0.0,
+   "exciter": {
+    "type": "noise",
+    "lo": 1100,
+    "hi": 7000,
+    "order": 2,
+    "attack": 2e-05,
+    "tau": 0.006,
+    "tau2": 0.05,
+    "mix2": 0.22
+   }
+  },
+  {
+   "at": 0.006,
+   "gain": 0.42,
+   "pan": 0.0,
+   "exciter": {
+    "type": "rub",
+    "dur": 0.2,
+    "f0": 900,
+    "f1": 2300,
+    "slip": 170.0,
+    "slip_depth": 0.55,
+    "q": 0.16,
+    "attack": 0.012
+   }
+  },
+  {
+   "at": 0.0,
+   "gain": 0.24750000000000003,
+   "pan": 0.0,
+   "exciter": {
+    "type": "partials",
+    "partials": [
+     [
+      262,
+      0.8,
+      0.05
+     ],
+     [
+      397,
+      1.0,
+      0.06
+     ],
+     [
+      611,
+      0.9,
+      0.07
+     ],
+     [
+      873,
+      0.7,
+      0.06
+     ]
+    ],
+    "attack": 0.0015,
+    "detune": 0.02,
+    "random_phase": true
+   }
+  },
+  {
+   "at": 0.0,
+   "gain": 0.55,
+   "pan": 0.0,
+   "exciter": {
+    "type": "thump",
+    "hz": 92,
+    "drop": 1.7,
+    "tau": 0.075,
+    "rise": 0.003
+   }
+  },
+  {
+   "at": 0.0,
+   "gain": 0.385,
+   "pan": 0.0,
+   "exciter": {
+    "type": "thump",
+    "hz": 178,
+    "drop": 0.6,
+    "tau": 0.05,
+    "rise": 0.003
+   }
+  }
+ ],
+ "space": {
+  "room": 0.3,
+  "room_decay": 0.9,
+  "width": 1.0
+ }
+}

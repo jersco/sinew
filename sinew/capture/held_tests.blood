@@ -1,0 +1,355 @@
+/// Tests for held learning and playing.
+namespace capture
+
+priv fn vowel(x: Vec<f64>, sr: f64) -> Vec<f64> {
+    let n = x.len()
+    let out: Vec<f64> = Vec.filled(n, 0.0)
+    for i in 0..n {
+        let t = i.to_f64() / sr
+        let env = clamp01(t / 0.04) * clamp01((1.6 - t) / 0.08)
+        let s: f64 = 0.0
+        for k in 1..=28u64 {
+            let fk = 110.0 * k.to_f64()
+            let mut_g: f64 = 0.0
+            for f in [700.0f64, 1200.0, 2600.0] {
+                let r = fk / f
+                mut_g += 1.0 / ((1.0 - r * r) * (1.0 - r * r) + (r / 9.0) * (r / 9.0)).sqrt()
+            }
+            s += mut_g * (TAU * fk * t).sin()
+        }
+        out[i] = 0.06 * env * s
+    }
+    out
+}
+
+/// The frequency of the strongest peak of the learned all-pole tube response in [lo, hi].
+priv fn filter_peak(lpc: [f32], lo: f64, hi: f64) -> f64 {
+    let best_f = lo
+    let best_h = -1.0f64
+    let f = lo
+    while f <= hi {
+        let h = lpc_response(lpc, f, 48000.0)
+        if h > best_h { best_h = h; best_f = f }
+        f += 2.0
+    }
+    best_f
+}
+
+/// Amplitude of a sinusoid at frequency f (Hz) in x[i0 .. i0+n], Hann-windowed, at 48 kHz.
+priv fn harmonic_amp(x: [f32], f: f64, i0: u64, n: u64) -> f64 {
+    let re = 0.0f64
+    let im = 0.0f64
+    for i in 0..n {
+        let w = 0.5 - 0.5 * (TAU * i.to_f64() / n.to_f64()).cos()
+        let v = x[i0 + i].to_f64() * w
+        let a = TAU * f * i.to_f64() / 48000.0
+        re += v * a.cos()
+        im += v * a.sin()
+    }
+    (re * re + im * im).sqrt() * 2.0 / n.to_f64()
+}
+
+test "a made-up vowel at 110 Hz played at 220 Hz keeps its formants within 5 percent" {
+    let z1: Vec<f64> = Vec.filled((1.6f64 * 48000.0).to_u64(), 0.0f64)
+    let x64 = vowel(z1, 48000.0)
+    let xs: Vec<f32> = Vec.with_capacity(x64.len())
+    for v in x64 { xs.push(v.to_f32()) }
+    let b = learn_held(xs, "vowel", "test", "test", 1.0f32)?
+    assert b.kind == "held" && (b.root - 45.0).abs() < 0.2
+    // At 110 Hz the harmonics are 110 Hz apart, so a formant read from the sound can be off by up
+    // to 110 Hz. The tube itself is what must keep its shape: read the peaks of the learned filter.
+    let lpc: Vec<f32> = if b.held is .Some(hd) { hd.lpc.clone() } else { [] }
+    let h_amp: Vec<f32> = if b.held is .Some(hd) { hd.harmonics.clone() } else { [] }
+    assert lpc.len() > 10 && h_amp.len() > 20
+    let f1 = filter_peak(lpc, 520.0, 900.0)
+    let f2 = filter_peak(lpc, 980.0, 1500.0)
+    let f3 = filter_peak(lpc, 2100.0, 3200.0)
+    assert (f1 - 700.0).abs() / 700.0 < 0.05
+    assert (f2 - 1200.0).abs() / 1200.0 < 0.05
+    assert (f3 - 2600.0).abs() / 2600.0 < 0.05
+    // The played sound follows that filter at the harmonics it actually has: compare the played
+    // harmonic amplitudes (220 Hz apart) with source * filter, allowing 3 dB.
+    let st = note(b, 57.0f32, 0.7f32, 1.6f32, Change.plain())
+    let m = mono_of(st)
+    let pred: Vec<f64> = []
+    let meas: Vec<f64> = []
+    for k in 1..=28u64 {
+        if k <= h_amp.len() {
+            let fk = 220.0 * k.to_f64()
+            if fk < 12000.0 {
+                pred.push(h_amp[k - 1].to_f64().abs() * lpc_response(lpc, fk, 48000.0))
+                meas.push(harmonic_amp(m, fk, 24000, 28800))
+            }
+        }
+    }
+    let top = 0.0f64
+    let kbest = 0u64
+    for k in 0..pred.len() {
+        if pred[k] > top { top = pred[k]; kbest = k }
+    }
+    assert top > 0.0
+    let c = meas[kbest] / pred[kbest]
+    let ln10 = 10.0f64.ln()
+    let checked = 0u64
+    for k in 0..pred.len() {
+        if pred[k] > top * 0.05 {
+            let db = 20.0 * (meas[k] / (c * pred[k])).ln() / ln10
+            assert db.abs() < 3.0
+            checked += 1
+        }
+    }
+    assert checked >= 6
+    assert rebuilt_difference(b, xs) < 5.0
+}
+
+test "a held note is deterministic, finite, and obeys size and brightness" {
+    let z2: Vec<f64> = Vec.filled((1.2f64 * 48000.0).to_u64(), 0.0f64)
+    let x64 = vowel(z2, 48000.0)
+    let xs: Vec<f32> = Vec.with_capacity(x64.len())
+    for v in x64 { xs.push(v.to_f32()) }
+    let b = learn_held(xs, "vowel", "test", "test", 1.0f32)?
+    let b2 = learn_held(xs, "vowel", "test", "test", 1.0f32)?
+    assert b.to_json() == b2.to_json()
+    let pl = Change.plain()
+    let s1 = note(b, 45.0, 0.7, 0.8, pl)
+    let s2 = note(b, 45.0, 0.7, 0.8, pl)
+    for i in 0..s1.left.len() { assert s1.left[i] == s2.left[i] && finite32(s1.left[i]) }
+    let soft = mono_of(note(b, 45.0, 0.7, 0.8, Change { hardness: 0.1, ..pl }))
+    let hard = mono_of(note(b, 45.0, 0.7, 0.8, Change { hardness: 0.9, ..pl }))
+    assert spectral_centroid(hard) > spectral_centroid(soft) * 1.08
+    let big = mono_of(note(b, 45.0, 0.7, 0.8, Change { size: 2.0, ..pl }))
+    let small = mono_of(note(b, 45.0, 0.7, 0.8, Change { size: 0.6, ..pl }))
+    assert spectral_centroid(big) < spectral_centroid(small)
+}
+
+// ---- playing a held line ----
+
+/// A made-up held recording with a slow recorded swell (about a second to full level), so that
+/// learning sees a large attack (the cello case).
+priv fn slow_swell_held(secs: f64) -> Vec<f32> {
+    let n = (secs * 48000.0).round().to_u64()
+    let out: Vec<f32> = Vec.with_capacity(n)
+    for i in 0..n {
+        let t = i.to_f64() / 48000.0
+        let sw = if t < 1.0 { 0.5 - 0.5 * (PI * t / 1.0).cos() } else { 1.0 }
+        let tail = clamp01((secs - t) / 0.1)
+        let s0 = 0.9f64
+        let ss: f64 = 0.0
+        for k in 1..=10u64 {
+            ss += (TAU * 110.0 * k.to_f64() * t).sin() / k.to_f64().pow(1.1)
+        }
+        out.push((s0 * 0.08 * sw * tail * ss).to_f32())
+    }
+    out
+}
+
+priv fn held_note_db(x: [f32], a: f64, dur: f64) -> f64 {
+    let i0 = (a * 48000.0).round().to_u64()
+    let i1 = ((a + dur) * 48000.0).round().to_u64()
+    let b = if i1 > x.len() { x.len() } else { i1 }
+    if b <= i0 { return -200.0 }
+    let s = 0.0f64
+    for i in i0..b {
+        let v = x[i].to_f64()
+        s += v * v
+    }
+    10.0 * (s / (b - i0).to_f64() + 1e-24).log10()
+}
+
+priv fn held_rms_db(x: [f32], t0: f64, t1: f64) -> f64 {
+    let a = if t0 > 0.0 { t0 } else { 0.0 }
+    let d = if t1 > a { t1 - a } else { 0.001 }
+    held_note_db(x, a, d)
+}
+
+/// Number of 10 ms blocks whose largest second difference jumps well above the block's own RMS
+/// (the same shape as ears/measure.py's click check).
+priv fn held_click_blocks(x: [f32]) -> u64 {
+    let n = x.len()
+    let w = 480u64
+    if n < w * 2 { return 0 }
+    let nb = n / w
+    let count = 0u64
+    for k in 0..nb {
+        let s = 0.0f64
+        let mx = 0.0f64
+        for i in 0..w {
+            let i0 = k * w + i
+            let v = x[i0].to_f64()
+            s += v * v
+            if i0 >= 2 && i0 + 1 < n {
+                let d = (x[i0 + 1].to_f64() - 2.0 * x[i0].to_f64() + x[i0 - 1].to_f64()).abs()
+                if d > mx { mx = d }
+            }
+        }
+        let rms = (s / w.to_f64()).sqrt()
+        if mx > 14.0 * (rms + 1e-5) { count += 1 }
+    }
+    count
+}
+
+/// Frequency from upward zero crossings of x in [t0, t0+win].
+priv fn held_zero_hz(x: [f32], t0: f64, win: f64) -> f64 {
+    let i0 = (t0 * 48000.0).round().to_u64()
+    let n = (win * 48000.0).round().to_u64()
+    if i0 + n >= x.len() || n < 16 { return 0.0 }
+    let first = 0.0f64
+    let last = 0.0f64
+    let cnt = 0u64
+    for i in 0..(n - 1) {
+        let a = x[i0 + i].to_f64()
+        let b = x[i0 + i + 1].to_f64()
+        if a < 0.0 && b >= 0.0 {
+            let tt = i.to_f64() - a / (b - a)
+            if cnt == 0 { first = tt }
+            last = tt
+            cnt += 1
+        }
+    }
+    if cnt < 3 || last <= first { return 0.0 }
+    (cnt - 1).to_f64() * 48000.0 / (last - first)
+}
+
+test "a held tune plays a scale of 0.4 to 2 s notes at one level with no clicks at the joins" {
+    let xs = slow_swell_held(3.6)
+    let b = learn_held(xs, "slow", "test", "test", 1.0f32)?
+    let atk_body = if b.held is .Some(hd) { hd.attack.to_f64() } else { 0.0 }
+    assert atk_body > 0.5
+    let durs: [f64; 6] = [0.4, 0.55, 0.8, 1.0, 1.4, 2.0]
+    let midis: [f32; 6] = [45.0, 47.0, 50.0, 52.0, 54.0, 57.0]
+    let notes: Vec<NoteEv> = []
+    let ats: Vec<f64> = []
+    let tt = 0.08f64
+    for j in 0..6 {
+        notes.push(NoteEv { at: tt, dur: durs[j], midi: midis[j], vel: 0.72f32 })
+        ats.push(tt)
+        tt += durs[j] + 0.35
+    }
+    let st = tune(b, notes, Change.plain())
+    let m = mono_of(st)
+    let lo = 200.0f64
+    let hi = -200.0f64
+    for j in 0..6 {
+        let db = held_note_db(m, ats[j], durs[j])
+        if db < lo { lo = db }
+        if db > hi { hi = db }
+    }
+    assert hi - lo < 2.0
+    assert held_click_blocks(m) == 0
+    // every note also reaches the same steady level by its end
+    for j in 0..6 {
+        let late = held_rms_db(m, ats[j] + 0.62 * durs[j], ats[j] + 0.9 * durs[j])
+        if late < lo - 2.0 || late > hi + 2.0 { assert false }
+    }
+}
+
+priv fn clean_held_body(atk: f32, vib_hz: f32, vib_cents: f32) -> Body {
+    let hd = HeldData {
+        h0: 440.0f32, duration: 1.0f32, pitch: [],
+        harmonics: [1.0f32], lpc: [0.0f32, 0.0, 0.0, 0.0],
+        vibrato_hz: vib_hz, vibrato_cents: vib_cents, roughness: 0.0f32,
+        attack: atk, release: 0.06f32, level: 0.2f32, noise_dt: 0.02f32,
+    }
+    Body { name: "clean held", kind: "held", root: 69.0, source: "test", licence: "none", sure: 1.0f32, modes: [], noise: [], noise_dt: 0.02, held: .Some(hd) }
+}
+
+test "held tune clamps a slow body attack to 30% of the note" {
+    let body = clean_held_body(1.0f32, 0.0f32, 0.0f32)
+    let one: Vec<NoteEv> = [NoteEv { at: 0.05, dur: 0.4, midi: 69.0, vel: 0.7 }]
+    let long: Vec<NoteEv> = [NoteEv { at: 0.05, dur: 1.4, midi: 69.0, vel: 0.7 }]
+    let a = mono_of(tune(body, one, Change.plain()))
+    let b = mono_of(tune(body, long, Change.plain()))
+    // the short note reaches the same steady level as the long one well inside 0.4 s (by 0.12 s)
+    let late_short = held_rms_db(a, 0.22, 0.42)
+    let steady_long = held_rms_db(b, 0.9, 1.2)
+    assert (late_short - steady_long).abs() < 1.0
+    // and it did start from zero with an attack, not a click
+    let early = held_rms_db(a, 0.05, 0.09)
+    assert early < late_short - 6.0
+    assert held_click_blocks(a) == 0
+}
+
+test "held tune legs close notes with a glide and a carrying level; vibrato begins after 250 ms" {
+    let body = clean_held_body(0.05f32, 0.0f32, 0.0f32)
+    let pl = Change.plain()
+    // two notes 20 ms inside the end of the first: joined when legato is on
+    let two: Vec<NoteEv> = [
+        NoteEv { at: 0.05, dur: 0.8, midi: 57.0, vel: 0.7 },
+        NoteEv { at: 0.83, dur: 0.8, midi: 64.0, vel: 0.7 },
+    ]
+    let leg = mono_of(tune(body, two, pl))
+    let sep = mono_of(tune(body, two, Change { legato: false, ..pl }))
+    let steady = held_rms_db(leg, 0.35, 0.70)
+    // level carries on through the join: no dip in any 20 ms window from 0.78 to 0.95 s
+    let k = 0u64
+    while k < 9 {
+        let t0 = 0.78 + k.to_f64() * 0.02
+        let db = held_rms_db(leg, t0, t0 + 0.02)
+        assert (db - steady).abs() < 2.0
+        k += 1
+    }
+    // pitch glides in about 45 ms: 15 ms after the new note starts it is between the two pitches,
+    // and 90 ms after it has arrived
+    let f_new = held_zero_hz(leg, 0.92, 0.02)
+    let f_glide = held_zero_hz(leg, 0.84, 0.015)
+    let f_sep = held_zero_hz(sep, 0.86, 0.015)
+    assert (f_new - 329.63).abs() / 329.63 < 0.02
+    assert f_glide > 224.0 && f_glide < 300.0
+    assert (f_sep - 329.63).abs() / 329.63 < 0.02
+    assert held_click_blocks(leg) == 0 && held_click_blocks(sep) == 0
+
+    // vibrato: off vs 35 cents at 6 Hz is the same sound before 250 ms, different after
+    let one: Vec<NoteEv> = [NoteEv { at: 0.05, dur: 1.4, midi: 69.0, vel: 0.7 }]
+    let flat = mono_of(tune(body, one, Change { vibrato: 0.0f32, ..pl }))
+    let vib = mono_of(tune(body, one, Change { vibrato: 35.0f32, vibrato_hz: 6.0f32, ..pl }))
+    let i0: u64 = (0.08f64 * 48000.0).to_u64()
+    let i1: u64 = (0.29f64 * 48000.0).to_u64()
+    let num = 0.0f64
+    let den = 0.0f64
+    for i in i0..i1 {
+        let va = flat[i].to_f64()
+        let vb = vib[i].to_f64()
+        num += va * vb
+        den += va * va
+    }
+    let c = num / den
+    let mx_res = 0.0f64
+    let mx_a = 0.0f64
+    for i in i0..i1 {
+        let d = (vib[i].to_f64() - c * flat[i].to_f64()).abs()
+        if d > mx_res { mx_res = d }
+        let aa = flat[i].to_f64().abs()
+        if aa > mx_a { mx_a = aa }
+    }
+    assert mx_res < mx_a * 0.02
+    // after 0.5 s the pitch swings around 440 Hz by about 35 cents (431..449 Hz) at 6 Hz
+    let lo = 1e9f64
+    let hi = 0.0f64
+    let mut_prev_sign: i64 = 0
+    let sign_changes = 0u64
+    let t = 0.52f64
+    let mut_t = 0.52f64
+    while t < 1.35 {
+        let f = held_zero_hz(vib, t, 0.018)
+        if f > 400.0 && f < 480.0 {
+            if f < lo { lo = f }
+            if f > hi { hi = f }
+            let sgn: i64 = if f >= 440.0 { 1 } else { -1 }
+            if mut_prev_sign != 0 && sgn != mut_prev_sign { sign_changes += 1 }
+            mut_prev_sign = sgn
+        }
+        t += 0.008
+    }
+    assert lo > 427.0 && lo < 435.0
+    assert hi > 445.0 && hi < 453.0
+    assert sign_changes >= 7 && sign_changes <= 13
+}
+
+test "change json reads missing fields as plain defaults" {
+    let c0 = Change.plain()
+    let c = std.json.decode<Change>("{\"size\": 2.0, \"attack\": 0.08, \"legato\": false}") catch { _ => c0 }
+    assert (c.size - 2.0f32).abs() < 0.0001
+    assert (c.material + 1.0f32).abs() < 0.0001 && (c.hardness - 0.5f32).abs() < 0.0001
+    assert (c.attack - 0.08f32).abs() < 0.0001 && !c.legato
+    assert c.vibrato < 0.0 && (c.drive - 0.0f32).abs() < 0.0001
+}

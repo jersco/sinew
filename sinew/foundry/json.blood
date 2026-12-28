@@ -1,0 +1,346 @@
+/// A small strict JSON reader that keeps line and column of every value, so patch errors can say where.
+namespace foundry
+
+pub struct JsonError {
+    pub line: u32
+    pub col: u32
+    pub message: str
+}
+
+pub fn JsonError.show(e: JsonError) -> str { "line ${e.line}, column ${e.col}: ${e.message}" }
+
+pub struct JMember {
+    pub key: str
+    pub val: JVal
+}
+
+/// A JSON value. Kind: 0 null, 1 bool, 2 number, 3 string, 4 array, 5 object.
+pub struct JVal {
+    pub line: u32
+    pub col: u32
+    pub kind: u8
+    pub num: f64
+    pub text: str
+    pub arr: Vec<JVal>
+    pub obj: Vec<JMember>
+}
+
+priv fn jv(line: u32, col: u32, kind: u8) -> JVal {
+    JVal { line, col, kind, num: 0.0, text: "", arr: [], obj: [] }
+}
+
+priv struct JParser { pos: u64, line: u32, col: u32 }
+
+const JSON_MAX_DEPTH: u32 = 64
+
+priv fn jerr(p: JParser, message: str) -> JsonError { JsonError { line: p.line, col: p.col, message: message.clone() } }
+
+priv fn jadvance(b: [u8], mut p: JParser) {
+    let c = b[p.pos]
+    p.pos += 1
+    if c == '\n' {
+        p.line += 1
+        p.col = 1
+    } else {
+        p.col += 1
+    }
+}
+
+priv fn jskip_ws(b: [u8], mut p: JParser) {
+    while p.pos < b.len() {
+        let c = b[p.pos]
+        if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+            jadvance(b, mut p)
+        } else {
+            break
+        }
+    }
+}
+
+priv fn jhex(c: u8) -> Option<u32> {
+    if c >= '0' && c <= '9' {
+        .Some((c - '0').to_u32())
+    } else if c >= 'a' && c <= 'f' {
+        .Some((c - 'a').to_u32() + 10)
+    } else if c >= 'A' && c <= 'F' {
+        .Some((c - 'A').to_u32() + 10)
+    } else {
+        .None
+    }
+}
+
+priv fn jpush_utf8(mut out: Vec<u8>, cp: u32) {
+    if cp < 0x80 {
+        out.push_byte(cp.to_u8())
+    } else if cp < 0x800 {
+        out.push_byte((0xc0 | (cp >> 6)).to_u8())
+        out.push_byte((0x80 | (cp & 0x3f)).to_u8())
+    } else if cp < 0x10000 {
+        out.push_byte((0xe0 | (cp >> 12)).to_u8())
+        out.push_byte((0x80 | ((cp >> 6) & 0x3f)).to_u8())
+        out.push_byte((0x80 | (cp & 0x3f)).to_u8())
+    } else {
+        out.push_byte((0xf0 | (cp >> 18)).to_u8())
+        out.push_byte((0x80 | ((cp >> 12) & 0x3f)).to_u8())
+        out.push_byte((0x80 | ((cp >> 6) & 0x3f)).to_u8())
+        out.push_byte((0x80 | (cp & 0x3f)).to_u8())
+    }
+}
+
+priv fn jread_hex4(b: [u8], mut p: JParser) -> u32 fails { JsonError } {
+    let v: u32 = 0
+    for _ in 0..4u64 {
+        if p.pos >= b.len() { fail jerr(p, "unfinished \\u escape in string") }
+        let d = match jhex(b[p.pos]) {
+            .Some(d) => d
+            .None => fail jerr(p, "\\u escape needs four hex digits")
+        }
+        v = (v << 4) | d
+        jadvance(b, mut p)
+    }
+    v
+}
+
+priv fn jparse_string(b: [u8], mut p: JParser) -> str fails { JsonError } {
+    jadvance(b, mut p)
+    let out: Vec<u8> = []
+    while true {
+        if p.pos >= b.len() { fail jerr(p, "unterminated string") }
+        let c = b[p.pos]
+        if c == '"' {
+            jadvance(b, mut p)
+            break
+        }
+        if c == '\\' {
+            jadvance(b, mut p)
+            if p.pos >= b.len() { fail jerr(p, "unterminated string escape") }
+            let e = b[p.pos]
+            jadvance(b, mut p)
+            if e == '"' || e == '\\' || e == '/' {
+                out.push_byte(e)
+            } else if e == 'b' {
+                out.push_byte(8)
+            } else if e == 'f' {
+                out.push_byte(12)
+            } else if e == 'n' {
+                out.push_byte('\n')
+            } else if e == 'r' {
+                out.push_byte('\r')
+            } else if e == 't' {
+                out.push_byte('\t')
+            } else if e == 'u' {
+                let hi = jread_hex4(b, mut p)?
+                let cp = hi
+                if hi >= 0xd800 && hi <= 0xdbff {
+                    if p.pos + 1 < b.len() && b[p.pos] == '\\' && b[p.pos + 1] == 'u' {
+                        jadvance(b, mut p)
+                        jadvance(b, mut p)
+                        let lo = jread_hex4(b, mut p)?
+                        if lo < 0xdc00 || lo > 0xdfff { fail jerr(p, "broken surrogate pair in string") }
+                        cp = 0x10000 + ((hi - 0xd800) << 10) + (lo - 0xdc00)
+                    } else {
+                        fail jerr(p, "lone surrogate in string")
+                    }
+                } else if hi >= 0xdc00 && hi <= 0xdfff {
+                    fail jerr(p, "lone surrogate in string")
+                }
+                jpush_utf8(mut out, cp)
+            } else {
+                fail jerr(p, "unknown string escape")
+            }
+        } else if c < 0x20 {
+            fail jerr(p, "control character in string")
+        } else {
+            out.push_byte(c)
+            jadvance(b, mut p)
+        }
+    }
+    std.text.from_utf8(out) catch { _ => fail jerr(p, "string is not valid UTF-8") }
+}
+
+priv fn jdigits(b: [u8], mut p: JParser) -> u64 {
+    let n: u64 = 0
+    while p.pos < b.len() {
+        let c = b[p.pos]
+        if c >= '0' && c <= '9' {
+            jadvance(b, mut p)
+            n += 1
+        } else {
+            break
+        }
+    }
+    n
+}
+
+priv fn jparse_number(b: [u8], mut p: JParser) -> f64 fails { JsonError } {
+    let start = p.pos
+    let start_line = p.line
+    let start_col = p.col
+    if b[p.pos] == '-' { jadvance(b, mut p) }
+    if p.pos >= b.len() { fail jerr(p, "unfinished number") }
+    if b[p.pos] == '0' {
+        jadvance(b, mut p)
+        if p.pos < b.len() && b[p.pos] >= '0' && b[p.pos] <= '9' {
+            fail jerr(p, "number has a leading zero")
+        }
+    } else if b[p.pos] >= '1' && b[p.pos] <= '9' {
+        jdigits(b, mut p)
+    } else {
+        fail jerr(p, "expected a digit in number")
+    }
+    if p.pos < b.len() && b[p.pos] == '.' {
+        jadvance(b, mut p)
+        if jdigits(b, mut p) == 0 { fail jerr(p, "expected digits after the decimal point") }
+    }
+    if p.pos < b.len() && (b[p.pos] == 'e' || b[p.pos] == 'E') {
+        jadvance(b, mut p)
+        if p.pos < b.len() && (b[p.pos] == '+' || b[p.pos] == '-') { jadvance(b, mut p) }
+        if jdigits(b, mut p) == 0 { fail jerr(p, "expected digits in the exponent") }
+    }
+    let v: Vec<u8> = []
+    v.push_bytes(b[start..p.pos])
+    let s = std.text.from_utf8(v) catch { _ => fail jerr(p, "bad number") }
+    let x = std.num.parse_f64(s) catch { _ => fail jerr(p, "bad number") }
+    if !x.is_finite() { fail jerr(p, "number is too large") }
+    x
+}
+
+priv fn jexpect(b: [u8], mut p: JParser, word: str) -> bool {
+    let n = word.len()
+    if p.pos + n > b.len() { return false }
+    for i in 0..n {
+        if b[p.pos + i] != word.byte(i) { return false }
+    }
+    for _ in 0..n { jadvance(b, mut p) }
+    true
+}
+
+priv fn jparse_value(b: [u8], mut p: JParser, depth: u32) -> JVal fails { JsonError } {
+    jskip_ws(b, mut p)
+    if p.pos >= b.len() { fail jerr(p, "unexpected end of input") }
+    if depth > JSON_MAX_DEPTH { fail jerr(p, "JSON is nested too deeply") }
+    let line = p.line
+    let col = p.col
+    let c = b[p.pos]
+    if c == '{' {
+        jadvance(b, mut p)
+        let members: Vec<JMember> = []
+        jskip_ws(b, mut p)
+        if p.pos < b.len() && b[p.pos] == '}' {
+            jadvance(b, mut p)
+            let v = jv(line, col, 5)
+            v.obj = members
+            return v
+        }
+        while true {
+            jskip_ws(b, mut p)
+            if p.pos >= b.len() { fail jerr(p, "unterminated object") }
+            if b[p.pos] != '"' { fail jerr(p, "expected a quoted field name") }
+            let key = jparse_string(b, mut p)?
+            jskip_ws(b, mut p)
+            if p.pos >= b.len() || b[p.pos] != ':' { fail jerr(p, "expected ':' after field name") }
+            jadvance(b, mut p)
+            let value = jparse_value(b, mut p, depth + 1)?
+            members.push(JMember { key, val: value })
+            jskip_ws(b, mut p)
+            if p.pos >= b.len() { fail jerr(p, "unterminated object") }
+            if b[p.pos] == ',' {
+                jadvance(b, mut p)
+            } else if b[p.pos] == '}' {
+                jadvance(b, mut p)
+                let v = jv(line, col, 5)
+                v.obj = members
+                return v
+            } else {
+                fail jerr(p, "expected ',' or '}' in object")
+            }
+        }
+    }
+    if c == '[' {
+        jadvance(b, mut p)
+        let items: Vec<JVal> = []
+        jskip_ws(b, mut p)
+        if p.pos < b.len() && b[p.pos] == ']' {
+            jadvance(b, mut p)
+            let v = jv(line, col, 4)
+            v.arr = items
+            return v
+        }
+        while true {
+            let item = jparse_value(b, mut p, depth + 1)?
+            items.push(item)
+            jskip_ws(b, mut p)
+            if p.pos >= b.len() { fail jerr(p, "unterminated array") }
+            if b[p.pos] == ',' {
+                jadvance(b, mut p)
+            } else if b[p.pos] == ']' {
+                jadvance(b, mut p)
+                let v = jv(line, col, 4)
+                v.arr = items
+                return v
+            } else {
+                fail jerr(p, "expected ',' or ']' in array")
+            }
+        }
+    }
+    if c == '"' {
+        let s = jparse_string(b, mut p)?
+        let v = jv(line, col, 3)
+        v.text = s
+        return v
+    }
+    if c == '-' || (c >= '0' && c <= '9') {
+        let n = jparse_number(b, mut p)?
+        let v = jv(line, col, 2)
+        v.num = n
+        return v
+    }
+    if jexpect(b, mut p, "true") {
+        let v = jv(line, col, 1)
+        v.num = 1.0
+        return v
+    }
+    if jexpect(b, mut p, "false") {
+        let v = jv(line, col, 1)
+        v.num = 0.0
+        return v
+    }
+    if jexpect(b, mut p, "null") { return jv(line, col, 0) }
+    fail jerr(p, "unexpected character in JSON")
+}
+
+/// Parse a complete JSON document. Fails with a message that has line and column.
+pub fn json_parse(bytes: [u8]) -> JVal fails { JsonError } {
+    std.bytes.validate_utf8(bytes) catch { _ => fail JsonError { line: 1, col: 1, message: "patch is not valid UTF-8 text" } }
+    let p = JParser { pos: 0, line: 1, col: 1 }
+    if bytes.len() >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf {
+        p.pos = 3
+    }
+    let v = jparse_value(bytes, mut p, 0)?
+    jskip_ws(bytes, mut p)
+    if p.pos < bytes.len() { fail jerr(p, "unexpected text after the end of the JSON value") }
+    v
+}
+
+test "json: parses nested values with positions" {
+    let v = json_parse(b"{\"a\": [1, 2.5, \"x\"], \"b\": true, \"c\": null}")?
+    assert v.kind == 5 && v.obj.len() == 3
+    assert v.obj[0].key == "a" && v.obj[0].val.kind == 4 && v.obj[0].val.arr.len() == 3
+    assert v.obj[0].val.arr[1].num == 2.5
+    assert v.obj[1].val.kind == 1 && v.obj[1].val.num == 1.0
+    assert v.obj[2].val.kind == 0
+}
+
+priv fn bad_json(bytes: [u8]) -> JsonError {
+    json_parse(bytes) catch { e => return e }
+    JsonError { line: 0, col: 0, message: "no error".clone() }
+}
+
+test "json: reports line and column of an error" {
+    let e = bad_json(b"{\n  \"a\": [1, ]\n}")
+    assert e.line == 2 && e.col == 12
+    let f = bad_json(b"{\"a\": 1,}")
+    assert f.line == 1 && f.col == 9
+    let g = bad_json(b"{\"a\": 01}")
+    assert g.line == 1 && g.message.contains("leading zero")
+}

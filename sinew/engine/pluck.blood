@@ -1,0 +1,71 @@
+/// The stand-in plucked string: a Karplus-Strong waveguide with fractional delay and a damping loop filter.
+/// It stands in for every instrument until each has its own physical model.
+namespace engine.pluck
+
+/// Frames a note needs, including its release tail.
+pub fn frames(midi: f32, len_frames: u64) -> u64 {
+    let f = engine.mathx.hz(midi)
+    let t60 = engine.mathx.clamp(5.0 - 0.045 * (midi - 21.0), 0.7, 5.0)
+    let ring = (t60 * 1.25 * 48000.0).to_u64()
+    let total = len_frames + if ring > 48000 { ring } else { 48000 }
+    let cap = 7 * 48000
+    if total > cap { cap } else if total < 2400 { 2400 } else { total }
+}
+
+/// Add one plucked note into the dry stereo buffers at `start`, panned by `gl` and `gr`.
+pub fn add(mut out_l: [f32], mut out_r: [f32], start: u64, midi: f32, vel: f32, len_frames: u64, seed: u64, gl: f32, gr: f32) -> u64 {
+    let total = frames(midi, len_frames)
+    let end = out_l.len()
+    let room = if start + total > end { end - start } else { total }
+    if room == 0 { return 0 }
+    let f = engine.mathx.hz(midi)
+    let b: f32 = 0.5
+    let base = 48000.0 / f - b
+    let n = base.floor()
+    let k: u64 = if n < 1.0 { 1 } else { n.to_u64() }
+    let frac = engine.mathx.clamp(base - k.to_f32(), 0.0, 1.0)
+    let size = k + 3
+    let buf: Vec<f32> = Vec.filled(size, 0.0)
+    // Loop gain for a T60 that falls with pitch.
+    let t60 = engine.mathx.clamp(5.0 - 0.045 * (midi - 21.0), 0.7, 5.0)
+    let g = engine.mathx.exp10(-3.0 * (k.to_f32() + frac + b) / (t60 * 48000.0))
+    // Release: after the note's length the damper takes over, 0.35 s to -60 dB.
+    let g_rel = engine.mathx.exp10(-3.0 * (k.to_f32() + frac + b) / (0.35 * 48000.0))
+    let rng = engine.mathx.Rng.from(seed, 0, 0, 0, 5)
+    // Excitation: noise lowpassed more for softer plucks, with a pick-position comb.
+    let cut = 0.08 + 0.85 * vel * vel
+    let lp: f32 = 0.0
+    let amp = 0.55 * vel.pow(1.3)
+    let pick = 1 + (k / 5)
+    let pos: u64 = 0
+    for i in 0..size {
+        let w = rng.bipolar()
+        lp += cut * (w - lp)
+        buf[i] = lp * amp
+    }
+    // Pick position: subtract the wave delayed by pick samples for a comb in the spectrum.
+    let q = size
+    while q > 0 {
+        q -= 1
+        if q >= pick { buf[q] -= buf[q - pick] }
+    }
+    let prev_x: f32 = 0.0
+    let lp2: f32 = 0.0
+    for i in 0..room {
+        let i1 = if pos >= k { pos - k } else { pos + size - k }
+        let i2 = if i1 == 0 { size - 1 } else { i1 - 1 }
+        let x = buf[i1] * (1.0 - frac) + buf[i2] * frac
+        let gain = if i < len_frames { g } else { g * g_rel }
+        let y = gain * ((1.0 - b) * x + b * prev_x)
+        prev_x = x
+        buf[pos] = y
+        pos += 1
+        if pos >= size { pos = 0 }
+        lp2 += 0.3 * (y - lp2)
+        let s = y
+        let idx = start + i
+        out_l[idx] += s * gl
+        out_r[idx] += s * gr
+    }
+    room
+}

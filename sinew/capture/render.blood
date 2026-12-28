@@ -1,0 +1,1438 @@
+/// Playing a body: `note` renders one note with the laws of size, material, hardness, place, tension
+/// and drive; `mix` turns one body into another; `tune` plays a list of notes.
+namespace capture
+
+pub struct Stereo { pub left: Vec<f32>, pub right: Vec<f32> }
+
+/// How a body is changed when played. `material` below 0 keeps the learned damping tilt.
+/// The last five fields are for held lines: `attack`/`release` in seconds (0 or less = from the
+/// body), `legato` joins notes that begin within 60 ms of the end of the last, `vibrato` is the
+/// depth in cents and `vibrato_hz` the rate in Hz (less than 0 / 0 or less = from the body).
+@derive(Copy, std.Json)
+pub struct Change {
+    pub size: f32 = 1.0,
+    pub material: f32 = -1.0,
+    pub hardness: f32 = 0.5,
+    pub place: f32 = 0.5,
+    pub tension: f32 = 0.0,
+    pub drive: f32 = 0.0,
+    pub attack: f32 = -1.0,
+    pub release: f32 = -1.0,
+    pub legato: bool = true,
+    pub vibrato: f32 = -1.0,
+    pub vibrato_hz: f32 = -1.0,
+}
+
+pub fn Change.plain() -> Change {
+    Change { size: 1.0, material: -1.0, hardness: 0.5, place: 0.5, tension: 0.0, drive: 0.0, attack: -1.0, release: -1.0, legato: true, vibrato: -1.0, vibrato_hz: -1.0 }
+}
+
+/// Second-order Butterworth high-pass at 20 Hz, in place: removes any constant offset (DC) from a
+/// signal while leaving pitches and low notes alone.
+fn highpass20(mut x: [f64]) {
+    let fc = 20.0f64
+    let w0 = TAU * fc / SRF
+    let (sn, cs) = w0.sin_cos()
+    let alpha = sn / (2.0 * 0.70710678)
+    let a0 = 1.0 + alpha
+    let b0 = (1.0 + cs) * 0.5 / a0
+    let b1 = -(1.0 + cs) / a0
+    let b2 = b0
+    let a1 = -2.0 * cs / a0
+    let a2 = (1.0 - alpha) / a0
+    let x1 = 0.0f64
+    let x2 = 0.0f64
+    let y1 = 0.0f64
+    let y2 = 0.0f64
+    for i in 0..x.len() {
+        let xi = x[i]
+        let y = b0 * xi + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+        x2 = x1
+        x1 = xi
+        y2 = y1
+        y1 = y
+        x[i] = y
+    }
+}
+
+@derive(Copy)
+pub struct NoteEv { pub at: f64, pub dur: f64, pub midi: f32, pub vel: f32 }
+
+/// Damping tilt learned from the body: t60 falls as frequency^(-slope). Clamped to -0.6..3.
+pub fn damping_slope(b: Body) -> f64 {
+    if b.modes.len() < 2 { return 0.8 }
+    let rootf = hz(b.root)
+    if !(rootf > 0.0) { return 0.8 }
+    let sw: f64 = 0.0
+    let sx: f64 = 0.0
+    let sy: f64 = 0.0
+    let sxx: f64 = 0.0
+    let sxy: f64 = 0.0
+    for m in b.modes {
+        if m.hz <= 0.0 || m.t60 <= 0.0 || m.gain <= 0.0 { continue }
+        let w = m.gain * m.gain * (if m.t60 < 2.0 { m.t60 } else { 2.0 })
+        let x = (m.hz / rootf).ln()
+        let y = m.t60.ln()
+        sw += w
+        sx += w * x
+        sy += w * y
+        sxx += w * x * x
+        sxy += w * x * y
+    }
+    let den = sw * sxx - sx * sx
+    if sw <= 0.0 || den.abs() < 1e-12 { return 0.8 }
+    let slope = -(sw * sxy - sx * sy) / den
+    clampf(slope, -0.6, 3.0)
+}
+
+/// Material 0..1 is flesh, wood, bone, stone, glass, bronze, steel: how fast damping grows with
+/// frequency (t60 falls as f^-tilt). Flesh loses its highs fastest; steel keeps them ringing.
+pub fn material_tilt(m: f64) -> f64 { 2.0 - 1.7 * clamp01(m) }
+
+struct Voice {
+    low: bool,
+    sigma: f64,
+    gl: f64,
+    gr: f64,
+    zr: f64,
+    zi: f64,
+    cr: f64,
+    ci: f64,
+    n_end: u64,
+    n_rise: u64,
+    rise: f64,
+}
+
+/// Piecewise-linear value of a curve with times `ts` and values `vs` at `t` (clamped at the ends).
+fn curve_val(ts: [f64], vs: [f64], t: f64) -> f64 {
+    let n = ts.len()
+    if n == 0 { return 0.0 }
+    if n == 1 || t <= ts[0] { return vs[0] }
+    if t >= ts[n - 1] { return vs[n - 1] }
+    for j in 1..n {
+        if t <= ts[j] {
+            let dt = ts[j] - ts[j - 1]
+            if dt <= 1e-12 { return vs[j] }
+            let u = (t - ts[j - 1]) / dt
+            return vs[j - 1] + (vs[j] - vs[j - 1]) * u
+        }
+    }
+    vs[n - 1]
+}
+
+fn voice_rise(i: u64, n_rise: u64, rise: f64) -> f64 {
+    if i >= n_rise || rise <= 1e-6 { return 1.0 }
+    rise_ramp(i.to_f64() / SRF, rise)
+}
+
+const RAMP_LEN: u64 = 48
+const NOISE_CAL_LEN: u64 = 16384
+
+fn ramp_gain(i: u64) -> f64 {
+    if i >= RAMP_LEN { return 1.0 }
+    0.5 - 0.5 * (PI * i.to_f64() / RAMP_LEN.to_f64()).cos()
+}
+
+/// The stock bodies the engine's fast path also renders: their old struck drive (high-mode pitch
+/// bend) is kept so the stock instruments sound exactly as before.
+fn stock_struck_body(name: str) -> bool {
+    let n = name
+    n == "lute:0" || n == "lute:1" || n == "lute:2" || n == "lute:3"
+        || n == "dulcimer:0" || n == "dulcimer:1" || n == "dulcimer:2" || n == "dulcimer:3"
+        || n == "bells:0" || n == "bells:1" || n == "bells:2" || n == "bells:3"
+        || n == "greatbell:0" || n == "greatbell:1" || n == "greatbell:2" || n == "greatbell:3"
+}
+
+fn stock_held_body(name: str) -> bool {
+    let n = name
+    n == "recorder:0" || n == "recorder:1" || n == "recorder:2" || n == "recorder:3"
+        || n == "hurdy:0" || n == "hurdy:1" || n == "hurdy:2" || n == "hurdy:3"
+        || n == "shawm:0" || n == "shawm:1" || n == "shawm:2" || n == "shawm:3"
+        || n == "cello:0" || n == "cello:1" || n == "cello:2" || n == "cello:3"
+        || n == "growl:0"
+}
+
+fn tanh_soft(x: f64) -> f64 {
+    if x > 9.0 { 1.0 } else if x < -9.0 { -1.0 } else {
+        let e = (2.0 * x).exp()
+        (e - 1.0) / (e + 1.0)
+    }
+}
+
+/// Waveshape one channel at 16x oversampling: cubic-interpolated into the raised rate, band-limited
+/// before the overload (so interpolation images do not intermodulate), soft-clipped with the
+/// engine dirt's bias, high-passed at 30 Hz, mixed with the dry note and band-limited back to 48 kHz.
+fn drive_channel(x: [f64], mut out: [f64], frames: u64, drive: f64, norm: f64) {
+    if frames == 0 { return }
+    let os = 16u64
+    let fs_hi = SRF * os.to_f64()
+    let gain = 1.0 + 40.0 * drive
+    let bias = 0.25f64
+    let tb = tanh_soft(bias)
+    let ah = 1.0 - (-TAU * 30.0 / fs_hi).exp()
+    // 6th-order Butterworth low-pass (three biquads), cutoff 16 kHz at either rate.
+    let fc = 16000.0f64
+    let qs: [f64; 3] = [0.51763809, 0.70710678, 1.93185165]
+    let w0 = TAU * fc / fs_hi
+    let cw = w0.cos()
+    let sw = w0.sin()
+    let b0: Vec<f64> = Vec.with_capacity(3)
+    let b1: Vec<f64> = Vec.with_capacity(3)
+    let a1: Vec<f64> = Vec.with_capacity(3)
+    let a2: Vec<f64> = Vec.with_capacity(3)
+    for k in 0..3 {
+        let alpha = sw / (2.0 * qs[k])
+        let a0 = 1.0 + alpha
+        b0.push((1.0 - cw) * 0.5 / a0)
+        b1.push((1.0 - cw) / a0)
+        a1.push(-2.0 * cw / a0)
+        a2.push((1.0 - alpha) / a0)
+    }
+    let pre_s1: Vec<f64> = Vec.filled(3, 0.0)
+    let pre_s2: Vec<f64> = Vec.filled(3, 0.0)
+    let post_s1: Vec<f64> = Vec.filled(3, 0.0)
+    let post_s2: Vec<f64> = Vec.filled(3, 0.0)
+    let hl1: f64 = 0.0
+    let hl2: f64 = 0.0
+    let n = frames
+    let osf = os.to_f64()
+    let dry_c = drive
+    for i in 0..n {
+        let y0 = if i > 0 { x[i - 1] } else { x[0] }
+        let y1 = x[i]
+        let y2 = if i + 1 < n { x[i + 1] } else { 0.0 }
+        let y3 = if i + 2 < n { x[i + 2] } else { 0.0 }
+        let c0 = 2.0 * y1
+        let c1 = -y0 + y2
+        let c2 = 2.0 * y0 - 5.0 * y1 + 4.0 * y2 - y3
+        let c3 = -y0 + 3.0 * y1 - 3.0 * y2 + y3
+        let mut_out = 0.0f64
+        for j in 0..os {
+            let t = j.to_f64() / osf
+            let mut_z = 0.5 * (c0 + c1 * t + c2 * t * t + c3 * t * t * t) * norm
+            // interpolation / band-limit filter before the nonlinearity
+            for k in 0..3 {
+                let q = b0[k] * mut_z + pre_s1[k]
+                pre_s1[k] = b1[k] * mut_z - a1[k] * q + pre_s2[k]
+                pre_s2[k] = b0[k] * mut_z - a2[k] * q
+                mut_z = q
+            }
+            let sat = tanh_soft(gain * mut_z + bias) - tb
+            hl1 += ah * (sat - hl1)
+            let h1 = sat - hl1
+            hl2 += ah * (h1 - hl2)
+            let wet = h1 - hl2
+            let mut_y = mut_z + dry_c * wet
+            for k in 0..3 {
+                let q = b0[k] * mut_y + post_s1[k]
+                post_s1[k] = b1[k] * mut_y - a1[k] * q + post_s2[k]
+                post_s2[k] = b0[k] * mut_y - a2[k] * q
+                mut_y = q
+            }
+            if j + 1 == os { mut_out = mut_y }
+        }
+        out[i] = mut_out
+    }
+}
+
+/// Apply the struck-body drive control to the finished stereo note: 0 leaves every sample untouched;
+/// above 0 it is an oversampled, asymmetric soft-clip dirt, level-matched to the dry whole note.
+fn apply_struck_drive(mut left: [f64], mut right: [f64], frames: u64, drive: f64, sc: f64) {
+    if drive <= 0.0 || frames == 0 { return }
+    let out_l: Vec<f64> = Vec.filled(frames, 0.0)
+    let out_r: Vec<f64> = Vec.filled(frames, 0.0)
+    let mut_pk = 1e-12f64
+    for i in 0..frames {
+        let al = left[i].abs()
+        let ar = right[i].abs()
+        if al > mut_pk { mut_pk = al }
+        if ar > mut_pk { mut_pk = ar }
+    }
+    let norm = 1.0 / mut_pk
+    drive_channel(left, mut out_l, frames, drive, norm)
+    drive_channel(right, mut out_r, frames, drive, norm)
+    highpass20(mut out_l)
+    highpass20(mut out_r)
+    let dry_sq: f64 = 0.0
+    let drv_sq: f64 = 0.0
+    for i in 0..frames {
+        dry_sq += left[i] * left[i] + right[i] * right[i]
+        drv_sq += out_l[i] * out_l[i] + out_r[i] * out_r[i]
+    }
+    if !(dry_sq > 1e-24) || !(drv_sq > 1e-24) { return }
+    let g = (dry_sq / drv_sq).sqrt() * sc
+    for i in 0..frames {
+        left[i] = out_l[i] * g
+        right[i] = out_r[i] * g
+    }
+}
+
+/// Render one note of `body` at `midi` and `velocity` (0..1) for `seconds`, as stereo 48 kHz.
+pub fn note(body: Body, midi: f32, velocity: f32, seconds: f32, change: Change) -> Stereo {
+    let secs = clampf(seconds.to_f64(), 0.0, 600.0)
+    let frames = (secs * SRF).round().to_u64()
+    if frames == 0 || !finite(midi.to_f64()) || !finite(velocity.to_f64()) || !finite(secs) {
+        return Stereo { left: Vec.filled(1, 0.0f32), right: Vec.filled(1, 0.0f32) }
+    }
+    let left: Vec<f64> = Vec.filled(frames, 0.0)
+    let right: Vec<f64> = Vec.filled(frames, 0.0)
+    let vel = clamp01(velocity.to_f64())
+    if vel <= 0.0 { return Stereo { left: Vec.filled(frames, 0.0f32), right: Vec.filled(frames, 0.0f32) } }
+    let size = clampf(change.size.to_f64(), 0.02, 100.0)
+    let hardness = clamp01(change.hardness.to_f64())
+    let place = clamp01(change.place.to_f64())
+    let tension = clampf(change.tension.to_f64(), -0.6, 0.8)
+    let drive = clampf(change.drive.to_f64(), 0.0, 1.0)
+    let root_hz = hz(body.root)
+    if !(root_hz > 0.0) { return Stereo { left: Vec.filled(frames, 0.0f32), right: Vec.filled(frames, 0.0f32) } }
+    let p = hz(midi.to_f64()) / root_hz
+    let root_q = root_hz * p / size
+    let vel_amp = (vel / 0.7).pow(1.5)
+    let p0 = damping_slope(body)
+    let p_mat = if change.material >= 0.0 { material_tilt(change.material.to_f64()) } else { p0 }
+    let ring = size.pow(1.1)
+    let voices: Vec<Voice> = []
+    for k in 0..body.modes.len() {
+        let m = body.modes[k]
+        if m.hz <= 0.0 || m.gain <= 1e-9 || m.t60 <= 0.0 { continue }
+        let q = m.hz * p / size
+        if q < 4.0 || q > 23000.0 { continue }
+        let ratio = q / root_q
+        let t60 = clampf(m.t60 * ring * ratio.pow(p0 - p_mat), 0.004, 120.0)
+        let q2 = root_q * ratio.pow(1.0 + tension)
+        if q2 < 4.0 || q2 > 23000.0 { continue }
+        let ratio2 = q2 / root_q
+        let g0 = m.gain
+        // hardness: harder is brighter, not only louder
+        let hf = clampf(ratio2.pow(0.7 * (hardness - 0.5)), 0.03, 8.0)
+        // place of the blow: a node pattern over the mode order
+        let r = (k + 1).to_f64().sqrt()
+        let fp = (PI * place * r).sin().abs()
+        let f0p = (PI * 0.5 * r).sin().abs()
+        let pf = clampf(fp / (if f0p > 0.12 { f0p } else { 0.12 }), 0.0, 3.0)
+        // harder hits are brighter as well as louder
+        let vf = clampf(ratio2.pow(0.35 * (vel - 0.7)), 0.1, 4.0)
+        let g = g0 * hf * pf * vf * vel_amp
+        if g < 1e-8 || !finite(g) { continue }
+        let sigma = T60_TO_SIGMA / t60
+        let n_end0 = ((9.21 / sigma) * SRF).ceil().to_u64() + 16
+        let n_end = if n_end0 > frames { frames } else { n_end0 }
+        if n_end == 0 { continue }
+        // rise time: kept when the pitch changes; bigger rises slower, harder strikes a little faster,
+        // and harder hits rise a little faster too
+        let rise_mul = size.pow(0.6) * (1.0 + 0.5 * (0.5 - hardness)) * (0.7 / vel).pow(0.12)
+        let rise = clampf(m.rise * rise_mul, 0.0002, 0.25)
+        let n_rise = if m.rise > 1e-6 { (rise * SRF).ceil().to_u64() } else { 0 }
+        let pan = 0.26 * (1.3 + 2.1 * k.to_f64()).sin()
+        let gl = (1.0 - pan).sqrt()
+        let gr = (1.0 + pan).sqrt()
+        let w = TAU * q2 / SRF
+        let sr = (-sigma / SRF).exp()
+        let (sw, cw) = w.sin_cos()
+        let (ps, pc) = m.phase.sin_cos()
+        voices.push(Voice {
+            low: false,
+            sigma,
+            gl,
+            gr,
+            zr: g * pc,
+            zi: g * ps,
+            cr: sr * cw,
+            ci: sr * sw,
+            n_end,
+            n_rise,
+            rise,
+        })
+    }
+    let nv = voices.len()
+    let half_n = if nv / 2 < 1 { 1 } else { nv / 2 }
+    for k in 0..nv { voices[k].low = k < half_n }
+    // low voices first, into lowMono for drive
+    let low_mono: Vec<f64> = Vec.filled(frames, 0.0)
+    let legacy_drive = drive > 0.001 && nv > 1 && body.kind == "struck" && stock_struck_body(body.name)
+    let want_drive = legacy_drive
+    for k in 0..nv {
+        let v = voices[k]
+        if want_drive && !v.low { continue }
+        let zr = v.zr
+        let zi = v.zi
+        for i in 0..v.n_end {
+            let z = zr * voice_rise(i, v.n_rise, v.rise)
+            left[i] += z * v.gl
+            right[i] += z * v.gr
+            if want_drive { low_mono[i] += z }
+            let nr = zr * v.cr - zi * v.ci
+            zi = zr * v.ci + zi * v.cr
+            zr = nr
+        }
+    }
+    if want_drive {
+        let sq_low: Vec<f64> = Vec.with_capacity(frames)
+        let low_ref: f64 = 0.0
+        for i in 0..frames {
+            let s = low_mono[i] * low_mono[i]
+            sq_low.push(s)
+        }
+        for k in 0..nv {
+            if voices[k].low {
+                let g = voices[k].zr
+                low_ref += g * g
+            }
+        }
+        let lr = if low_ref > 1e-6 { low_ref } else { 1.0 }
+        for k in 0..nv {
+            let v = voices[k]
+            if v.low { continue }
+            let a = (-v.sigma / SRF).exp()
+            let b = 1.0 - a
+            let env: f64 = 0.0
+            let zr = v.zr
+            let zi = v.zi
+            for i in 0..v.n_end {
+                env = a * env + b * sq_low[i]
+                let f = clampf(1.0 + drive * 5.0 * env / lr, 1.0, 12.0)
+                let val = zr * f * voice_rise(i, v.n_rise, v.rise)
+                left[i] += val * v.gl
+                right[i] += val * v.gr
+                let nr = zr * v.cr - zi * v.ci
+                zi = zr * v.ci + zi * v.cr
+                zr = nr
+            }
+        }
+    }
+    // held layer (source through tube), then the attack / breath noise
+    let held_opt = body.held.clone()
+    if held_opt is .Some(hd) { render_held(hd, midi, vel, frames, change, stock_held_body(body.name), mut left, mut right) }
+    if body.dense {
+        render_dense_noise(body, mut left, mut right, frames, size, vel_amp, hardness)
+    } else {
+        render_noise(body, mut left, mut right, frames, size, vel_amp, hardness)
+    }
+    // remove any constant offset (filters at 20 Hz) before the attack ramp and safety
+    highpass20(mut left)
+    highpass20(mut right)
+    // attack ramp, final fade, safety
+    let fb = frames
+    let fade_len = if fb / 4 < 240 { fb / 4 } else { 240 }
+    for i in 0..fb {
+        let rp = ramp_gain(i)
+        left[i] *= rp
+        right[i] *= rp
+    }
+    for j in 0..fade_len {
+        let g = 0.5 + 0.5 * (PI * j.to_f64() / (if fade_len > 1 { (fade_len - 1).to_f64() } else { 1.0 })).cos()
+        let at = fb - fade_len + j
+        left[at] *= g
+        right[at] *= g
+    }
+    let pk: f64 = 0.0
+    for i in 0..fb {
+        if !finite(left[i]) { left[i] = 0.0 }
+        if !finite(right[i]) { right[i] = 0.0 }
+        if left[i].abs() > pk { pk = left[i].abs() }
+        if right[i].abs() > pk { pk = right[i].abs() }
+    }
+    let sc = if pk > 0.98 { 0.98 / pk } else { 1.0 }
+    let lo: Vec<f32> = Vec.with_capacity(fb)
+    let ro: Vec<f32> = Vec.with_capacity(fb)
+    let new_drive = drive > 0.0 && !stock_struck_body(body.name) && !stock_held_body(body.name)
+    if new_drive {
+        apply_struck_drive(mut left, mut right, fb, drive, sc)
+        for i in 0..fb {
+            lo.push(left[i].to_f32())
+            ro.push(right[i].to_f32())
+        }
+    } else {
+        for i in 0..fb {
+            lo.push((left[i] * sc).to_f32())
+            ro.push((right[i] * sc).to_f32())
+        }
+    }
+    Stereo { left: lo, right: ro }
+}
+
+/// Render the held layer (source harmonics through the tube) into `left`/`right`.
+/// Size stretches both pitch and tube (bigger is lower, longer and darker); tension tightens the tube;
+/// material and hardness tilt the source brightness; drive feeds high harmonics from loud low ones.
+fn render_held(hd: HeldData, midi: f32, vel: f64, frames: u64, change: Change, legacy_drive: bool, mut left: [f64], mut right: [f64]) {
+    if frames == 0 { return }
+    let size = clampf(change.size.to_f64(), 0.25, 8.0)
+    let tension = clampf(change.tension.to_f64(), -0.6, 0.8)
+    let hardness = clamp01(change.hardness.to_f64())
+    let place = clamp01(change.place.to_f64())
+    let drive = clampf(change.drive.to_f64(), 0.0, 1.0)
+    // f_scale is how much faster internal time runs: final formants move by 1/f_scale = size/(1+0.35*tension)
+    let f_scale = clampf((1.0 + 0.35 * tension) / size, 0.25, 10.0)
+    let mat = if change.material >= 0.0 { clamp01(change.material.to_f64()) } else { 0.5 }
+    let f_base = hz(midi.to_f64()) / f_scale
+    if !(f_base > 5.0) || f_base > 8000.0 { return }
+    // wavetable of the source harmonics with the change laws
+    let tbl_len = 2048u64
+    let tbl: Vec<f64> = Vec.filled(tbl_len, 0.0)
+    let htilt = 1.6 * (mat - 0.5) + 0.8 * (hardness - 0.5) + 0.5 * (vel - 0.7)
+    for k in 1..=hd.harmonics.len() {
+        if k.to_f64() * f_base * 1.3 > 21000.0 { break }
+        let g0 = hd.harmonics[k - 1].to_f64()
+        if g0 <= 1e-6 { continue }
+        let kf = k.to_f64()
+        let mut_g = g0 * clampf(kf.pow(htilt), 0.02, 30.0)
+        let kr = kf.sqrt()
+        let fp = 0.35 + 0.65 * (PI * place * kr).sin().abs()
+        let f0p = 0.35 + 0.65 * (PI * 0.5 * kr).sin().abs()
+        let pf = clampf(fp / f0p, 0.0, 3.0)
+        let g = mut_g * pf
+        // spread harmonic phases (quadratic) so the source is a soft buzz, not a sharp pulse
+        let ph = 0.3 * kf * kf
+        for i in 0..tbl_len { tbl[i] += g * (TAU * kf * i.to_f64() / tbl_len.to_f64() + ph).sin() }
+    }
+    let mut_es: f64 = 0.0
+    for v in tbl { mut_es += v * v }
+    let trms = if mut_es > 1e-20 { (mut_es / tbl_len.to_f64()).sqrt() } else { 0.0 }
+    if trms <= 0.0 { return }
+    // time-stretch factor: generate at 48 kHz for a little longer, then read back `f_scale` slower
+    let n_gen = (frames.to_f64() * f_scale).ceil().to_u64() + 4
+    let dur = n_gen.to_f64() / SRF
+    // internal time runs `f_scale` times faster than final time. An explicit attack/release in
+    // `change` is in final seconds; otherwise the learned swell (attack) and release are used.
+    let att_s = if change.attack > 0.0 { change.attack.to_f64() } else { hd.attack.to_f64() * size.pow(0.5) * (1.0 + 0.5 * (0.5 - hardness)) * (0.7 / vel).pow(0.15) }
+    let rel_s = if change.release > 0.0 { change.release.to_f64() } else { hd.release.to_f64() * (0.8 + 0.4 * hardness) + 0.01 }
+    let attack = clampf(att_s, 0.002, 3.0) * f_scale
+    let release = clampf(rel_s, 0.012, 3.0) * f_scale
+    // pitch line
+    let pn = hd.pitch.len() / 2
+    let pts_t: Vec<f64> = Vec.with_capacity(pn)
+    let pts_r: Vec<f64> = Vec.with_capacity(pn)
+    for j in 0..pn {
+        pts_t.push(hd.pitch[2 * j].to_f64())
+        pts_r.push(hd.pitch[2 * j + 1].to_f64())
+    }
+    let lpc_n = hd.lpc.len()
+    let a: Vec<f64> = Vec.with_capacity(lpc_n)
+    for v in hd.lpc { a.push(v.to_f64()) }
+    let hist: Vec<f64> = Vec.filled(lpc_n, 0.0)
+    let gen_v: Vec<f64> = Vec.with_capacity(n_gen)
+    let rng = Rng.from(0x7e1d0a11)
+    let rough = clamp01(hd.roughness.to_f64())
+    let a_lp = (-1.0 / (0.02 * SRF)).exp()
+    let lp1: f64 = 0.0
+    let lp2: f64 = 0.0
+    let phase: f64 = 0.0
+    let hpos: u64 = 0
+    let inv_tbl = 1.0 / tbl_len.to_f64()
+    for i in 0..n_gen {
+        let t = i.to_f64() / SRF
+        let tf = t / f_scale
+        let ratio = if pn >= 1 { clampf(curve_val(pts_t, pts_r, tf), 0.7, 1.4) } else { 1.0 }
+        // slow roughness noise (ambient wobble of pitch and level)
+        let n1 = rng.bipolar()
+        let n2 = rng.bipolar()
+        lp1 = a_lp * lp1 + (1.0 - a_lp) * n1
+        lp2 = a_lp * lp2 + (1.0 - a_lp) * n2
+        let f_inst = f_base * ratio * (1.0 + 0.25 * rough * 0.02 * lp2)
+        phase += f_inst / SRF
+        let ph = phase - phase.floor()
+        let fp = ph * tbl_len.to_f64()
+        let i0 = if fp >= (tbl_len - 1).to_f64() { tbl_len - 2 } else { fp.floor().to_u64() }
+        let fr = fp - i0.to_f64()
+        let v = (tbl[i0] * (1.0 - fr) + tbl[i0 + 1] * fr) / trms
+        let att = if t < attack { 0.5 - 0.5 * (PI * t / attack).cos() } else { 1.0 }
+        let rt = dur - t
+        let rel = if rt < release { 0.5 - 0.5 * (PI * (if rt > 0.0 { rt } else { 0.0 }) / release).cos() } else { 1.0 }
+        let am = 1.0 + 0.35 * rough * lp1
+        let x = v * att * rel * am * 0.5
+        let xd = if drive > 0.001 && legacy_drive { x + drive * 1.8 * x * x.abs() } else { x }
+        // all-pole tube
+        let acc = xd
+        for k in 0..lpc_n {
+            let idx = if hpos >= k + 1 { hpos - k - 1 } else { hpos + lpc_n - k - 1 }
+            acc += a[k] * hist[idx]
+        }
+        hist[hpos] = acc
+        hpos = (hpos + 1) % lpc_n
+        gen_v.push(acc)
+    }
+    // read back at 48 kHz: resample with step 1/f_scale
+    let out_v: Vec<f64> = Vec.with_capacity(frames)
+    let n_lim = n_gen - 2
+    for i in 0..frames {
+        let p = i.to_f64() * f_scale
+        let k0 = if p >= n_lim.to_f64() { n_lim } else { p.floor().to_u64() }
+        let fr = if p >= n_lim.to_f64() { 0.0 } else { p - k0.to_f64() }
+        out_v.push(gen_v[k0] * (1.0 - fr) + gen_v[k0 + 1] * fr)
+    }
+    // scale so the body is as loud as learned at velocity 0.7
+    let ai0 = (attack / f_scale * SRF).floor().to_u64()
+    let a_i = if ai0 >= frames { frames - 1 } else { ai0 }
+    let w_len0 = frames - a_i
+    let w_len = if w_len0 < 24000 { w_len0 } else { 24000 }
+    let s2: f64 = 0.0
+    if w_len > 0 {
+        for i in a_i..(a_i + w_len) {
+            let v = out_v[i]
+            s2 += v * v
+        }
+    }
+    let rms = (s2 / (if w_len > 0 { w_len } else { 1 }).to_f64()).sqrt()
+    if rms <= 1e-12 { return }
+    let target = hd.level.to_f64() * (vel / 0.7).pow(1.5)
+    let sc = target / rms
+    for i in 0..frames {
+        let v = out_v[i] * sc
+        if finite(v) {
+            left[i] += v
+            right[i] += v
+        }
+    }
+}
+
+/// Add the attack / breath noise, 24 bands each with its envelope, 48 kHz.
+fn render_noise(body: Body, mut left: [f64], mut right: [f64], frames: u64, size: f64, vel_amp: f64, hardness: f64) {
+    let nb = body.noise.len()
+    if nb == 0 || frames == 0 { return }
+    let hop_f = body.noise_dt * SRF
+    if !(hop_f >= 1.0) { return }
+    let hop = hop_f.round().to_u64()
+    let env_len = 0u64
+    for band in body.noise { if band.env.len() > env_len { env_len = band.env.len() } }
+    if env_len < 2 { return }
+    let noise_n0 = env_len * hop
+    let noise_n = if noise_n0 < frames { noise_n0 } else { frames }
+    if noise_n == 0 { return }
+    let ratio = (NOISE_HI / NOISE_LO).pow(1.0 / (if nb > 1 { (nb - 1).to_f64() } else { 1.0 }))
+    let q_bp = 1.0 / (ratio - 1.0 / ratio)
+    let b0: Vec<f64> = Vec.with_capacity(nb)
+    let b2: Vec<f64> = Vec.with_capacity(nb)
+    let a1: Vec<f64> = Vec.with_capacity(nb)
+    let a2: Vec<f64> = Vec.with_capacity(nb)
+    let envs: Vec<Vec<f64>> = Vec.with_capacity(nb)
+    let overall = vel_amp * (1.0 + 0.6 * (hardness - 0.5))
+    for b in 0..nb {
+        let band = body.noise[b]
+        let mx: f32 = 0.0
+        for v in band.env { if v > mx { mx = v } }
+        if mx <= 0.0 { continue }
+        let fc = clampf(band.hz / size, 30.0, 19000.0)
+        let w0 = TAU * fc / SRF
+        let alpha = w0.sin() / (2.0 * q_bp)
+        let a0 = 1.0 + alpha
+        let qb0 = alpha / a0
+        let qb2 = -alpha / a0
+        let qa1 = -2.0 * w0.cos() / a0
+        let qa2 = (1.0 - alpha) / a0
+        // noise gain of the filter: sum of squared impulse response; white RNG variance is 1/3
+        let s1: f64 = 0.0
+        let s2: f64 = 0.0
+        let sh: f64 = 0.0
+        for n in 0..NOISE_CAL_LEN {
+            let x = if n == 0 { 1.0 } else { 0.0 }
+            let y = qb0 * x + s1
+            s1 = -qa1 * y + s2
+            s2 = qb2 * x - qa2 * y
+            sh += y * y
+        }
+        if sh <= 1e-12 { continue }
+        let cal = (3.0 / sh).sqrt()
+        let tilt = clampf((fc / 1000.0).pow(0.9 * (hardness - 0.5)), 0.02, 50.0)
+        let g = cal * overall * tilt
+        let env: Vec<f64> = Vec.with_capacity(band.env.len())
+        for v in band.env { env.push(v.to_f64() * g) }
+        b0.push(qb0)
+        b2.push(qb2)
+        a1.push(qa1)
+        a2.push(qa2)
+        envs.push(env)
+    }
+    let na = b0.len()
+    if na == 0 { return }
+    let s1l: Vec<f64> = Vec.filled(na, 0.0)
+    let s2l: Vec<f64> = Vec.filled(na, 0.0)
+    let s1r: Vec<f64> = Vec.filled(na, 0.0)
+    let s2r: Vec<f64> = Vec.filled(na, 0.0)
+    let rng_l = Rng.from(0x51ac0ffe1)
+    let rng_r = Rng.from(0x51ac0ffe2)
+    for i in 0..noise_n {
+        let idx = i / hop
+        let frac = (i % hop).to_f64() / hop.to_f64()
+        let xl = rng_l.bipolar()
+        let xr = rng_r.bipolar()
+        let sum_l: f64 = 0.0
+        let sum_r: f64 = 0.0
+        for j in 0..na {
+            let env = envs[j]
+            let i0 = if idx < env.len() { idx } else { env.len() - 1 }
+            let i1 = if i0 + 1 < env.len() { i0 + 1 } else { i0 }
+            let ev = env[i0] * (1.0 - frac) + env[i1] * frac
+            if ev == 0.0 { continue }
+            let yl = b0[j] * xl + s1l[j]
+            s1l[j] = -a1[j] * yl + s2l[j]
+            s2l[j] = b2[j] * xl - a2[j] * yl
+            let yr = b0[j] * xr + s1r[j]
+            s1r[j] = -a1[j] * yr + s2r[j]
+            s2r[j] = b2[j] * xr - a2[j] * yr
+            sum_l += yl * ev
+            sum_r += yr * ev
+        }
+        left[i] += sum_l
+        right[i] += sum_r
+    }
+}
+
+/// Dense noise bed: a full-length stochastic texture shaped in short-time frames to the learned
+/// band envelopes. Each frame has the learned RMS in each of the 24 log bands (random phases,
+/// Hermitian spectrum), and frames overlap-add with a Hann window, so the result follows slow
+/// swells and decays without the spectral leakage of a small bank of biquads.
+fn render_dense_noise(body: Body, mut left: [f64], mut right: [f64], frames: u64, size: f64, vel_amp: f64, hardness: f64) {
+    let nb = body.noise.len()
+    if nb == 0 || frames == 0 { return }
+    let hop_f = body.noise_dt * SRF
+    if !(hop_f >= 1.0) { return }
+    let env_len = 0u64
+    for band in body.noise { if band.env.len() > env_len { env_len = band.env.len() } }
+    if env_len == 0 { return }
+    let nfft = 4096u64
+    let hop = 1024u64
+    let half = nfft / 2
+    let ratio = (NOISE_HI / NOISE_LO).pow(1.0 / (if nb > 1 { (nb - 1).to_f64() } else { 1.0 }))
+    let sqrt_r = ratio.sqrt()
+    let bindex: Vec<u64> = Vec.filled(half + 1, nb)
+    let mcnt: Vec<u64> = Vec.filled(nb, 0)
+    for k in 1..half {
+        let f = k.to_f64() * SRF / nfft.to_f64()
+        let bi = nb
+        for j in 0..nb {
+            let band = body.noise[j]
+            let fc = clampf(band.hz / size, 30.0, 19000.0)
+            if bi == nb && f >= fc / sqrt_r && f < fc * sqrt_r { bi = j }
+        }
+        bindex[k] = bi
+        if bi < nb { mcnt[bi] += 1 }
+    }
+    let bfactor: Vec<f64> = Vec.filled(half + 1, 0.0)
+    for k in 1..half {
+        let bi = bindex[k]
+        if bi < nb && mcnt[bi] > 0 {
+            bfactor[k] = 1.4142135623730951 * nfft.to_f64() / (2.0 * mcnt[bi].to_f64()).sqrt()
+        }
+    }
+    let wnorm: Vec<f64> = Vec.with_capacity(nfft)
+    let inv_n = 1.0 / nfft.to_f64()
+    for i in 0..nfft {
+        let w = 0.5 - 0.5 * (TAU * i.to_f64() * inv_n).cos()
+        wnorm.push(w / 1.224744871391589)
+    }
+    let overall = vel_amp * (1.0 + 0.6 * (hardness - 0.5))
+    let h_exp = 0.9 * (hardness - 0.5)
+    let tilts: Vec<f64> = Vec.with_capacity(nb)
+    for j in 0..nb {
+        let band = body.noise[j]
+        let fc = clampf(band.hz / size, 30.0, 19000.0)
+        tilts.push(clampf((fc / 1000.0).pow(h_exp), 0.02, 50.0) * overall)
+    }
+    let rng_l = Rng.from(0x51ac0ffe1)
+    let rng_r = Rng.from(0x51ac0ffe2)
+    let re: Vec<f64> = Vec.filled(nfft, 0.0)
+    let im: Vec<f64> = Vec.filled(nfft, 0.0)
+    let bamps: Vec<f64> = Vec.filled(nb, 0.0)
+    let nframes0 = (frames + hop - 1) / hop
+    let start_f = -((nfft / hop).to_i64() - 1)
+    let fi = start_f
+    let last_env = (env_len - 1).to_f64()
+    while fi <= nframes0.to_i64() {
+        let start = fi * hop.to_i64()
+        let tc0 = (start.to_f64() + half.to_f64()) / SRF
+        let tc = clampf(tc0, 0.0, last_env * body.noise_dt)
+        let ef = tc / body.noise_dt
+        let e0 = clampf(ef.floor(), 0.0, last_env).to_u64()
+        let e1 = if e0 + 1 < env_len { e0 + 1 } else { e0 }
+        let efrac = clampf(ef - e0.to_f64(), 0.0, 1.0)
+        for j in 0..nb {
+            let band = body.noise[j]
+            let v0 = if e0 < band.env.len() { band.env[e0].to_f64() } else { 0.0 }
+            let v1 = if e1 < band.env.len() { band.env[e1].to_f64() } else { v0 }
+            bamps[j] = (v0 * (1.0 - efrac) + v1 * efrac) * tilts[j]
+        }
+        for ch in 0..2u64 {
+            for i in 0..nfft { re[i] = 0.0; im[i] = 0.0 }
+            let rng = if ch == 0 { rng_l } else { rng_r }
+            for k in 1..half {
+                let bi = bindex[k]
+                if bi < nb {
+                    let amp = bamps[bi] * bfactor[k]
+                    if amp > 0.0 {
+                        let ang = rng.unit() * TAU
+                        let (sn, cs) = ang.sin_cos()
+                        let vr = amp * cs
+                        let vi = amp * sn
+                        re[k] = vr
+                        im[k] = vi
+                        re[nfft - k] = vr
+                        im[nfft - k] = -vi
+                    }
+                }
+            }
+            if ch == 0 { rng_l = rng } else { rng_r = rng }
+            fft(mut re, mut im, true)
+            for i in 0..nfft {
+                let npos = start + i.to_i64()
+                if npos >= 0 && npos < frames.to_i64() {
+                    let ui = npos.to_u64()
+                    let val = re[i] * wnorm[i]
+                    if ch == 0 { left[ui] += val } else { right[ui] += val }
+                }
+            }
+        }
+        fi += 1
+    }
+}
+
+// ---- mixing two bodies ----
+
+fn by_strength(move modes: Vec<Mode>) -> Vec<Mode> {
+    let n = modes.len()
+    let i: u64 = 1
+    while i < n {
+        let v = modes[i]
+        let ev = v.gain * v.gain * (if v.t60 < 4.0 { v.t60 } else { 4.0 })
+        let j = i
+        while j > 0 {
+            let u = modes[j - 1]
+            let eu = u.gain * u.gain * (if u.t60 < 4.0 { u.t60 } else { 4.0 })
+            if eu >= ev { break }
+            modes[j] = u
+            j -= 1
+        }
+        modes[j] = v
+        i += 1
+    }
+    modes
+}
+
+fn env_at(env: [f32], i: u64) -> f64 {
+    if i < env.len() { env[i].to_f64() } else { 0.0 }
+}
+
+fn scale_noise(nb: [NoiseBand], f: f64) -> Vec<NoiseBand> {
+    let out: Vec<NoiseBand> = Vec.with_capacity(nb.len())
+    for b in nb {
+        let env: Vec<f32> = Vec.with_capacity(b.env.len())
+        for v in b.env { env.push((v.to_f64() * f).to_f32()) }
+        out.push(NoiseBand { hz: b.hz, env })
+    }
+    out
+}
+
+fn lerp_noise(a: [NoiseBand], b: [NoiseBand], tt: f64) -> Vec<NoiseBand> {
+    let nn = if a.len() > b.len() { a.len() } else { b.len() }
+    let out: Vec<NoiseBand> = Vec.with_capacity(nn)
+    for j in 0..nn {
+        let ha = j < a.len()
+        let hb = j < b.len()
+        let hz_a = if ha { a[j].hz } else { b[j].hz }
+        let hz_b = if hb { b[j].hz } else { a[j].hz }
+        let la = if ha { a[j].env.len() } else { 0 }
+        let lb = if hb { b[j].env.len() } else { 0 }
+        let len = if la > lb { la } else { lb }
+        let env: Vec<f32> = Vec.with_capacity(len)
+        for i in 0..len {
+            let va = if ha { env_at(a[j].env, i) * (if hb { 1.0 } else { 1.0 - tt }) } else { 0.0 }
+            let vb = if hb { env_at(b[j].env, i) * (if ha { 1.0 } else { tt }) } else { 0.0 }
+            env.push(lerp(va, vb, tt).to_f32())
+        }
+        out.push(NoiseBand { hz: (lerp(hz_a.ln(), hz_b.ln(), tt)).exp(), env })
+    }
+    out
+}
+
+fn mix_modes(a: [Mode], b: [Mode], tt: f64) -> Vec<Mode> {
+    let sa = by_strength(a.to_vec())
+    let sb = by_strength(b.to_vec())
+    let na = sa.len()
+    let nb = sb.len()
+    let nm = if na > nb { na } else { nb }
+    let modes: Vec<Mode> = Vec.with_capacity(nm)
+    for r in 0..nm {
+        if r < na && r < nb {
+            let ma = sa[r]
+            let mb = sb[r]
+            modes.push(Mode {
+                hz: (lerp(ma.hz.ln(), mb.hz.ln(), tt)).exp(),
+                t60: (lerp(ma.t60.ln(), mb.t60.ln(), tt)).exp(),
+                gain: lerp(ma.gain, mb.gain, tt),
+                phase: lerp(ma.phase, mb.phase, tt),
+                rise: lerp(ma.rise, mb.rise, tt),
+            })
+        } else if r < na {
+            let ma = sa[r]
+            modes.push(Mode { hz: ma.hz, t60: ma.t60, gain: ma.gain * (1.0 - tt), phase: ma.phase, rise: ma.rise })
+        } else {
+            let mb = sb[r]
+            modes.push(Mode { hz: mb.hz, t60: mb.t60, gain: mb.gain * tt, phase: mb.phase, rise: mb.rise })
+        }
+    }
+    modes_by_hz(move modes)
+}
+
+/// One body turning into another. Struck modes are paired by rank and strength and moved in log
+/// frequency and log decay. With a held body, the held source fades by its weight and the struck
+/// body's modes ring in proportion, so a growl can cross a bell. At t = 0 the result is `a`, at t = 1 it is `b`.
+pub fn mix(a: Body, b: Body, t: f64) -> Body {
+    let tt = clamp01(t)
+    if tt <= 0.0 { return a.clone() }
+    if tt >= 1.0 { return b.clone() }
+    let same_src = a.source == b.source
+    let same_lic = a.licence == b.licence
+    let source = if same_src { a.source.clone() } else { "${a.source} / ${b.source}" }
+    let licence = if same_lic { a.licence.clone() } else { "${a.licence} / ${b.licence}" }
+    let sure = if a.sure < b.sure { a.sure } else { b.sure }
+    let root = lerp(a.root, b.root, tt)
+    let ha = a.held.clone()
+    let hb = b.held.clone()
+    if ha is .Some(h1) && hb is .Some(h2) {
+        // both held: cross-fade harmonics and tube
+        let nh = if h1.harmonics.len() > h2.harmonics.len() { h1.harmonics.len() } else { h2.harmonics.len() }
+        let hm: Vec<f32> = Vec.with_capacity(nh)
+        let mut_mx: f32 = 1e-6
+        let mut_h: Vec<f32> = Vec.with_capacity(nh)
+        for i in 0..nh {
+            let va = if i < h1.harmonics.len() { h1.harmonics[i] } else { 0.0f32 }
+            let vb = if i < h2.harmonics.len() { h2.harmonics[i] } else { 0.0f32 }
+            let v = lerp(va.to_f64(), vb.to_f64(), tt).to_f32()
+            hm.push(if v > 0.0 { v } else { 0.0 })
+        }
+        for v in hm { if v > mut_mx { mut_mx = v } }
+        for v in hm { mut_h.push(v / mut_mx) }
+        let nl = if h1.lpc.len() < h2.lpc.len() { h1.lpc.len() } else { h2.lpc.len() }
+        let lpc: Vec<f32> = Vec.with_capacity(nl)
+        let mut_bw: f64 = 1.0
+        for i in 0..nl {
+            let vb = if i < h2.lpc.len() { h2.lpc[i] } else { 0.0f32 }
+            mut_bw *= 0.995
+            lpc.push((lerp(h1.lpc[i].to_f64(), vb.to_f64(), tt) * mut_bw).to_f32())
+        }
+        let np = if h1.pitch.len() > h2.pitch.len() { h1.pitch.len() } else { h2.pitch.len() }
+        let pitch: Vec<f32> = Vec.with_capacity(np)
+        for i in 0..np {
+            let va = if i < h1.pitch.len() { h1.pitch[i] } else if i % 2 == 1 { 1.0f32 } else { h1.pitch[h1.pitch.len() - 2 + (i % 2)] }
+            let vb = if i < h2.pitch.len() { h2.pitch[i] } else if i % 2 == 1 { 1.0f32 } else { h2.pitch[h2.pitch.len() - 2 + (i % 2)] }
+            pitch.push(lerp(va.to_f64(), vb.to_f64(), tt).to_f32())
+        }
+        let hd = HeldData {
+            h0: (lerp(h1.h0.to_f64(), h2.h0.to_f64(), tt)).to_f32(),
+            duration: (lerp(h1.duration.to_f64(), h2.duration.to_f64(), tt)).to_f32(),
+            pitch,
+            harmonics: mut_h,
+            lpc,
+            vibrato_hz: (lerp(h1.vibrato_hz.to_f64(), h2.vibrato_hz.to_f64(), tt)).to_f32(),
+            vibrato_cents: (lerp(h1.vibrato_cents.to_f64(), h2.vibrato_cents.to_f64(), tt)).to_f32(),
+            roughness: (lerp(h1.roughness.to_f64(), h2.roughness.to_f64(), tt)).to_f32(),
+            attack: (lerp(h1.attack.to_f64(), h2.attack.to_f64(), tt)).to_f32(),
+            release: (lerp(h1.release.to_f64(), h2.release.to_f64(), tt)).to_f32(),
+            level: (lerp(h1.level.to_f64(), h2.level.to_f64(), tt)).to_f32(),
+            noise_dt: (lerp(h1.noise_dt.to_f64(), h2.noise_dt.to_f64(), tt)).to_f32(),
+        }
+        return Body { name: "${a.name} -> ${b.name}", kind: "held", root, source, licence, sure, modes: [], noise: lerp_noise(a.noise, b.noise, tt), noise_dt: lerp(a.noise_dt, b.noise_dt, tt), held: .Some(hd), dense: false, hits: if a.hits > b.hits { a.hits } else { b.hits }, pitch_sure: if a.pitch_sure < b.pitch_sure { a.pitch_sure } else { b.pitch_sure } }
+    }
+    // one or both struck
+    let any_held = ha is .Some(_) || hb is .Some(_)
+    let modes = mix_modes(a.modes, b.modes, tt)
+    // a held source and struck modes are cross-faded at equal loudness: the struck layer's RMS is
+    // scaled to the held body's learned level, so the mix weight t is a true proportion
+    let mut_est: f64 = 0.0
+    for m in modes { mut_est += m.gain * m.gain * m.t60 / 27.631 }
+    let est = mut_est.sqrt()
+    let mut_hlev: f64 = 0.0
+    if ha is .Some(h1) { mut_hlev = h1.level.to_f64() }
+    if hb is .Some(h2) { mut_hlev = h2.level.to_f64() }
+    if any_held && est > 1e-12 && mut_hlev > 0.0 {
+        let f = mut_hlev / est
+        for k in 0..modes.len() {
+            let m = modes[k]
+            modes[k] = Mode { hz: m.hz, t60: m.t60, gain: m.gain * f, phase: m.phase, rise: m.rise }
+        }
+    }
+    let held: Option<HeldData> = if ha is .Some(h1) && hb is .None {
+        let h = h1.clone()
+        h.level *= (1.0 - tt).to_f32()
+        .Some(h)
+    } else if hb is .Some(h2) && ha is .None {
+        let h = h2.clone()
+        h.level *= tt.to_f32()
+        .Some(h)
+    } else { .None }
+    let noise = if tt < 0.5 { scale_noise(a.noise, 1.0 - tt) } else { scale_noise(b.noise, tt) }
+    let kind = if tt < 0.5 { a.kind.clone() } else { b.kind.clone() }
+    let _ = any_held
+    Body { name: "${a.name} -> ${b.name}", kind, root, source, licence, sure, modes, noise, noise_dt: lerp(a.noise_dt, b.noise_dt, tt), held, dense: a.dense || b.dense, hits: if a.hits > b.hits { a.hits } else { b.hits }, pitch_sure: if a.pitch_sure < b.pitch_sure { a.pitch_sure } else { b.pitch_sure } }
+}
+
+/// Render one legato phrase of a held line: one continuous source through the tube from the phrase's
+/// first attack until its last release, with the pitch gliding and the level carrying over when a
+/// note joins the last one. The recording's own slow swell is not replayed here: the phrase gets its
+/// own start (attack), end (release) and delayed vibrato.
+fn render_held_phrase(body: Body, hd: HeldData, ev: [NoteEv], first: u64, count: u64, p_start: f64, p_end: f64, att0: f64, release: f64, vib_depth: f64, vib_rate: f64, change: Change, mut out_l: [f64], mut out_r: [f64]) {
+    let nn = ev.len()
+    if first >= nn || count == 0 { return }
+    let first_note = ev[first]
+    let fv = clamp01(first_note.vel.to_f64())
+    let size = clampf(change.size.to_f64(), 0.25, 8.0)
+    let tension = clampf(change.tension.to_f64(), -0.6, 0.8)
+    let hardness = clamp01(change.hardness.to_f64())
+    let place = clamp01(change.place.to_f64())
+    let drive = clampf(change.drive.to_f64(), 0.0, 1.0)
+    let legacy_drive = stock_held_body(body.name)
+    let mat = if change.material >= 0.0 { clamp01(change.material.to_f64()) } else { 0.5 }
+    let f_scale = clampf((1.0 + 0.35 * tension) / size, 0.25, 10.0)
+    let p_len = p_end - p_start
+    if !(p_len > 0.001) { return }
+    let first_dur = if first_note.dur > 0.02 { first_note.dur } else { 0.02 }
+    let att_max = 0.3 * first_dur
+    let att = clampf(if att0 < att_max { att0 } else { att_max }, 0.001, 3.0)
+    let rel = release
+    let out_n = ((p_len + rel + 0.012) * SRF).ceil().to_u64() + 4
+
+    // note onsets, target pitches and velocity gains within the phrase
+    let htilt = 1.6 * (mat - 0.5) + 0.8 * (hardness - 0.5) + 0.5 * (fv - 0.7)
+    let onsets: Vec<f64> = Vec.with_capacity(count)
+    let freqs: Vec<f64> = Vec.with_capacity(count)
+    let gains: Vec<f64> = Vec.with_capacity(count)
+    let mut_fmax = 0.0f64
+    for j in 0..count {
+        let e = ev[first + j]
+        let at = if e.at > 0.0 { e.at } else { 0.0 }
+        onsets.push(at - p_start)
+        let f = hz(e.midi.to_f64())
+        let v = clamp01(e.vel.to_f64())
+        let ff = if f > 0.0 { f } else { 1.0 }
+        freqs.push(ff)
+        gains.push((if v > 0.0 { v } else { 0.0 } / 0.7).pow(1.5))
+        if ff > mut_fmax { mut_fmax = ff }
+    }
+    if mut_fmax <= 0.0 { return }
+    let f_int_max = mut_fmax / f_scale
+    // How loud each pitch is through the same tube, so that a jump of pitch does not jump in level:
+    // estimate the steady RMS of harmonics x tube response at each note, then even them out.
+    let ests: Vec<f64> = Vec.with_capacity(count)
+    for j in 0..count {
+        let ff = freqs[j]
+        let mut_e2 = 0.0f64
+        for k in 1..=hd.harmonics.len() {
+            if k.to_f64() * f_int_max * 1.3 > 21000.0 { break }
+            let g0 = hd.harmonics[k - 1].to_f64()
+            if g0 <= 1e-6 { continue }
+            let kf = k.to_f64()
+            let mut_g = g0 * clampf(kf.pow(htilt), 0.02, 30.0)
+            let kr = kf.sqrt()
+            let fp = 0.35 + 0.65 * (PI * place * kr).sin().abs()
+            let f0p = 0.35 + 0.65 * (PI * 0.5 * kr).sin().abs()
+            let pf = clampf(fp / (if f0p > 0.12 { f0p } else { 0.12 }), 0.0, 3.0)
+            let hresp = lpc_response(hd.lpc, kf * ff / f_scale, 48000.0)
+            let amp = mut_g * pf * hresp
+            mut_e2 += amp * amp
+        }
+        ests.push(mut_e2.sqrt())
+    }
+    let est0 = if ests[0] > 1e-9 { ests[0] } else { 1.0 }
+    let comps: Vec<f64> = Vec.with_capacity(count)
+    for j in 0..count {
+        if ests[j] > 1e-9 { comps.push(est0 / ests[j]) } else { comps.push(1.0) }
+    }
+
+    // source wavetable with the laws of material, hardness, place and drive
+    let tbl_len = 2048u64
+    let tbl: Vec<f64> = Vec.filled(tbl_len, 0.0)
+    for k in 1..=hd.harmonics.len() {
+        if k.to_f64() * f_int_max * 1.3 > 21000.0 { break }
+        let g0 = hd.harmonics[k - 1].to_f64()
+        if g0 <= 1e-6 { continue }
+        let kf = k.to_f64()
+        let mut_g = g0 * clampf(kf.pow(htilt), 0.02, 30.0)
+        let kr = kf.sqrt()
+        let fp = 0.35 + 0.65 * (PI * place * kr).sin().abs()
+        let f0p = 0.35 + 0.65 * (PI * 0.5 * kr).sin().abs()
+        let pf = clampf(fp / (if f0p > 0.12 { f0p } else { 0.12 }), 0.0, 3.0)
+        let g = mut_g * pf
+        let ph = 0.3 * kf * kf
+        for i in 0..tbl_len { tbl[i] += g * (TAU * kf * i.to_f64() / tbl_len.to_f64() + ph).sin() }
+    }
+    let mut_es: f64 = 0.0
+    for v in tbl { mut_es += v * v }
+    let trms = if mut_es > 1e-20 { (mut_es / tbl_len.to_f64()).sqrt() } else { 0.0 }
+    if trms <= 0.0 { return }
+
+    let n_gen = (out_n.to_f64() * f_scale).ceil().to_u64() + 4
+    let att_i = att * f_scale
+    let rel_i = rel * f_scale
+    let len_i = p_len * f_scale
+
+    let lpc_n = hd.lpc.len()
+    let a: Vec<f64> = Vec.with_capacity(lpc_n)
+    for v in hd.lpc { a.push(v.to_f64()) }
+    let hist: Vec<f64> = Vec.filled(lpc_n, 0.0)
+    let gen_v: Vec<f64> = Vec.with_capacity(n_gen)
+    let g_gen: Vec<f64> = Vec.with_capacity(n_gen)
+    let rng = Rng.from(0x7e1d0a11)
+    let rough = clamp01(hd.roughness.to_f64())
+    let a_lp = (-1.0 / (0.02 * SRF)).exp()
+    let lp1: f64 = 0.0
+    let lp2: f64 = 0.0
+    let phase: f64 = 0.0
+    let hpos: u64 = 0
+    let inv_tbl = 1.0 / tbl_len.to_f64()
+    let cur_j: u64 = 0
+    let glide = 0.045f64
+    for i in 0..n_gen {
+        let t = i.to_f64() / SRF
+        let ft = t / f_scale
+        while cur_j + 1 < count && ft >= onsets[cur_j + 1] { cur_j += 1 }
+        // pitch and level glide at the start of a joined note
+        let mut_f = freqs[cur_j]
+        let mut_g = gains[cur_j]
+        let mut_c = comps[cur_j]
+        if cur_j > 0 && ft < onsets[cur_j] + glide {
+            let u0 = (ft - onsets[cur_j]) / glide
+            let u = if u0 < 0.0 { 0.0 } else { u0 }
+            let s = 0.5 - 0.5 * (PI * u).cos()
+            mut_f = freqs[cur_j - 1] * (freqs[cur_j] / freqs[cur_j - 1]).pow(s)
+            mut_g = gains[cur_j - 1] * (1.0 - s) + gains[cur_j] * s
+            mut_c = comps[cur_j - 1] * (1.0 - s) + comps[cur_j] * s
+        }
+        // vibrato starts after 250 ms and fades in over 120 ms
+        let mut_vib = 1.0f64
+        if vib_depth > 0.0 && vib_rate > 0.0 && ft > 0.25 {
+            let v0 = (ft - 0.25) / 0.12
+            let ve = if v0 >= 1.0 { 1.0 } else { 0.5 - 0.5 * (PI * v0).cos() }
+            let cents = vib_depth * ve * (TAU * vib_rate * (ft - 0.25)).sin()
+            mut_vib = 2.0f64.pow(cents / 1200.0)
+        }
+        // slow roughness noise (ambient wobble of pitch and level), continuous across the phrase
+        let n1 = rng.bipolar()
+        let n2 = rng.bipolar()
+        lp1 = a_lp * lp1 + (1.0 - a_lp) * n1
+        lp2 = a_lp * lp2 + (1.0 - a_lp) * n2
+        let f_inst = (mut_f / f_scale) * mut_vib * (1.0 + 0.25 * rough * 0.02 * lp2)
+        phase += f_inst / SRF
+        let ph = phase - phase.floor()
+        let fp = ph * tbl_len.to_f64()
+        let i0 = if fp >= (tbl_len - 1).to_f64() { tbl_len - 2 } else { fp.floor().to_u64() }
+        let fr = fp - i0.to_f64()
+        let v = (tbl[i0] * (1.0 - fr) + tbl[i0 + 1] * fr) / trms
+        let mut_env = 0.0f64
+        if t < att_i {
+            mut_env = 0.5 - 0.5 * (PI * t / att_i).cos()
+        } else if t < len_i {
+            mut_env = 1.0
+        } else if t < len_i + rel_i {
+            mut_env = 0.5 + 0.5 * (PI * (t - len_i) / rel_i).cos()
+        }
+        let am = 1.0 + 0.35 * rough * lp1
+        let x = v * mut_env * am * mut_c * 0.5
+        let xd = if drive > 0.001 && legacy_drive { x + drive * 1.8 * x * x.abs() } else { x }
+        let acc = xd
+        for k in 0..lpc_n {
+            let idx = if hpos >= k + 1 { hpos - k - 1 } else { hpos + lpc_n - k - 1 }
+            acc += a[k] * hist[idx]
+        }
+        hist[hpos] = acc
+        hpos = (hpos + 1) % lpc_n
+        gen_v.push(acc)
+        g_gen.push(mut_g)
+    }
+    // resample internal back to 48 kHz (step f_scale)
+    let out_v: Vec<f64> = Vec.with_capacity(out_n)
+    let g_out: Vec<f64> = Vec.with_capacity(out_n)
+    let n_lim = n_gen - 2
+    for i in 0..out_n {
+        let p = i.to_f64() * f_scale
+        let k0 = if p >= n_lim.to_f64() { n_lim } else { p.floor().to_u64() }
+        let fr = if p >= n_lim.to_f64() { 0.0 } else { p - k0.to_f64() }
+        out_v.push(gen_v[k0] * (1.0 - fr) + gen_v[k0 + 1] * fr)
+        g_out.push(g_gen[k0] * (1.0 - fr) + g_gen[k0 + 1] * fr)
+    }
+    // scale so a velocity-0.7 note is as loud as the recording's learned level
+    let ai0 = (att * SRF).floor().to_u64()
+    let a_i = if ai0 >= out_n { out_n - 1 } else { ai0 }
+    let w_len0 = out_n - a_i
+    let w_len = if w_len0 < 24000 { w_len0 } else { 24000 }
+    let s2: f64 = 0.0
+    if w_len > 0 {
+        for i in a_i..(a_i + w_len) {
+            let v = out_v[i]
+            s2 += v * v
+        }
+    }
+    let rms = (s2 / (if w_len > 0 { w_len } else { 1 }).to_f64()).sqrt()
+    if rms <= 1e-12 { return }
+    let sc = hd.level.to_f64() / rms
+    let off0 = (p_start * SRF).round().to_u64()
+    if off0 >= out_l.len() { return }
+    let n_out = if off0 + out_n > out_l.len() { out_l.len() - off0 } else { out_n }
+    for i in 0..n_out {
+        let v = out_v[i] * sc * g_out[i]
+        if finite(v) {
+            out_l[off0 + i] += v
+            out_r[off0 + i] += v
+        }
+    }
+    // steady breath: the recording's band levels held level, shaped by this phrase's own envelope
+    let nb = body.noise.len()
+    if nb > 0 && fv > 0.0 {
+        let hop_f = body.noise_dt * SRF
+        if hop_f >= 1.0 {
+            let hop = hop_f.round().to_u64()
+            let npts = out_n / hop + 3
+            let bands2: Vec<NoiseBand> = Vec.with_capacity(nb)
+            for b in body.noise {
+                let el = b.env.len()
+                let j0 = el / 3
+                let j1a = (2 * el) / 3
+                let j1 = if j1a > j0 { j1a } else if el > 0 { j0 + 1 } else { 0 }
+                let bs: f64 = 0.0
+                let bc: f64 = 0.0
+                for j in j0..j1 {
+                    let evv = b.env[j].to_f64()
+                    bs += evv * evv
+                    bc += 1.0
+                }
+                let st = if bc > 0.0 { (bs / bc).sqrt() } else { 0.0 }
+                let env2: Vec<f32> = Vec.filled(npts, st.to_f32())
+                bands2.push(NoiseBand { hz: b.hz, env: env2 })
+            }
+            let nb_body = Body { name: body.name.clone(), kind: body.kind.clone(), root: body.root, source: body.source.clone(), licence: body.licence.clone(), sure: body.sure, modes: [], noise: bands2, noise_dt: body.noise_dt, held: .None }
+            let nl: Vec<f64> = Vec.filled(out_n, 0.0)
+            let nr: Vec<f64> = Vec.filled(out_n, 0.0)
+            render_noise(nb_body, mut nl, mut nr, out_n, size, (fv / 0.7).pow(1.5), hardness)
+            let g0 = gains[0]
+            for i in 0..n_out {
+                let ft = i.to_f64() / SRF
+                let mut_env = 0.0f64
+                if ft < att {
+                    mut_env = 0.5 - 0.5 * (PI * ft / att).cos()
+                } else if ft < p_len {
+                    mut_env = 1.0
+                } else if ft < p_len + rel {
+                    mut_env = 0.5 + 0.5 * (PI * (ft - p_len) / rel).cos()
+                }
+                let gv = if g0 > 1e-9 { g_out[i] / g0 } else { 1.0 }
+                let f = mut_env * gv
+                out_l[off0 + i] += nl[i] * f
+                out_r[off0 + i] += nr[i] * f
+            }
+        }
+    }
+}
+
+/// Play a held line: notes that begin within 60 ms of the end of the last join into one phrase under
+/// one bow or breath (no new attack, pitch glides in 45 ms, level carries on). Notes are sorted by
+/// start time. Each fresh phrase gets its own attack (default from the body, at most 30% of the note)
+/// and the phrase ends in its release; vibrato starts after 250 ms.
+fn tune_held_line(body: Body, hd: HeldData, notes: [NoteEv], change: Change) -> Stereo {
+    let ns = notes.len()
+    let ev: Vec<NoteEv> = Vec.with_capacity(ns)
+    for i in 0..ns { ev.push(notes[i]) }
+    for i in 1..ns {
+        let v = ev[i]
+        let j = i
+        while j > 0 && ev[j - 1].at > v.at {
+            ev[j] = ev[j - 1]
+            j -= 1
+        }
+        ev[j] = v
+    }
+    let rel0 = if change.release > 0.0 { change.release.to_f64() } else { hd.release.to_f64() }
+    let release = clampf(rel0, 0.005, 3.0)
+    let att0 = if change.attack > 0.0 { change.attack.to_f64() } else { hd.attack.to_f64() }
+    let vib_depth0 = if change.vibrato >= 0.0 { change.vibrato.to_f64() } else { hd.vibrato_cents.to_f64() }
+    let vib_rate0 = if change.vibrato_hz > 0.0 { change.vibrato_hz.to_f64() } else { hd.vibrato_hz.to_f64() }
+    let vib_rate = if vib_rate0 > 0.0 { clampf(vib_rate0, 0.5, 12.0) } else if change.vibrato > 0.05 { 5.5 } else { 0.0 }
+    let vib_depth = if vib_rate > 0.0 { clampf(vib_depth0, 0.0, 200.0) } else { 0.0 }
+    let frames = tune_frames(body, ev, change)
+    let out_l: Vec<f64> = Vec.filled(frames, 0.0)
+    let out_r: Vec<f64> = Vec.filled(frames, 0.0)
+    let idx = 0u64
+    while idx < ns {
+        let a = idx
+        let e0 = ev[a]
+        let at0 = if e0.at > 0.0 { e0.at } else { 0.0 }
+        let d0 = if e0.dur > 0.02 { e0.dur } else { 0.02 }
+        let p_start = at0
+        let mut_prev_at = at0
+        let mut_prev_end = at0 + d0
+        let mut_b = idx
+        while mut_b + 1 < ns {
+            let nx = ev[mut_b + 1]
+            let nat = if nx.at > 0.0 { nx.at } else { 0.0 }
+            let nd = if nx.dur > 0.02 { nx.dur } else { 0.02 }
+            let joined = change.legato && nat >= mut_prev_at + 0.000001 && nat <= mut_prev_end + 0.06
+            if joined {
+                mut_b += 1
+                if nat + nd > mut_prev_end { mut_prev_end = nat + nd }
+                mut_prev_at = nat
+            } else {
+                break
+            }
+        }
+        let np = mut_b - a + 1
+        render_held_phrase(body, hd.clone(), ev, a, np, p_start, mut_prev_end, att0, release, vib_depth, vib_rate, change, mut out_l, mut out_r)
+        idx = mut_b + 1
+    }
+    // remove DC (high-pass at 20 Hz), fade the very end, normalize
+    highpass20(mut out_l)
+    highpass20(mut out_r)
+    let fl = 480u64
+    for j in 0..fl {
+        if j >= frames { break }
+        let g = 0.5 + 0.5 * (PI * j.to_f64() / (fl - 1).to_f64()).cos()
+        let at = frames - fl + j
+        if at < frames {
+            out_l[at] *= g
+            out_r[at] *= g
+        }
+    }
+    let hdrive = clampf(change.drive.to_f64(), 0.0, 1.0)
+    if hdrive > 0.0 && !stock_held_body(body.name) {
+        apply_struck_drive(mut out_l, mut out_r, frames, hdrive, 1.0)
+    }
+    let pk: f64 = 0.0
+    for i in 0..frames {
+        if !finite(out_l[i]) { out_l[i] = 0.0 }
+        if !finite(out_r[i]) { out_r[i] = 0.0 }
+        if out_l[i].abs() > pk { pk = out_l[i].abs() }
+        if out_r[i].abs() > pk { pk = out_r[i].abs() }
+    }
+    let sc = if pk > 0.98 { 0.98 / pk } else if pk > 1e-6 && pk < 0.85 { 0.9 / pk } else { 1.0 }
+    let lo: Vec<f32> = Vec.with_capacity(frames)
+    let ro: Vec<f32> = Vec.with_capacity(frames)
+    for i in 0..frames {
+        lo.push((out_l[i] * sc).to_f32())
+        ro.push((out_r[i] * sc).to_f32())
+    }
+    Stereo { left: lo, right: ro }
+}
+
+// ---- playing a list of notes ----
+
+/// Frames `tune` will render for this body, notes and change.
+pub fn tune_frames(body: Body, notes: [NoteEv], change: Change) -> u64 {
+    if notes.len() == 0 { return 1 }
+    let hold_opt = body.held.clone()
+    if body.kind == "held" && hold_opt is .Some(hd) {
+        let rel0 = if change.release > 0.0 { change.release.to_f64() } else { hd.release.to_f64() }
+        let release = clampf(rel0, 0.005, 3.0)
+        let mut_total = 0.0f64
+        for e in notes {
+            let at = if e.at > 0.0 { e.at } else { 0.0 }
+            let dur = if e.dur > 0.02 { e.dur } else { 0.02 }
+            if at + dur > mut_total { mut_total = at + dur }
+        }
+        let total_sec = mut_total + release + 0.05
+        return (total_sec * SRF).ceil().to_u64()
+    }
+    // how long the body rings after the key is let go
+    let gmax: f64 = 0.0
+    for m in body.modes { if m.gain > gmax { gmax = m.gain } }
+    let slow: f64 = 0.0
+    for m in body.modes {
+        if m.gain >= 0.08 * gmax && m.t60 > slow { slow = m.t60 }
+    }
+    let tail = clampf(slow * 1.2, 0.3, 2.5)
+    let total_sec: f64 = 0.0
+    for ev in notes {
+        let at = if ev.at > 0.0 { ev.at } else { 0.0 }
+        let dur = if ev.dur > 0.02 { ev.dur } else { 0.02 }
+        let end = at + dur + tail
+        if end > total_sec { total_sec = end }
+    }
+    ((total_sec + 0.05) * SRF).ceil().to_u64()
+}
+
+/// Play `notes` ([[at, seconds long, midi, velocity], ...]) on `body`; each rings on after its length.
+pub fn tune(body: Body, notes: [NoteEv], change: Change) -> Stereo {
+    if notes.len() == 0 {
+        return Stereo { left: Vec.filled(1, 0.0f32), right: Vec.filled(1, 0.0f32) }
+    }
+    let hold_opt = body.held.clone()
+    if body.kind == "held" && hold_opt is .Some(hd) {
+        return tune_held_line(body, hd, notes, change)
+    }
+    // how long the body rings after the key is let go
+    let gmax: f64 = 0.0
+    for m in body.modes { if m.gain > gmax { gmax = m.gain } }
+    let slow: f64 = 0.0
+    for m in body.modes {
+        if m.gain >= 0.08 * gmax && m.t60 > slow { slow = m.t60 }
+    }
+    let tail = clampf(slow * 1.2, 0.3, 2.5)
+    let frames = tune_frames(body, notes, change)
+    let out_l: Vec<f64> = Vec.filled(frames, 0.0)
+    let out_r: Vec<f64> = Vec.filled(frames, 0.0)
+    let keep_loud = change.drive > 0.0 && body.kind == "struck" && !stock_struck_body(body.name)
+    let clean_l: Vec<f64> = if keep_loud { Vec.filled(frames, 0.0) } else { [] }
+    let clean_r: Vec<f64> = if keep_loud { Vec.filled(frames, 0.0) } else { [] }
+    let clean_change = change
+    clean_change.drive = 0.0f32
+    for ev in notes {
+        let at = if ev.at > 0.0 { ev.at } else { 0.0 }
+        let dur = if ev.dur > 0.02 { ev.dur } else { 0.02 }
+        let st = note(body, ev.midi, ev.vel, (dur + tail).to_f32(), change)
+        let off = (at * SRF).round().to_u64()
+        if off >= frames { continue }
+        let cnt0 = if st.left.len() < st.right.len() { st.left.len() } else { st.right.len() }
+        let cnt = if off + cnt0 > frames { frames - off } else { cnt0 }
+        for i in 0..cnt {
+            out_l[off + i] += st.left[i].to_f64()
+            out_r[off + i] += st.right[i].to_f64()
+        }
+        if keep_loud {
+            let cs = note(body, ev.midi, ev.vel, (dur + tail).to_f32(), clean_change)
+            let cc0 = if cs.left.len() < cs.right.len() { cs.left.len() } else { cs.right.len() }
+            let cc = if off + cc0 > frames { frames - off } else { cc0 }
+            for i in 0..cc {
+                clean_l[off + i] += cs.left[i].to_f64()
+                clean_r[off + i] += cs.right[i].to_f64()
+            }
+        }
+    }
+    // fade the very end, then normalize if needed
+    let fl = 480u64
+    for j in 0..fl {
+        if j >= frames { break }
+        let g = 0.5 + 0.5 * (PI * j.to_f64() / (fl - 1).to_f64()).cos()
+        let at = frames - fl + j
+        if at < frames {
+            out_l[at] *= g
+            out_r[at] *= g
+            if keep_loud {
+                clean_l[at] *= g
+                clean_r[at] *= g
+            }
+        }
+    }
+    let pk: f64 = 0.0
+    for i in 0..frames {
+        if !finite(out_l[i]) { out_l[i] = 0.0 }
+        if !finite(out_r[i]) { out_r[i] = 0.0 }
+        if out_l[i].abs() > pk { pk = out_l[i].abs() }
+        if out_r[i].abs() > pk { pk = out_r[i].abs() }
+    }
+    // keep a driven struck tune as loud as its clean version (the dirt lowers the peak, not the level)
+    let sc0 = if pk > 0.98 { 0.98 / pk } else if pk > 1e-6 && pk < 0.85 { 0.9 / pk } else { 1.0 }
+    let mut_sc = sc0
+    if keep_loud {
+        let cpk: f64 = 0.0
+        for i in 0..frames {
+            if !finite(clean_l[i]) { clean_l[i] = 0.0 }
+            if !finite(clean_r[i]) { clean_r[i] = 0.0 }
+            if clean_l[i].abs() > cpk { cpk = clean_l[i].abs() }
+            if clean_r[i].abs() > cpk { cpk = clean_r[i].abs() }
+        }
+        mut_sc = if cpk > 0.98 { 0.98 / cpk } else if cpk > 1e-6 && cpk < 0.85 { 0.9 / cpk } else { 1.0 }
+    }
+    let sc = mut_sc
+    let lo: Vec<f32> = Vec.with_capacity(frames)
+    let ro: Vec<f32> = Vec.with_capacity(frames)
+    for i in 0..frames {
+        lo.push((out_l[i] * sc).to_f32())
+        ro.push((out_r[i] * sc).to_f32())
+    }
+    Stereo { left: lo, right: ro }
+}

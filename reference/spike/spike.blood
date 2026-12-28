@@ -1,0 +1,29 @@
+/// A stiff, damped string by finite differences, struck by a felt hammer.
+namespace spike
+
+pub fn string(hz: f32, mut out: [f32]) {
+    let rate: f32 = 48000.0
+    let n: u64 = 60
+    let c = 2.0 * hz / rate * n.to_f32()
+    let k = c * c
+    let b: f32 = 0.0005
+    let y: Vec<f32> = Vec.filled(n + 5u64, 0.0)
+    let p: Vec<f32> = Vec.filled(n + 5u64, 0.0)
+    let q: Vec<f32> = Vec.filled(n + 5u64, 0.0)
+    y[8u64] = 0.5
+    for i in 0..out.len() {
+        for j in 2u64..n + 2u64 {
+            let lap = y[j + 1u64] - 2.0 * y[j] + y[j - 1u64]
+            q[j] = (2.0 * y[j] - p[j] + k * lap) * (1.0 - b * 0.1)
+        }
+        out[i] = q[12u64]
+        let t = p
+        p = y
+        y = q
+        q = t
+    }
+}
+
+@export("render")
+pub fn render(hz: f32, mut out: [f32]) -> i32 { string(hz, mut out)
+    0 }

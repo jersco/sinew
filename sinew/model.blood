@@ -1,0 +1,491 @@
+/// The score as the studio reads it: the twelve instruments, and the title, scenes and current part controls taken
+/// from the score's JSON for the header, the timeline and the stem cards. The engine has the last word on validity.
+namespace sinew
+
+/// What one instrument does in a scene: whether it has a part, and where its controls start.
+@derive(Copy)
+pub struct StemInfo {
+    pub on: bool = false
+    pub c0: f64 = 0.5
+    pub c1: f64 = 0.5
+    pub c2: f64 = 0.5
+}
+
+/// One scene, as much as the screen needs. Cloned where a copy is wanted: its words never copy by themselves.
+pub struct SceneInfo {
+    pub name: str = ""
+    pub about: str = ""
+    pub color: str = "5aa9e6"
+    pub bpm: f64 = 100.0
+    pub beats_per_bar: f64 = 4.0
+    pub bars: f64 = 4.0
+    pub start: f64 = 0.0
+    pub dur: f64 = 0.0
+    pub stems: Vec<StemInfo> = []
+}
+
+/// One instrument learned from a sound, as found in the score: a part with instrument "captured" whose body travels
+/// inside the score. Its slot in the app is COUNT + its index in `Meta.caps` (one per captured part, in score order),
+/// so it always sits behind every instrument of the table, however many the table has.
+pub struct CapInfo {
+    pub id: str = ""
+    pub name: str = "My sound"
+    pub color: str = "b87a4a"
+    /// The scene it is a part of.
+    pub scene: u64 = 0u64
+    /// What the body is: "struck" or "held" (body.kind).
+    pub kind: str = "struck"
+    /// The body's learned loudest partial (MIDI note) and how clear its pitch is (0..1).
+    pub root: f64 = 60.0
+    pub pitch_sure: f64 = 1.0
+    /// The home key saved beside the body: the key that plays the body at its recorded pitch. 0 or less when an old
+    /// score has none (then home is root and notes sound as they did before).
+    pub home: f64 = -1.0
+    /// The held body's learned attack / release seconds and vibrato depth in cents; these place the neutral slider stops.
+    pub body_attack: f64 = 0.02
+    pub body_release: f64 = 0.06
+    pub body_vibrato: f64 = 0.0
+    /// Where the learned damping slope sits on the Material slider (0 Metal .. 1 Wood).
+    pub mat_pos: f64 = 0.5
+    /// Its change, as written in the score. The defaults are the neutral Change: as recorded.
+    pub size: f64 = 1.0
+    pub material: f64 = -1.0
+    pub hardness: f64 = 0.5
+    pub place: f64 = 0.5
+    pub tension: f64 = 0.0
+    pub attack: f64 = -1.0
+    pub release: f64 = -1.0
+    pub vibrato: f64 = -1.0
+    pub vibrato_hz: f64 = -1.0
+    pub legato: bool = true
+    /// Dirt: the change's `drive`, 0..1.
+    pub dirt: f64 = 0.0
+    pub notes: u64 = 0u64
+}
+
+/// The whole score, for the page.
+pub struct Meta {
+    pub title: str = "Untitled"
+    pub subtitle: str = ""
+    pub scenes: Vec<SceneInfo> = []
+    pub seconds: f64 = 0.0
+    /// The instruments learned from a sound, in score order.
+    pub caps: Vec<CapInfo> = []
+}
+
+/// Parses what the page shows from a score's text; .None when the text is not JSON or not shaped like a score.
+pub fn parse_meta(text: str) -> Option<Meta> {
+    let bytes = std.bytes.of_str(text)
+    let doc = std.json.Cursor.new(bytes.view_of())
+    let root = doc.next_doc() catch { _ => return .None }
+    let .Some(root) = root else { return .None }
+    let m = Meta {}
+    if (root.opt_str("title") catch { _ => return .None }) is .Some(t) { m.title = t }
+    if (root.opt_str("subtitle") catch { _ => return .None }) is .Some(t) { m.subtitle = t }
+    let scenes = root.get_field("scenes") catch { _ => return .None }
+    let .Some(scenes) = scenes else { return .None }
+    let cursor = scenes
+    let at: f64 = 0.0
+    loop {
+        let el = cursor.next_elem() catch { _ => return .None }
+        let .Some(el) = el else { break }
+        let si = SceneInfo {}
+        for _ in 0..COUNT { si.stems.push(StemInfo {}) }
+        if (el.opt_str("name") catch { _ => return .None }) is .Some(v) { si.name = v }
+        if (el.opt_str("about") catch { _ => return .None }) is .Some(v) { si.about = v }
+        if (el.opt_str("color") catch { _ => return .None }) is .Some(v) { si.color = v }
+        si.bpm = el.opt_f64("bpm") catch { _ => return .None } ?? 100.0
+        si.beats_per_bar = el.opt_f64("beats_per_bar") catch { _ => return .None } ?? 4.0
+        si.bars = el.opt_f64("bars") catch { _ => return .None } ?? 4.0
+        if !(si.bpm > 0.0) { si.bpm = 100.0 }
+        si.start = at
+        si.dur = si.bars * si.beats_per_bar * 60.0 / si.bpm
+        at += si.dur
+        let parts = el.get_field("parts") catch { _ => return .None }
+        if parts is .Some(parts) {
+            let ps = parts
+            loop {
+                let pe = ps.next_elem() catch { _ => return .None }
+                let .Some(p) = pe else { break }
+                let id = p.opt_str("instrument") catch { _ => return .None } ?? ""
+                if id == "captured" {
+                    let ci = CapInfo { scene: m.scenes.len() }
+                    if (p.opt_str("id") catch { _ => .None }) is .Some(v) { ci.id = v }
+                    if (p.opt_str("name") catch { _ => .None }) is .Some(v) { ci.name = v }
+                    if (p.opt_str("color") catch { _ => .None }) is .Some(v) { ci.color = v }
+                    if (p.opt_f64("home") catch { _ => .None }) is .Some(v) { ci.home = v }
+                    // The body says whether it is struck or held, how its held form starts, rings and vibrates, and how
+                    // dark its damping is; these place the neutral stops of that kind's sliders.
+                    let bd = p.get_field("body") catch { _ => .None }
+                    if bd is .Some(bd) {
+                        if (bd.opt_str("kind") catch { _ => .None }) is .Some(v) { ci.kind = v }
+                        if (bd.opt_f64("pitch_sure") catch { _ => .None }) is .Some(v) { ci.pitch_sure = v }
+                        if (bd.opt_f64("root") catch { _ => .None }) is .Some(root) {
+                            ci.root = root
+                            let root_hz = 440.0 * std.f64.pow(2.0, (root - 69.0) / 12.0)
+                            let sw = 0.0
+                            let sx = 0.0
+                            let sy = 0.0
+                            let sxx = 0.0
+                            let sxy = 0.0
+                            let modes = bd.get_field("modes") catch { _ => .None }
+                            if modes is .Some(modes) {
+                                let ms = modes
+                                loop {
+                                    let me = ms.next_elem() catch { _ => break }
+                                    let .Some(m) = me else { break }
+                                    let hz = m.opt_f64("hz") catch { _ => .None } ?? 0.0
+                                    let t60 = m.opt_f64("t60") catch { _ => .None } ?? 0.0
+                                    let gain = m.opt_f64("gain") catch { _ => .None } ?? 0.0
+                                    if hz > 0.0 && t60 > 0.0 && gain > 0.0 && root_hz > 0.0 {
+                                        let w = gain * gain * (if t60 < 2.0 { t60 } else { 2.0 })
+                                        let x = (hz / root_hz).ln()
+                                        let y = t60.ln()
+                                        sw += w
+                                        sx += w * x
+                                        sy += w * y
+                                        sxx += w * x * x
+                                        sxy += w * x * y
+                                    }
+                                }
+                            }
+                            let den = sw * sxx - sx * sx
+                            if sw > 0.0 && den.abs() > 1e-12 {
+                                let slope = std.num.clamp<f64>(-(sw * sxy - sx * sy) / den, -0.6, 3.0)
+                                ci.mat_pos = std.num.clamp<f64>((2.0 - slope) / 1.7, 0.0, 1.0)
+                            }
+                        }
+                        let held = bd.get_field("held") catch { _ => .None }
+                        if held is .Some(held) {
+                            if (held.opt_f64("attack") catch { _ => .None }) is .Some(v) { ci.body_attack = v }
+                            if (held.opt_f64("release") catch { _ => .None }) is .Some(v) { ci.body_release = v }
+                            if (held.opt_f64("vibrato_cents") catch { _ => .None }) is .Some(v) { ci.body_vibrato = v }
+                        }
+                    }
+                    let ch = p.get_field("change") catch { _ => .None }
+                    if ch is .Some(ch) {
+                        let chs = ch
+                        if (chs.opt_f64("size") catch { _ => .None }) is .Some(v) { ci.size = v }
+                        if (chs.opt_f64("material") catch { _ => .None }) is .Some(v) { ci.material = v }
+                        if (chs.opt_f64("hardness") catch { _ => .None }) is .Some(v) { ci.hardness = v }
+                        if (chs.opt_f64("place") catch { _ => .None }) is .Some(v) { ci.place = v }
+                        if (chs.opt_f64("tension") catch { _ => .None }) is .Some(v) { ci.tension = v }
+                        if (chs.opt_f64("attack") catch { _ => .None }) is .Some(v) { ci.attack = v }
+                        if (chs.opt_f64("release") catch { _ => .None }) is .Some(v) { ci.release = v }
+                        if (chs.opt_f64("vibrato") catch { _ => .None }) is .Some(v) { ci.vibrato = v }
+                        if (chs.opt_f64("vibrato_hz") catch { _ => .None }) is .Some(v) { ci.vibrato_hz = v }
+                        if (chs.opt_f64("drive") catch { _ => .None }) is .Some(v) { ci.dirt = v }
+                        let lg = chs.get_field("legato") catch { _ => .None }
+                        if lg is .Some(lg) { ci.legato = lg.as_bool() catch { _ => true } }
+                    }
+                    let ns = p.get_field("notes") catch { _ => .None }
+                    if ns is .Some(ns) {
+                        let ncs = ns
+                        loop {
+                            let ne = ncs.next_elem() catch { _ => break }
+                            let .Some(_ne) = ne else { break }
+                            ci.notes += 1u64
+                        }
+                    }
+                    m.caps.push(ci)
+                    continue
+                }
+                let .Some(inst) = instrument_of(id) else { continue }
+                let st = StemInfo { on: true }
+                let ctl = p.get_field("controls") catch { _ => return .None }
+                if ctl is .Some(ctl) {
+                    let cs = ctl
+                    loop {
+                        let f = cs.next_field() catch { _ => return .None }
+                        let .Some(f) = f else { break }
+                        let key = f.key_str() catch { _ => return .None }
+                        let slot: i64 = -1
+                        for k in 0..control_count(inst) { if control_name(inst, k) == key { slot = k.to_i64() } }
+                        if slot < 0 { continue }
+                        let first = f.value.index(0) catch { _ => continue }
+                        let pair = first.index(1) catch { _ => continue }
+                        let v = pair.as_f64() catch { _ => continue }
+                        if slot == 0 { st.c0 = v } else if slot == 1 { st.c1 = v } else { st.c2 = v }
+                    }
+                }
+                si.stems[inst] = st
+            }
+        }
+        m.scenes.push(si)
+    }
+    m.seconds = at
+    .Some(m)
+}
+
+/// The notes of one scene's part for one instrument in a score, as "beat,len,midi,vel;" for the song view's piano roll.
+/// Empty when the scene or the part is not there or the text is not JSON yet.
+pub fn roll_data(text: str, scene: u64, inst: u64) -> str {
+    if inst >= COUNT { return "" }
+    let bytes = std.bytes.of_str(text)
+    let doc = std.json.Cursor.new(bytes.view_of())
+    let root = doc.next_doc() catch { _ => return "" }
+    let .Some(root) = root else { return "" }
+    let scenes = root.get_field("scenes") catch { _ => return "" }
+    let .Some(scenes) = scenes else { return "" }
+    let scs = scenes
+    let at = 0u64
+    loop {
+        let el = scs.next_elem() catch { _ => return "" }
+        let .Some(el) = el else { return "" }
+        if at == scene {
+            let parts = el.get_field("parts") catch { _ => return "" }
+            let .Some(parts) = parts else { return "" }
+            let ps = parts
+            loop {
+                let pe = ps.next_elem() catch { _ => return "" }
+                let .Some(p) = pe else { return "" }
+                let id = p.opt_str("instrument") catch { _ => return "" } ?? ""
+                if id != inst_id(inst) { continue }
+                let notes = p.get_field("notes") catch { _ => return "" }
+                let .Some(notes) = notes else { return "" }
+                let out = ""
+                let ns = notes
+                loop {
+                    let ne = ns.next_elem() catch { _ => return out }
+                    let .Some(ne) = ne else { return out }
+                    let b = ne.index(0) catch { _ => continue }
+                    let l = ne.index(1) catch { _ => continue }
+                    let m = ne.index(2) catch { _ => continue }
+                    let v = ne.index(3) catch { _ => continue }
+                    let bf = b.as_f64() catch { _ => 0.0 }
+                    let lf = l.as_f64() catch { _ => 0.5 }
+                    let mf = m.as_f64() catch { _ => 60.0 }
+                    let vf = v.as_f64() catch { _ => 0.8 }
+                    let fresh = "${bf},${lf},${mf.to_i64()},${vf};"
+                    out.push(fresh)
+                }
+                return out
+            }
+        }
+        at += 1u64
+    }
+    ""
+}
+
+/// One instrument's stem in a scene; an empty one (rests) when the scene has no such row.
+pub fn stem_of(sc: SceneInfo, i: u64) -> StemInfo {
+    if i < sc.stems.len() { sc.stems[i] } else { StemInfo {} }
+}
+
+/// The notes of every OTHER instrument of a scene, as "midi,beat,len,vel;" for the song view's faint ghosts.
+pub fn roll_ghosts(text: str, scene: u64, inst: u64) -> str {
+    let bytes = std.bytes.of_str(text)
+    let doc = std.json.Cursor.new(bytes.view_of())
+    let root = doc.next_doc() catch { _ => return "" }
+    let .Some(root) = root else { return "" }
+    let scenes = root.get_field("scenes") catch { _ => return "" }
+    let .Some(scenes) = scenes else { return "" }
+    let scs = scenes
+    let at = 0u64
+    loop {
+        let el = scs.next_elem() catch { _ => return "" }
+        let .Some(el) = el else { return "" }
+        if at == scene {
+            let parts = el.get_field("parts") catch { _ => return "" }
+            let .Some(parts) = parts else { return "" }
+            let out = ""
+            let ps = parts
+            loop {
+                let pe = ps.next_elem() catch { _ => return out }
+                let .Some(p) = pe else { return out }
+                let id = p.opt_str("instrument") catch { _ => return out } ?? ""
+                if id == "" || id == inst_id(inst) { continue }
+                let notes = p.get_field("notes") catch { _ => continue }
+                let .Some(notes) = notes else { continue }
+                let ns = notes
+                loop {
+                    let ne = ns.next_elem() catch { _ => break }
+                    let .Some(ne) = ne else { break }
+                    let b = ne.index(0) catch { _ => continue }
+                    let l = ne.index(1) catch { _ => continue }
+                    let m = ne.index(2) catch { _ => continue }
+                    let v = ne.index(3) catch { _ => continue }
+                    let bf = b.as_f64() catch { _ => 0.0 }
+                    let lf = l.as_f64() catch { _ => 0.5 }
+                    let mf = m.as_f64() catch { _ => 60.0 }
+                    let vf = v.as_f64() catch { _ => 0.8 }
+                    let fresh = "${mf.to_i64()},${bf},${lf},${vf};"
+                    out.push(fresh)
+                }
+            }
+            return out
+        }
+        at += 1u64
+    }
+    ""
+}
+
+/// The notes of a captured part (the part with id `cid`) in a scene, as "beat,len,midi,vel;" for the song view.
+pub fn roll_data_cap(text: str, scene: u64, cid: str) -> str {
+    let bytes = std.bytes.of_str(text)
+    let doc = std.json.Cursor.new(bytes.view_of())
+    let root = doc.next_doc() catch { _ => return "" }
+    let .Some(root) = root else { return "" }
+    let scenes = root.get_field("scenes") catch { _ => return "" }
+    let .Some(scenes) = scenes else { return "" }
+    let scs = scenes
+    let at = 0u64
+    loop {
+        let el = scs.next_elem() catch { _ => return "" }
+        let .Some(el) = el else { return "" }
+        if at == scene {
+            let parts = el.get_field("parts") catch { _ => return "" }
+            let .Some(parts) = parts else { return "" }
+            let ps = parts
+            loop {
+                let pe = ps.next_elem() catch { _ => return "" }
+                let .Some(p) = pe else { return "" }
+                let id = p.opt_str("instrument") catch { _ => return "" } ?? ""
+                if id != "captured" { continue }
+                let pid = p.opt_str("id") catch { _ => return "" } ?? ""
+                if pid != cid { continue }
+                let notes = p.get_field("notes") catch { _ => return "" }
+                let .Some(notes) = notes else { return "" }
+                let out = ""
+                let ns = notes
+                loop {
+                    let ne = ns.next_elem() catch { _ => return out }
+                    let .Some(ne) = ne else { return out }
+                    let b = ne.index(0) catch { _ => continue }
+                    let l = ne.index(1) catch { _ => continue }
+                    let m = ne.index(2) catch { _ => continue }
+                    let v = ne.index(3) catch { _ => continue }
+                    let bf = b.as_f64() catch { _ => 0.0 }
+                    let lf = l.as_f64() catch { _ => 0.5 }
+                    let mf = m.as_f64() catch { _ => 60.0 }
+                    let vf = v.as_f64() catch { _ => 0.8 }
+                    let fresh = "${bf},${lf},${mf.to_i64()},${vf};"
+                    out.push(fresh)
+                }
+                return out
+            }
+        }
+        at += 1u64
+    }
+    ""
+}
+
+/// The notes of every OTHER part of a scene (the table's instruments and other learned bodies), for the faint ghosts.
+pub fn roll_ghosts_cap(text: str, scene: u64, cid: str) -> str {
+    let bytes = std.bytes.of_str(text)
+    let doc = std.json.Cursor.new(bytes.view_of())
+    let root = doc.next_doc() catch { _ => return "" }
+    let .Some(root) = root else { return "" }
+    let scenes = root.get_field("scenes") catch { _ => return "" }
+    let .Some(scenes) = scenes else { return "" }
+    let scs = scenes
+    let at = 0u64
+    loop {
+        let el = scs.next_elem() catch { _ => return "" }
+        let .Some(el) = el else { return "" }
+        if at == scene {
+            let parts = el.get_field("parts") catch { _ => return "" }
+            let .Some(parts) = parts else { return "" }
+            let out = ""
+            let ps = parts
+            loop {
+                let pe = ps.next_elem() catch { _ => return out }
+                let .Some(p) = pe else { return out }
+                let id = p.opt_str("instrument") catch { _ => return out } ?? ""
+                if id == "captured" {
+                    let pid = p.opt_str("id") catch { _ => return out } ?? ""
+                    if pid == cid { continue }
+                }
+                if id == "" { continue }
+                let notes = p.get_field("notes") catch { _ => continue }
+                let .Some(notes) = notes else { continue }
+                let ns = notes
+                loop {
+                    let ne = ns.next_elem() catch { _ => break }
+                    let .Some(ne) = ne else { break }
+                    let b = ne.index(0) catch { _ => continue }
+                    let l = ne.index(1) catch { _ => continue }
+                    let m = ne.index(2) catch { _ => continue }
+                    let v = ne.index(3) catch { _ => continue }
+                    let bf = b.as_f64() catch { _ => 0.0 }
+                    let lf = l.as_f64() catch { _ => 0.5 }
+                    let mf = m.as_f64() catch { _ => 60.0 }
+                    let vf = v.as_f64() catch { _ => 0.8 }
+                    let fresh = "${mf.to_i64()},${bf},${lf},${vf};"
+                    out.push(fresh)
+                }
+            }
+            return out
+        }
+        at += 1u64
+    }
+    ""
+}
+
+/// The scene playing at `pos` seconds (the last one once the piece's scenes are over).
+pub fn scene_at(meta: Meta, pos: f64) -> u64 {
+    for i in 0..meta.scenes.len() {
+        let sc = meta.scenes[i]
+        if pos < sc.start + sc.dur { return i }
+    }
+    if meta.scenes.len() > 0 { meta.scenes.len() - 1 } else { 0 }
+}
+
+/// "Felted · Half pedal": two or three words about how an instrument plays in this scene.
+pub fn stem_words(sc: SceneInfo, i: u64) -> str {
+    if i >= COUNT { return "From a sound" }
+    let st = stem_of(sc, i)
+    if !st.on { return "Rests this scene" }
+    let n = control_count(i)
+    let a = control_word(i, 0u64, st.c0)
+    let b = control_word(i, 1u64, st.c1)
+    if n == 2u64 { return "$a · $b" }
+    let c = control_word(i, 2u64, st.c2)
+    "$a · $b · $c"
+}
+
+// ---- time and numbers as text ------------------------------------------------------------------------------------
+
+pub fn two(n: u64) -> str { if n < 10u64 { "0$n" } else { "$n" } }
+
+/// "01:05.0": minutes, seconds and tenths, as the transport shows the clock.
+pub fn fmt_clock(sec: f64) -> str {
+    let s = if sec > 0.0 { sec } else { 0.0 }
+    let ds = (s * 10.0 + 0.0001).floor().to_u64()
+    let m = ds / 600u64
+    let r = ds % 600u64
+    "${two(m)}:${two(r / 10u64)}.${r % 10u64}"
+}
+
+/// "0:24": a scene's time on the timeline.
+pub fn fmt_short(sec: f64) -> str {
+    let s = if sec > 0.0 { sec } else { 0.0 }
+    let t = s.floor().to_u64()
+    "${t / 60u64}:${two(t % 60u64)}"
+}
+
+/// A number from 0 to 1 as a whole percentage, "72%".
+pub fn fmt_percent(v: f64) -> str {
+    let n = (v * 100.0 + 0.5).floor().to_u64()
+    "$n%"
+}
+
+/// Six hex digits as 0xRRGGBB.
+pub fn hex_u32(hex: str) -> u32 {
+    let out: u32 = 0u32
+    for i in 0..hex.len() {
+        let b = hex.byte(i)
+        let v: u32 = if b >= 48u8 && b <= 57u8 { (b - 48u8).to_u32() } else if b >= 97u8 && b <= 102u8 { (b - 87u8).to_u32() } else if b >= 65u8 && b <= 70u8 { (b - 55u8).to_u32() } else { 0u32 }
+        out = out * 16u32 + v
+    }
+    out & 0xFFFFFFu32
+}
+
+/// "C4", "F#3": the name of a MIDI note (0 = C-1).
+pub fn midi_name(m: i64) -> str {
+    let names: [str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+    let mm = std.num.max<i64>(m, 0i64)
+    let pc = mm % 12i64
+    let oct = mm / 12i64 - 1i64
+    "${names[pc.to_u64()]}${oct}"
+}

@@ -1,0 +1,82 @@
+/// `throat`: two masses of vocal fold tissue pushed by lung pressure and airflow, with collision.
+/// Low pressure is breathy, middle pressure periodic, high pressure and `growl` break the period into subharmonics.
+/// Output is the flow derivative dU/dt, the acoustic source for a `tube` or another body.
+namespace foundry
+
+pub fn exc_throat(cfg: ThroatCfg, n: u64, laws: Laws, mut rng: Rng, vary: f32, mut out: [f32]) {
+    let sub: u64 = 8
+    let dt = 1.0 / (SRF * sub.to_f32())
+    let m1: f32 = 0.15e-3
+    let m2: f32 = 0.06e-3
+    let lc: f32 = 0.014
+    let thick: f32 = 0.0025
+    let rho: f32 = 1.2
+    let a0: f32 = 0.8e-6
+    let amax: f32 = 6.0e-6
+    let x1: f32 = -0.5 * a0 / lc + 1.0e-6
+    let x2: f32 = 0.0
+    let v1: f32 = 0.0
+    let v2: f32 = 0.0
+    let u_prev: f32 = 0.0
+    let ph = rng.unit() * TAU
+    if vary <= 0.0 { ph = 0.0 }
+    let seed = rng.next()
+    let jit_off = rng.unit() * 50.0
+    for i in 0..n {
+        let t = i.to_f32() / SRF
+        let pressure = clampf(cfg.pressure.at(t), 0.0, 2.5)
+        let growl = clampf(cfg.growl.at(t), 0.0, 1.0)
+        let f0 = clampf(cfg.pitch.at(t) * laws.tension.at(t).sqrt() / laws.mass.at(t).sqrt(), 20.0, 2200.0)
+        let w0 = TAU * f0 * 0.70
+        let kc = 0.5 * m1 * w0 * w0 * (1.0 - 0.35 * growl)
+        let k1 = 0.9 * m1 * w0 * w0 + kc
+        let k2 = 1.1 * m2 * w0 * w0 * (1.0 + 0.2 * growl) + kc
+        let b1 = m1 * w0 * 0.08
+        let b2 = m2 * w0 * (0.08 + 0.10 * growl)
+        let kcol1 = 6.0 * k1
+        let kcol2 = 6.0 * k2 * (1.0 + 1.5 * growl)
+        let bcol1 = 2.0 * b1
+        let bcol2 = 2.0 * b2 * (1.0 + 3.0 * growl)
+        let pr = (f0 / 110.0) * (f0 / 110.0)
+        let base_pl = (60.0 + 2600.0 * pressure) * pr * 2.045
+        // growl pushes the lungs at half the pitch, plus a little roughness from the seed
+        let rough = noise1(t * 41.0 + jit_off, seed)
+        let pl_eff = base_pl * (1.0 + growl * (0.30 * (TAU * f0 * 0.5 * t + ph).sin() + (0.05 + 0.10 * vary) * rough))
+        let area_f = lc * thick
+        let u_end: f32 = 0.0
+        for _s in 0..sub {
+            let ag = a0 + lc * (x1 + x2)
+            if ag < 0.0 { ag = 0.0 }
+            let q = ag / amax
+            let f1: f32 = 0.0
+            let f2: f32 = 0.0
+            if q <= 1.0 {
+                f1 = area_f * pl_eff * q * q
+                f2 = area_f * pl_eff * (1.0 - q * q)
+            }
+            let fx1 = f1 - k1 * x1 - kc * (x1 - x2) - b1 * v1
+            if x1 < 0.0 { fx1 += -kcol1 * x1 - bcol1 * v1 }
+            let fx2 = f2 - k2 * x2 + kc * (x1 - x2) - b2 * v2
+            if x2 < 0.0 { fx2 += -kcol2 * x2 - bcol2 * v2 }
+            v1 += (fx1 / m1) * dt
+            v2 += (fx2 / m2) * dt
+            x1 += v1 * dt
+            x2 += v2 * dt
+            if x1 > 0.01 { x1 = 0.01; v1 = 0.0 }
+            if x1 < -0.01 { x1 = -0.01; v1 = 0.0 }
+            if x2 > 0.01 { x2 = 0.01; v2 = 0.0 }
+            if x2 < -0.01 { x2 = -0.01; v2 = 0.0 }
+            let ag2 = a0 + lc * (x1 + x2)
+            if ag2 < 0.0 { ag2 = 0.0 }
+            let q2 = ag2 / amax
+            if q2 > 1.0 { q2 = 1.0 }
+            let drive = 1.0 - q2 * q2
+            u_end = if drive > 0.0 { ag2 * (2.0 * pl_eff / rho).sqrt() * drive.sqrt() } else { 0.0 }
+        }
+        let du = (u_end - u_prev) * SRF
+        u_prev = u_end
+        let inv = 110.0 / f0
+        let norm = 1.5 * inv * inv
+        out[i] = clampf(du * norm, -40.0, 40.0)
+    }
+}

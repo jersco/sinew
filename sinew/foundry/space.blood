@@ -1,0 +1,340 @@
+/// Space (distance, room, width) and the final master: DC out, clean ends, peak at -1 dBFS.
+namespace foundry
+
+pub struct Stereo {
+    pub left: Vec<f32>
+    pub right: Vec<f32>
+}
+
+const TARGET_PEAK: f32 = 0.891251
+
+/// Distance: air takes the highs, the ground sends one reflection, and the sound gets quieter and later.
+priv fn space_distance(move st: Stereo, sp: Space) -> Stereo {
+    let n = st.left.len()
+    let src_l = st.left
+    let src_r = st.right
+    if sp.distance.max() < 0.02 && sp.distance.is_const() {
+        return Stereo { left: src_l, right: src_r }
+    }
+    let dl: Vec<f32> = Vec.filled(n, 0.0)
+    let dr: Vec<f32> = Vec.filled(n, 0.0)
+    let lp_l: f32 = 0.0
+    let lp_r: f32 = 0.0
+    let rl_l: f32 = 0.0
+    let rl_r: f32 = 0.0
+    let air_a: f32 = 1.0
+    let ref_a = 1.0 - (-TAU * 1100.0 / SRF).exp()
+    for i in 0..n {
+        let t = i.to_f32() / SRF
+        let d = clampf(sp.distance.at(t), 0.0, 400.0)
+        let delay = d / 343.0 * SRF
+        let refl_delay = delay * 1.55 + 0.011 * SRF
+        if i % 32 == 0 {
+            let fc = 22000.0 / (1.0 + d / 20.0)
+            air_a = 1.0 - (-TAU * fc / SRF).exp()
+        }
+        // direct path, linearly interpolated inside its delay
+        let xl: f32 = 0.0
+        let xr: f32 = 0.0
+        let rd = i.to_f32() - delay
+        if rd >= 0.0 {
+            let i0 = rd.floor().to_u64()
+            let fr = rd - i0.to_f32()
+            if i0 + 1 < n {
+                xl = src_l[i0] + (src_l[i0 + 1] - src_l[i0]) * fr
+                xr = src_r[i0] + (src_r[i0 + 1] - src_r[i0]) * fr
+            } else if i0 < n {
+                xl = src_l[i0]
+                xr = src_r[i0]
+            }
+        }
+        if d > 0.05 {
+            lp_l += air_a * (xl - lp_l)
+            lp_r += air_a * (xr - lp_r)
+        } else {
+            lp_l = xl
+            lp_r = xr
+        }
+        // ground reflection: later, low, and dying with distance
+        let rrd = i.to_f32() - refl_delay
+        let gl: f32 = 0.0
+        let gr: f32 = 0.0
+        if rrd >= 0.0 {
+            let j = rrd.floor().to_u64()
+            if j < n {
+                gl = src_l[j]
+                gr = src_r[j]
+            }
+        }
+        rl_l += ref_a * (gl - rl_l)
+        rl_r += ref_a * (gr - rl_r)
+        let refl_gain = 0.45 * (1.0 - (-d / 3.0).exp()) * (-d / 70.0).exp()
+        let atten = 1.0 / (1.0 + 0.055 * d)
+        dl[i] = atten * (lp_l + refl_gain * rl_l)
+        dr[i] = atten * (lp_r + refl_gain * rl_r)
+    }
+    Stereo { left: dl, right: dr }
+}
+
+/// Room: a small feedback delay network (four lines, Hadamard mix) with diffusers. Returns only what the
+/// room adds (the wet part), so dry and room-send buses can be kept apart.
+/// `room_decay` > 0 sets the T60 of the network in seconds independently of the wet level.
+priv fn room_wet_only(send: Stereo, sp: Space) -> Stereo {
+    let left = send.left
+    let right = send.right
+    let n = left.len()
+    let outl: Vec<f32> = Vec.filled(n, 0.0)
+    let outr: Vec<f32> = Vec.filled(n, 0.0)
+    if sp.room.max() <= 0.0001 && sp.room.is_const() { return Stereo { left: outl, right: outr } }
+    let len1: u64 = 821
+    let len2: u64 = 997
+    let len3: u64 = 1151
+    let len4: u64 = 1297
+    let d1: Vec<f32> = Vec.filled(len1, 0.0)
+    let d2: Vec<f32> = Vec.filled(len2, 0.0)
+    let d3: Vec<f32> = Vec.filled(len3, 0.0)
+    let d4: Vec<f32> = Vec.filled(len4, 0.0)
+    let ap1: Vec<f32> = Vec.filled(347u64, 0.0)
+    let ap2: Vec<f32> = Vec.filled(113u64, 0.0)
+    let c1: u64 = 0
+    let c2: u64 = 0
+    let c3: u64 = 0
+    let c4: u64 = 0
+    let a1: u64 = 0
+    let a2: u64 = 0
+    let ap_g: f32 = 0.5
+    let o1: f32 = 0.0
+    let o2: f32 = 0.0
+    let o3: f32 = 0.0
+    let o4: f32 = 0.0
+    let decay: f32 = 0.5
+    let wet: f32 = 0.0
+    for i in 0..n {
+        if i % 32 == 0 {
+            let t = i.to_f32() / SRF
+            let r = clampf(sp.room.at(t), 0.0, 1.5)
+            wet = r
+            let rd = sp.room_decay.at(t)
+            if rd > 0.0001 {
+                // T60 of the mean loop (1046 samples) in seconds
+                decay = clampf(10.0f32.pow(-3.0 * 1046.0 / (clampf(rd, 0.01, 8.0) * SRF)), 0.0, 0.995)
+            } else {
+                decay = clampf(0.30 + 0.52 * r, 0.0, 0.86)
+            }
+        }
+        let xm = 0.5 * (left[i] + right[i])
+        // two allpass diffusers, each one sample of delay
+        let t1 = xm + ap_g * ap1[a1]
+        let y1 = ap1[a1] - ap_g * t1
+        ap1[a1] = t1
+        a1 += 1
+        if a1 >= 347 { a1 = 0 }
+        let t2 = y1 + ap_g * ap2[a2]
+        let y2 = ap2[a2] - ap_g * t2
+        ap2[a2] = t2
+        a2 += 1
+        if a2 >= 113 { a2 = 0 }
+        // read and damp
+        o1 += 0.55 * (d1[c1] - o1)
+        o2 += 0.55 * (d2[c2] - o2)
+        o3 += 0.55 * (d3[c3] - o3)
+        o4 += 0.55 * (d4[c4] - o4)
+        // Hadamard feedback
+        let fb1 = 0.5 * (o1 + o2 + o3 + o4)
+        let fb2 = 0.5 * (o1 - o2 + o3 - o4)
+        let fb3 = 0.5 * (o1 + o2 - o3 - o4)
+        let fb4 = 0.5 * (o1 - o2 - o3 + o4)
+        d1[c1] = y2 + decay * fb1
+        d2[c2] = decay * fb2
+        d3[c3] = decay * fb3
+        d4[c4] = decay * fb4
+        c1 += 1
+        if c1 >= len1 { c1 = 0 }
+        c2 += 1
+        if c2 >= len2 { c2 = 0 }
+        c3 += 1
+        if c3 >= len3 { c3 = 0 }
+        c4 += 1
+        if c4 >= len4 { c4 = 0 }
+        let wl = 0.5 * (o1 - o2 + o3 + 0.6 * o4)
+        let wr = 0.5 * (o1 + o2 - o3 - 0.6 * o4)
+        outl[i] = wet * wl
+        outr[i] = wet * wr
+    }
+    Stereo { left: outl, right: outr }
+}
+
+/// Space: distance, then room, then width. Modifies the buffers in place.
+pub fn apply_space(move st: Stereo, sp: Space, seconds: f32) -> Stereo {
+    apply_space_ex(st, sp, seconds, false)
+}
+
+/// The same for a loop: the width envelope repeats every `seconds`, so the folded head keeps its first
+/// 50 ms in the middle.
+pub fn apply_space_loop(move st: Stereo, sp: Space, seconds: f32) -> Stereo {
+    apply_space_ex(st, sp, seconds, true)
+}
+
+/// Space with a separate room-send bus: each layer can send its own amount to the room, so a distant
+/// event can be mostly room while a near one stays dry. `send` is the same length as `dry`.
+pub fn apply_space_split(move dry: Stereo, move send: Stereo, sp: Space, seconds: f32) -> Stereo {
+    apply_space_split_ex(dry, send, sp, seconds, false)
+}
+
+pub fn apply_space_split_loop(move dry: Stereo, move send: Stereo, sp: Space, seconds: f32) -> Stereo {
+    apply_space_split_ex(dry, send, sp, seconds, true)
+}
+
+priv fn apply_space_ex(move st: Stereo, sp: Space, seconds: f32, wrap: bool) -> Stereo {
+    let send = Stereo { left: st.left.clone(), right: st.right.clone() }
+    let st1 = space_distance(st, sp)
+    let sn1 = space_distance(send, sp)
+    let w1 = room_wet_only(sn1, sp)
+    let nw = st1.left.len()
+    for i in 0..nw {
+        st1.left[i] += w1.left[i]
+        st1.right[i] += w1.right[i]
+    }
+    let st_t = space_tail(st1, sp, seconds)
+    let st3 = st_t
+    let n = st3.left.len()
+    // width: the first 50 ms and everything under 120 Hz stay in the middle; after that the side opens
+    // up to `width` (1 = natural, >1 wider, 0 mono)
+    let w_target = clampf(sp.width.at(seconds * 0.5), 0.0, 8.0)
+    // 2nd-order 150 Hz high-pass on the side: everything under 120 Hz stays in the middle
+    let sb0: f32 = 0.986212
+    let sb1: f32 = -1.972424
+    let sb2: f32 = 0.986212
+    let sa1: f32 = -1.972234
+    let sa2: f32 = 0.972614
+    let sx1: f32 = 0.0
+    let sx2: f32 = 0.0
+    let sy1: f32 = 0.0
+    let sy2: f32 = 0.0
+    for i in 0..n {
+        let t = i.to_f32() / SRF
+        let l = st3.left[i]
+        let r = st3.right[i]
+        let m = 0.5 * (l + r)
+        let s = 0.5 * (l - r)
+        let s_hi = sb0 * s + sb1 * sx1 + sb2 * sx2 - sa1 * sy1 - sa2 * sy2
+        sx2 = sx1
+        sx1 = s
+        sy2 = sy1
+        sy1 = s_hi
+        let tw = if wrap && seconds > 0.0 { t - (t / seconds).floor() * seconds } else { t }
+        let wt = if tw <= 0.05 { 0.0 } else if tw >= 0.15 { 1.0 } else { smooth01((tw - 0.05) / 0.10) }
+        let sw = s_hi * wt * w_target
+        st3.left[i] = m + sw
+        st3.right[i] = m - sw
+    }
+    st3
+}
+
+priv fn apply_space_split_ex(move dry: Stereo, move send: Stereo, sp: Space, seconds: f32, wrap: bool) -> Stereo {
+    let st1 = space_distance(move dry, sp)
+    let sn1 = space_distance(move send, sp)
+    let w1 = room_wet_only(sn1, sp)
+    let nw = st1.left.len()
+    for i in 0..nw {
+        st1.left[i] += w1.left[i]
+        st1.right[i] += w1.right[i]
+    }
+    let st_t = space_tail(st1, sp, seconds)
+    let st3 = st_t
+    let n = st3.left.len()
+    let w_target = clampf(sp.width.at(seconds * 0.5), 0.0, 8.0)
+    let sb0: f32 = 0.986212
+    let sb1: f32 = -1.972424
+    let sb2: f32 = 0.986212
+    let sa1: f32 = -1.972234
+    let sa2: f32 = 0.972614
+    let sx1: f32 = 0.0
+    let sx2: f32 = 0.0
+    let sy1: f32 = 0.0
+    let sy2: f32 = 0.0
+    for i in 0..n {
+        let t = i.to_f32() / SRF
+        let l = st3.left[i]
+        let r = st3.right[i]
+        let m = 0.5 * (l + r)
+        let s = 0.5 * (l - r)
+        let s_hi = sb0 * s + sb1 * sx1 + sb2 * sx2 - sa1 * sy1 - sa2 * sy2
+        sx2 = sx1
+        sx1 = s
+        sy2 = sy1
+        sy1 = s_hi
+        let tw = if wrap && seconds > 0.0 { t - (t / seconds).floor() * seconds } else { t }
+        let wt = if tw <= 0.05 { 0.0 } else if tw >= 0.15 { 1.0 } else { smooth01((tw - 0.05) / 0.10) }
+        let sw = s_hi * wt * w_target
+        st3.left[i] = m + sw
+        st3.right[i] = m - sw
+    }
+    st3
+}
+
+/// Master: 0.35 ms fade in, cubic taper over the last 0.15 s, finite, peak at -1 dBFS.
+/// Nothing here filters the signal: every exciter and body is built to have no DC and no tail, so silent
+/// stretches stay exactly zero (a DC filter or mean removal would smear a short click into a low thump).
+pub fn master(mut st: Stereo) {
+    let n = st.left.len()
+    let fade_in = (0.00035 * SRF).to_u64()
+    let fade_out = (0.15 * SRF).to_u64()
+    let peak: f32 = 0.0
+    for i in 0..n {
+        let g = window_gain(i, n, fade_in, fade_out)
+        let l = if st.left[i].is_finite() { st.left[i] * g } else { 0.0 }
+        let r = if st.right[i].is_finite() { st.right[i] * g } else { 0.0 }
+        st.left[i] = l
+        st.right[i] = r
+        let al = l.abs()
+        let ar = r.abs()
+        if al > peak { peak = al }
+        if ar > peak { peak = ar }
+    }
+    if peak > 1e-9 {
+        let s = TARGET_PEAK / peak
+        for i in 0..n {
+            st.left[i] *= s
+            st.right[i] *= s
+        }
+    }
+}
+
+priv fn window_gain(i: u64, n: u64, fade_in: u64, fade_out: u64) -> f32 {
+    let fi = i.to_f32() / fade_in.to_f32()
+    let g: f32 = if i < fade_in { 0.5 - 0.5 * (PI * fi).cos() } else { 1.0 }
+    if n - i <= fade_out {
+        let x = (n - i).to_f32() / fade_out.to_f32()
+        g = g * x * x * x
+    }
+    g
+}
+
+test "master: cleans, fades and normalizes" {
+    let n: u64 = 24000
+    let l: Vec<f32> = Vec.filled(n, 0.0)
+    let r: Vec<f32> = Vec.filled(n, 0.0)
+    for i in 0..n {
+        let v = (TAU * 220.0 * i.to_f32() / SRF).sin() * 0.3
+        l[i] = v
+        r[i] = v * 0.5
+    }
+    let st = Stereo { left: l, right: r }
+    master(mut st)
+    let pk: f32 = 0.0
+    let mean: f32 = 0.0
+    for i in 0..n {
+        let a = st.left[i].abs()
+        if a > pk { pk = a }
+        mean += st.left[i]
+    }
+    assert (pk - TARGET_PEAK).abs() < 0.00001
+    assert (mean / 24000.0).abs() < 0.002
+    assert st.left[0].abs() < 0.0001 && st.left[n - 1].abs() < 0.00001
+    let end: f32 = 0.0
+    for i in n - 480..n {
+        if st.left[i].abs() > end { end = st.left[i].abs() }
+    }
+    assert end < 0.001
+}

@@ -1,0 +1,4 @@
+.vein/
+build/
+*.xcodeproj/
+.DS_Store

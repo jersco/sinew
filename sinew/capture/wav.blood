@@ -1,0 +1,357 @@
+/// WAV reading (8/16/24/32-bit PCM and 32/64-bit float, mono or multichannel, any rate resampled by
+/// linear interpolation to 48 kHz mono) and writing (24-bit stereo 48 kHz).
+namespace capture
+
+pub const WAV_FULL: f32 = 8388607.0
+
+pub struct WavInfo { pub rate: u64, pub channels: u64, pub bits: u64, pub format: u64, pub frames: u64 }
+
+fn u16_at(b: [u8], at: u64) -> u64 {
+    if at + 2 > b.len() { return 0 }
+    b[at].to_u64() | (b[at + 1].to_u64() << 8)
+}
+
+fn u32_at(b: [u8], at: u64) -> u64 {
+    if at + 4 > b.len() { return 0 }
+    b[at].to_u64() | (b[at + 1].to_u64() << 8) | (b[at + 2].to_u64() << 16) | (b[at + 3].to_u64() << 24)
+}
+
+fn tag_is(b: [u8], at: u64, t: str) -> bool {
+    if at + 4 > b.len() { return false }
+    b[at] == t.byte(0) && b[at + 1] == t.byte(1) && b[at + 2] == t.byte(2) && b[at + 3] == t.byte(3)
+}
+
+fn sample_at(b: [u8], at: u64, format: u64, bits: u64) -> f64 {
+    if format == 3 {
+        if bits == 32 {
+            let u = u32_at(b, at).to_u32()
+            let v = std.f32.from_bits(u).to_f64()
+            if v == v && v.abs() < 1e30 { return v } else { return 0.0 }
+        }
+        if bits == 64 {
+            let lo = u32_at(b, at)
+            let hi = u32_at(b, at + 4)
+            let u = lo | (hi << 32)
+            let v = std.f64.from_bits(u)
+            if v == v && v.abs() < 1e30 { return v } else { return 0.0 }
+        }
+        return 0.0
+    }
+    if bits == 8 {
+        return (b[at].to_f64() - 128.0) / 128.0
+    }
+    if bits == 16 {
+        let u = u16_at(b, at)
+        let s = if u >= 32768 { u.to_i64() - 65536 } else { u.to_i64() }
+        return s.to_f64() / 32768.0
+    }
+    if bits == 24 {
+        let u = b[at].to_u64() | (b[at + 1].to_u64() << 8) | (b[at + 2].to_u64() << 16)
+        let s = if u >= 8388608 { u.to_i64() - 16777216 } else { u.to_i64() }
+        return s.to_f64() / 8388608.0
+    }
+    if bits == 32 {
+        let u = u32_at(b, at)
+        let s = if u >= 2147483648 { u.to_i64() - 4294967296 } else { u.to_i64() }
+        return s.to_f64() / 2147483648.0
+    }
+    0.0
+}
+
+/// Read WAV bytes into 48 kHz mono f32 samples, with an error in words when the file cannot be read.
+pub fn wav_read_mono(bytes: [u8]) -> Vec<f32> fails { CaptureError } {
+    if bytes.len() < 12 { fail .Fail { text: "not a WAV file: the file is too short" } }
+    if !tag_is(bytes, 0, "RIFF") || !tag_is(bytes, 8, "WAVE") {
+        fail .Fail { text: "not a WAV file: no RIFF/WAVE header (only WAV is read here)" }
+    }
+    let pos: u64 = 12
+    let have_fmt = false
+    let have_data = false
+    let format: u64 = 0
+    let channels: u64 = 0
+    let rate: u64 = 0
+    let bits: u64 = 0
+    let data_at: u64 = 0
+    let data_len: u64 = 0
+    while pos + 8 <= bytes.len() {
+        let size = u32_at(bytes, pos + 4)
+        let body = pos + 8
+        if tag_is(bytes, pos, "fmt ") {
+            if size < 16 || body + 16 > bytes.len() { fail .Fail { text: "WAV fmt chunk is too short" } }
+            format = u16_at(bytes, body)
+            channels = u16_at(bytes, body + 2)
+            rate = u32_at(bytes, body + 4)
+            bits = u16_at(bytes, body + 14)
+            if format == 0xfffe && size >= 40 && body + 26 <= bytes.len() {
+                // WAVE_FORMAT_EXTENSIBLE: the real format tag is the first word of the subformat GUID.
+                format = u16_at(bytes, body + 24)
+            }
+            have_fmt = true
+        } else if tag_is(bytes, pos, "data") {
+            let avail = bytes.len() - body
+            data_at = body
+            data_len = if size > avail || size == 0 { avail } else { size }
+            have_data = true
+            // keep scanning only if data came before fmt; otherwise this is enough
+            if have_fmt { break }
+        }
+        let step = size + (size & 1)
+        if body + step <= pos { break }
+        pos = body + step
+    }
+    if !have_fmt { fail .Fail { text: "WAV file has no fmt chunk" } }
+    if !have_data { fail .Fail { text: "WAV file has no data chunk" } }
+    if channels == 0 || channels > 16 { fail .Fail { text: "WAV file has an odd channel count (${channels})" } }
+    if rate < 1000 || rate > 768000 { fail .Fail { text: "WAV file has an unsupported sample rate (${rate} Hz)" } }
+    if format != 1 && format != 3 { fail .Fail { text: "unsupported WAV encoding ${format} (need PCM or IEEE float)" } }
+    if format == 1 && !(bits == 8 || bits == 16 || bits == 24 || bits == 32) {
+        fail .Fail { text: "unsupported PCM bit depth ${bits} (need 8, 16, 24 or 32 bit)" }
+    }
+    if format == 3 && !(bits == 32 || bits == 64) {
+        fail .Fail { text: "unsupported float bit depth ${bits} (need 32 or 64 bit)" }
+    }
+    let bytes_per = bits / 8
+    let frame_bytes = bytes_per * channels
+    let frames = data_len / frame_bytes
+    if frames == 0 { fail .Fail { text: "WAV file has no audio samples" } }
+    let mono: Vec<f64> = Vec.with_capacity(frames)
+    for i in 0..frames {
+        let base = data_at + i * frame_bytes
+        let sum: f64 = 0.0
+        for c in 0..channels {
+            sum += sample_at(bytes, base + c * bytes_per, format, bits)
+        }
+        mono.push(sum / channels.to_f64())
+    }
+    if rate == 48000 {
+        let out: Vec<f32> = Vec.with_capacity(frames)
+        for i in 0..frames {
+            let v = mono[i]
+            out.push(if v == v && v.abs() < 1e30 { v.to_f32() } else { 0.0 })
+        }
+        return out
+    }
+    let out_frames = ((frames.to_f64() * 48000.0) / rate.to_f64()).round().to_u64()
+    if out_frames == 0 { fail .Fail { text: "WAV file is too short to resample" } }
+    let out: Vec<f32> = Vec.with_capacity(out_frames)
+    let step = rate.to_f64() / 48000.0
+    let last = frames - 1
+    for i in 0..out_frames {
+        let p = i.to_f64() * step
+        let i0 = if p >= last.to_f64() { last } else { p.floor().to_u64() }
+        let frac = if i0 >= last { 0.0 } else { p - i0.to_f64() }
+        let i1 = if i0 + 1 > last { last } else { i0 + 1 }
+        let v = mono[i0] * (1.0 - frac) + mono[i1] * frac
+        out.push(if v == v && v.abs() < 1e30 { v.to_f32() } else { 0.0 })
+    }
+    out
+}
+
+/// Header info of WAV bytes, for messages.
+pub fn wav_info(bytes: [u8]) -> WavInfo fails { CaptureError } {
+    if bytes.len() < 12 || !tag_is(bytes, 0, "RIFF") || !tag_is(bytes, 8, "WAVE") { fail .Fail { text: "not a WAV file" } }
+    let pos: u64 = 12
+    let info = WavInfo { rate: 0, channels: 0, bits: 0, format: 0, frames: 0 }
+    while pos + 8 <= bytes.len() {
+        let size = u32_at(bytes, pos + 4)
+        let body = pos + 8
+        if tag_is(bytes, pos, "fmt ") && body + 16 <= bytes.len() {
+            info.format = u16_at(bytes, body)
+            info.channels = u16_at(bytes, body + 2)
+            info.rate = u32_at(bytes, body + 4)
+            info.bits = u16_at(bytes, body + 14)
+        } else if tag_is(bytes, pos, "data") {
+            let avail = bytes.len() - body
+            let dl = if size > avail || size == 0 { avail } else { size }
+            let fb = if info.channels > 0 && info.bits > 0 { (info.bits / 8) * info.channels } else { 1 }
+            info.frames = dl / fb
+        }
+        let step = size + (size & 1)
+        if body + step <= pos { break }
+        pos = body + step
+    }
+    info
+}
+
+// ---- writing ----
+
+fn put_tag(mut b: std.bytes.Bytes, tag: str) {
+    for i in 0..4 { b.push_byte(tag.byte(i)) }
+}
+
+fn put_u16(mut b: std.bytes.Bytes, v: u64) {
+    b.push_byte((v & 0xff).to_u8())
+    b.push_byte(((v >> 8) & 0xff).to_u8())
+}
+
+fn put_u32(mut b: std.bytes.Bytes, v: u64) {
+    b.push_byte((v & 0xff).to_u8())
+    b.push_byte(((v >> 8) & 0xff).to_u8())
+    b.push_byte(((v >> 16) & 0xff).to_u8())
+    b.push_byte(((v >> 24) & 0xff).to_u8())
+}
+
+fn put_sample24(mut b: std.bytes.Bytes, x: f32) {
+    let v = if x == x { clampf(x.to_f64(), -1.0, 1.0) } else { 0.0 }
+    let i = (v * 8388607.0).round().to_i64()
+    let u = i.to_u32()
+    b.push_byte((u & 0xff).to_u8())
+    b.push_byte(((u >> 8) & 0xff).to_u8())
+    b.push_byte(((u >> 16) & 0xff).to_u8())
+}
+
+/// 24-bit PCM WAV bytes, stereo, 48 kHz.
+pub fn wav_write_stereo(left: [f32], right: [f32]) -> Vec<u8> {
+    let n = if left.len() < right.len() { left.len() } else { right.len() }
+    let data = n * 6
+    let b = std.bytes.Bytes.with_capacity(44 + data)
+    put_tag(mut b, "RIFF")
+    put_u32(mut b, 36 + data)
+    put_tag(mut b, "WAVE")
+    put_tag(mut b, "fmt ")
+    put_u32(mut b, 16)
+    put_u16(mut b, 1)
+    put_u16(mut b, 2)
+    put_u32(mut b, 48000)
+    put_u32(mut b, 48000 * 6)
+    put_u16(mut b, 6)
+    put_u16(mut b, 24)
+    put_tag(mut b, "data")
+    put_u32(mut b, data)
+    for i in 0..n {
+        put_sample24(mut b, left[i])
+        put_sample24(mut b, right[i])
+    }
+    b.into_vec()
+}
+
+/// 24-bit PCM WAV bytes, mono, 48 kHz.
+pub fn wav_write_mono(x: [f32]) -> Vec<u8> {
+    let n = x.len()
+    let data = n * 3
+    let b = std.bytes.Bytes.with_capacity(44 + data)
+    put_tag(mut b, "RIFF")
+    put_u32(mut b, 36 + data)
+    put_tag(mut b, "WAVE")
+    put_tag(mut b, "fmt ")
+    put_u32(mut b, 16)
+    put_u16(mut b, 1)
+    put_u16(mut b, 1)
+    put_u32(mut b, 48000)
+    put_u32(mut b, 48000 * 3)
+    put_u16(mut b, 3)
+    put_u16(mut b, 24)
+    put_tag(mut b, "data")
+    put_u32(mut b, data)
+    for i in 0..n { put_sample24(mut b, x[i]) }
+    b.into_vec()
+}
+
+/// Build a WAV file in memory with the given bit depth (8, 16, 24, 32 PCM or 32/64 float), for tests.
+pub fn make_wav(samples: [f64], channels: u64, rate: u64, bits: u64, float_fmt: bool) -> Vec<u8> {
+    let n = samples.len()
+    let bytes_per = bits / 8
+    let data = n * bytes_per
+    let fmt_tag: u64 = if float_fmt { 3 } else { 1 }
+    let b = std.bytes.Bytes.with_capacity(44 + data)
+    put_tag(mut b, "RIFF")
+    put_u32(mut b, 36 + data)
+    put_tag(mut b, "WAVE")
+    put_tag(mut b, "fmt ")
+    put_u32(mut b, 16)
+    put_u16(mut b, fmt_tag)
+    put_u16(mut b, channels)
+    put_u32(mut b, rate)
+    put_u32(mut b, rate * channels * bytes_per)
+    put_u16(mut b, channels * bytes_per)
+    put_u16(mut b, bits)
+    put_tag(mut b, "data")
+    put_u32(mut b, data)
+    for i in 0..n {
+        let v = clampf(samples[i], -1.0, 1.0)
+        if float_fmt && bits == 32 {
+            let u = std.f32.to_bits(v.to_f32())
+            put_u32(mut b, u.to_u64())
+        } else if float_fmt && bits == 64 {
+            let u = std.f64.to_bits(v)
+            put_u32(mut b, u & 0xffffffff)
+            put_u32(mut b, (u >> 32) & 0xffffffff)
+        } else if bits == 8 {
+            put_u16(mut b, (v * 127.0 + 128.0).round().to_u64() & 0xff)
+        } else if bits == 16 {
+            let s = (v * 32767.0).round().to_i64()
+            put_u16(mut b, s.to_u64())
+        } else if bits == 24 {
+            let s = (v * 8388607.0).round().to_i64()
+            let u = s.to_u32()
+            b.push_byte((u & 0xff).to_u8())
+            b.push_byte(((u >> 8) & 0xff).to_u8())
+            b.push_byte(((u >> 16) & 0xff).to_u8())
+        } else if bits == 32 {
+            let s = (v * 2147483647.0).round().to_i64()
+            put_u32(mut b, s.to_u64())
+        }
+    }
+    b.into_vec()
+}
+
+test "wav write then read keeps samples and header" {
+    let x: Vec<f32> = [0.0, 0.5, -0.5, 0.25, -0.25]
+    let bytes = wav_write_mono(x)
+    assert bytes.len() == 44 + 15
+    assert bytes[0] == 'R' && bytes[8] == 'W' && bytes[20] == 1 && bytes[22] == 1 && bytes[34] == 24
+    let back = wav_read_mono(bytes)?
+    assert back.len() == 5
+    assert (back[1] - 0.5).abs() < 0.00001 && (back[2] + 0.5).abs() < 0.00001
+}
+
+test "wav reader handles 16, 24 and 32 bit and float and resamples" {
+    let s: Vec<f64> = [0.0, 0.25, -0.5, 0.75, 0.1, -0.9]
+    for bits in [16u64, 24, 32] {
+        let bytes = make_wav(s, 1, 48000, bits, false)
+        let back = wav_read_mono(bytes)?
+        assert back.len() == 6
+        for i in 0..6 { assert (back[i].to_f64() - s[i]).abs() < 0.0001 }
+    }
+    for bits in [32u64, 64] {
+        let bytes = make_wav(s, 1, 48000, bits, true)
+        let back = wav_read_mono(bytes)?
+        for i in 0..6 { assert (back[i].to_f64() - s[i]).abs() < 0.0001 }
+    }
+    // stereo interleaved: left = 0.5, right = -0.5 -> mono 0
+    let st: Vec<f64> = [0.5, -0.5, 0.5, -0.5, -0.25, 0.75, 0.25, 0.25]
+    let bytes = make_wav(st, 2, 48000, 16, false)
+    let back = wav_read_mono(bytes)?
+    assert back.len() == 4
+    assert back[0].abs() < 0.0001 && back[1].abs() < 0.0001
+    assert (back[2] - 0.25).abs() < 0.0001 && (back[3] - 0.25).abs() < 0.0001
+    // 24 kHz is resampled to 48 kHz: twice as many frames
+    let half = make_wav(s, 1, 24000, 16, false)
+    let back2 = wav_read_mono(half)?
+    assert back2.len() == 12
+}
+
+test "wav reader gives words on bad input" {
+    let msgs: Vec<str> = []
+    let empty: Vec<u8> = []
+    let _a: Vec<f32> = wav_read_mono(empty) catch { CaptureError.Fail { text } => {
+        msgs.push(text)
+        Vec.new()
+    } }
+    let junk: Vec<u8> = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+    let _b: Vec<f32> = wav_read_mono(junk) catch { CaptureError.Fail { text } => {
+        msgs.push(text)
+        Vec.new()
+    } }
+    // header with no data chunk
+    let nodata = wav_write_mono([0.1f32, 0.2])
+    let cut = nodata[..44].to_vec()
+    let _c: Vec<f32> = wav_read_mono(cut) catch { CaptureError.Fail { text } => {
+        msgs.push(text)
+        Vec.new()
+    } }
+    assert msgs.len() == 3
+    assert msgs[0].contains("short")
+    assert msgs[1].contains("WAV")
+    assert msgs[2].contains("audio")
+}

@@ -1,0 +1,4 @@
+Package {
+    name: "ens"
+    deps: [Dep { name: "audio", source: .Path { path: "../audio" }, caps: [.Fs] }, Dep { name: "audio.sfx", source: .Path { path: "../audio/sfx" }, caps: [.Fs] }]
+}

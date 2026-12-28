@@ -1,0 +1,65 @@
+/// `strike`: nonlinear Hertz contact of a mass, with gravity and restitution so later bounces come faster.
+namespace foundry
+
+pub fn exc_strike(cfg: StrikeCfg, n: u64, laws: Laws, mut rng: Rng, vary: f32, mut out: [f32]) {
+    let sub: u64 = 8
+    let dt = 1.0 / (SRF * sub.to_f32())
+    let total_contacts: u32 = cfg.bounces + 1
+    let finished: u32 = 0
+    let active = true
+    let z: f32 = 0.0
+    let v: f32 = 0.0
+    let fresh = true
+    // a small seed-dependent kick to velocity: the hand is never perfectly the same
+    let jit = 1.0 + vary * 0.06 * rng.bip()
+    for i in 0..n {
+        let t = i.to_f32() / SRF
+        let m = clampf(cfg.mass.at(t) * laws.mass.at(t), 0.0005, 500.0)
+        let h = clampf(cfg.hardness.at(t), 0.0, 1.0)
+        let kk = 1.0e6 * (1000.0f32).pow(h)
+        let e = clampf(cfg.restitution.at(t), 0.0, 0.97)
+        let vimp = clampf(cfg.velocity.at(t), 0.05, 80.0) * jit
+        let inv_mv = 1.0 / (m * maxf(vimp, 0.1))
+        if fresh {
+            v = -vimp
+            z = 0.0
+            fresh = false
+            active = true
+        }
+        let fsum: f32 = 0.0
+        if active {
+            for _s in 0..sub {
+                let f: f32 = 0.0
+                if z < 0.0 {
+                    let comp = -z
+                    f = kk * comp * comp.sqrt()
+                }
+                v += (f / m - 9.81) * dt
+                let z_old = z
+                z += v * dt
+                fsum += f
+                if z >= 0.0 && z_old < 0.0 {
+                    // the striker rebounds: bounce, or stop when its bounces are spent
+                    if finished + 1 < total_contacts {
+                        finished += 1
+                        v = v * e
+                    } else {
+                        finished += 1
+                        active = false
+                        v = 0.0
+                        z = 0.0
+                        break
+                    }
+                }
+                if !v.is_finite() || z.abs() > 1000.0 {
+                    active = false
+                    v = 0.0
+                    z = 0.0
+                    break
+                }
+            }
+        }
+        out[i] = (fsum / sub.to_f32()) * inv_mv
+    }
+}
+

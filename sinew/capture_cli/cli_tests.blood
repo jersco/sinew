@@ -1,0 +1,48 @@
+/// Tests for the command line helpers that need no files.
+namespace capture_cli
+
+test "base_name strips folders and extension" {
+    assert base_name("/a/b/foo.wav") == "foo"
+    assert base_name("plain") == "plain"
+    assert base_name("dir.x/name.wav") == "name"
+}
+
+test "note_name names midi notes with sharps" {
+    assert note_name(69.0) == "A4"
+    assert note_name(60.0) == "C4"
+    assert note_name(61.0) == "C#4"
+    assert note_name(84.0) == "C6"
+}
+
+test "parse_change reads the six laws and rejects unknown or missing values" {
+    let pl = capture.Change.plain()
+    let c = parse_change(["--size", "2.5", "--material", "0.3", "--hardness", "0.9", "--place", "0.1", "--tension", "0.2", "--drive", "0.7"], pl)?
+    assert (c.size - 2.5f32).abs() < 0.0001 && (c.material - 0.3f32).abs() < 0.0001
+    assert (c.hardness - 0.9f32).abs() < 0.0001 && (c.place - 0.1f32).abs() < 0.0001
+    assert (c.tension - 0.2f32).abs() < 0.0001 && (c.drive - 0.7f32).abs() < 0.0001
+    let msgs: Vec<str> = []
+    let _d: capture.Change = parse_change(["--nope", "1"], pl) catch { CliError.Message { text } => {
+        msgs.push(text)
+        pl
+    } }
+    let _e: capture.Change = parse_change(["--size", "big"], pl) catch { CliError.Message { text } => {
+        msgs.push(text)
+        pl
+    } }
+    let _f: capture.Change = parse_change(["--size"], pl) catch { CliError.Message { text } => {
+        msgs.push(text)
+        pl
+    } }
+    assert msgs.len() == 3
+    assert msgs[0].contains("unknown")
+    assert msgs[1].contains("number")
+    assert msgs[2].contains("needs")
+}
+
+test "parse_change reads held line options: attack, release, legato, vibrato depth and rate" {
+    let c = parse_change(["--attack", "0.08", "--release", "0.2", "--legato", "0", "--vibrato", "25", "--vibrato-hz", "5.5"], capture.Change.plain())?
+    assert (c.attack - 0.08f32).abs() < 0.0001 && (c.release - 0.2f32).abs() < 0.0001
+    assert !c.legato && (c.vibrato - 25.0f32).abs() < 0.0001 && (c.vibrato_hz - 5.5f32).abs() < 0.0001
+    let d = parse_change(["--legato", "1"], capture.Change.plain())?
+    assert d.legato && d.attack < 0.0
+}

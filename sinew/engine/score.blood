@@ -1,0 +1,548 @@
+/// The score: its types, the reader with errors that say where, and timing.
+namespace engine
+
+/// A control line point: `beat` from the scene's start, `value` in 0..1.
+@derive(Copy)
+pub struct Point {
+    pub beat: f32
+    pub value: f32
+}
+
+/// A note: `[beat, beats long, midi pitch, velocity 0..1]`.
+@derive(Copy)
+pub struct Note {
+    pub beat: f32
+    pub len: f32
+    pub midi: f32
+    pub vel: f32
+}
+
+/// One instrument playing in a scene.
+pub struct Part {
+    pub instrument: u64
+    pub gain: f32
+    pub pan: f32
+    /// Parallel overload amount 0..1; 0 is off and leaves the sound untouched.
+    pub dirt: f32
+    /// One line per control of the instrument (2 or 3); an empty line means the instrument's default.
+    pub controls: Vec<Vec<Point>>
+    pub notes: Vec<Note>
+}
+
+/// The room: a feedback delay network with size, damping and wet level, each 0..1.
+@derive(Copy)
+pub struct Room {
+    pub size: f32
+    pub damp: f32
+    pub wet: f32
+}
+
+pub struct Scene {
+    pub name: str
+    pub about: str
+    pub color: str
+    /// The scene's bpm (required in the score). Used alone when `tempo` has no points.
+    pub bpm: f32
+    pub tempo: Tempo
+    pub beats_per_bar: f32
+    pub bars: u64
+    pub parts: Vec<Part>
+}
+
+pub struct Score {
+    pub title: str
+    pub subtitle: str
+    pub seed: u64
+    pub room: Room
+    pub scenes: Vec<Scene>
+}
+
+/// A score that cannot be read, with words for people: what is wrong, which field, and where.
+pub struct ScoreError {
+    pub message: str
+}
+
+pub fn ScoreError.show(e: ScoreError) -> str { e.message.clone() }
+
+// ---- The reader ----
+
+priv fn at(path: str, line: u32, col: u32, msg: str) -> ScoreError {
+    if path.is_empty() {
+        ScoreError { message: "line $line, column $col: $msg" }
+    } else {
+        ScoreError { message: "$path (line $line, column $col): $msg" }
+    }
+}
+
+priv fn or_fail<T>(move o: Option<T>, move e: ScoreError) -> T fails { ScoreError } {
+    match o {
+        .Some(v) => v
+        .None => fail e
+    }
+}
+
+priv fn join(path: str, key: str) -> str { if path.is_empty() { key.clone() } else { "$path.$key" } }
+
+priv fn ix(path: str, i: u64) -> str { "$path[$i]" }
+
+priv fn num_at(v: json.JVal, path: str) -> f64 fails { ScoreError } {
+    let line = v.line
+    let col = v.col
+    match v.kind {
+        .Num(x) => x
+        _ => fail at(path, line, col, "expected a number")
+    }
+}
+
+priv fn text_at(v: json.JVal, path: str) -> str fails { ScoreError } {
+    let line = v.line
+    let col = v.col
+    match v.kind {
+        .Str(s) => s.clone()
+        _ => fail at(path, line, col, "expected text in quotes")
+    }
+}
+
+priv fn array_at(v: json.JVal, path: str) -> Vec<json.JVal> fails { ScoreError } {
+    let line = v.line
+    let col = v.col
+    match v.kind {
+        .Arr(xs) => xs.clone()
+        _ => fail at(path, line, col, "expected a list")
+    }
+}
+
+priv fn objects_at(v: json.JVal, path: str) -> Vec<json.Member> fails { ScoreError } {
+    let line = v.line
+    let col = v.col
+    match v.kind {
+        .Obj(ms) => ms.clone()
+        _ => fail at(path, line, col, "expected an object")
+    }
+}
+
+priv fn unit_at(v: json.JVal, path: str, what: str) -> f32 fails { ScoreError } {
+    let line = v.line
+    let col = v.col
+    let x = num_at(v, path)?
+    let f = x.to_f32()
+    if !f.is_finite() || x < 0.0 || x > 1.0 {
+        fail at(path, line, col, "$what must be between 0 and 1, got $x")
+    }
+    f
+}
+
+priv fn integer_at(v: json.JVal, path: str, what: str) -> i64 fails { ScoreError } {
+    let line = v.line
+    let col = v.col
+    let x = num_at(v, path)?
+    if x.floor() != x {
+        fail at(path, line, col, "$what must be a whole number, got $x")
+    }
+    if x < -9.0e15 || x > 9.0e15 {
+        fail at(path, line, col, "$what is too large")
+    }
+    x.to_i64()
+}
+
+priv fn check_dup(mut seen: Vec<str>, key: str, path: str, line: u32, col: u32) fails { ScoreError } {
+    for s in seen {
+        if s == key { fail at(join(path, key), line, col, "field '$key' is given twice") }
+    }
+    seen.push(key.clone())
+}
+
+priv fn read_room(v: json.JVal, path: str) -> Room fails { ScoreError } {
+    let ms = objects_at(v, path)?
+    let room = Room { size: 0.6, damp: 0.4, wet: 0.2 }
+    let seen: Vec<str> = []
+    for m in move ms {
+        let p = join(path, m.key)
+        check_dup(mut seen, m.key, path, m.line, m.col)?
+        if m.key == "size" {
+            room.size = unit_at(m.value, p, "room size")?
+        } else if m.key == "damp" {
+            room.damp = unit_at(m.value, p, "room damp")?
+        } else if m.key == "wet" {
+            room.wet = unit_at(m.value, p, "room wet")?
+        } else {
+            fail at(p, m.line, m.col, "unknown room field '${m.key}' (a room has size, damp and wet)")
+        }
+    }
+    room
+}
+
+priv fn read_line(v: json.JVal, path: str) -> Vec<Point> fails { ScoreError } {
+    let xs = array_at(v, path)?
+    let out: Vec<Point> = []
+    if xs.len() == 0 { fail at(path, v.line, v.col, "a control line needs at least one [beat, value] point") }
+    for i in 0..xs.len() {
+        let pp = ix(path, i)
+        let item = xs[i]
+        let iline = item.line
+        let icol = item.col
+        let pair = array_at(item, pp)?
+        if pair.len() != 2 {
+            fail at(pp, iline, icol, "a control point is [beat, value], got ${pair.len()} values")
+        }
+        let beat = num_at(pair[0], join(pp, "beat"))?.to_f32()
+        let value = num_at(pair[1], join(pp, "value"))?.to_f32()
+        if !(beat >= 0.0) || !beat.is_finite() {
+            fail at(join(pp, "beat"), pair[0].line, pair[0].col, "control beat must be zero or more")
+        }
+        if !(value >= 0.0 && value <= 1.0) {
+            fail at(join(pp, "value"), pair[1].line, pair[1].col, "control value must be between 0 and 1, got $value")
+        }
+        if out.len() > 0 {
+            let prev = out[out.len() - 1].beat
+            if beat < prev {
+                fail at(join(pp, "beat"), pair[0].line, pair[0].col, "control beats must not go backwards (beat $beat comes after $prev)")
+            }
+        }
+        out.push(Point { beat, value })
+    }
+    out
+}
+
+priv fn read_controls(v: json.JVal, path: str, instrument: u64) -> Vec<Vec<Point>> fails { ScoreError } {
+    let ms = objects_at(v, path)?
+    let lines: Vec<Vec<Point>> = []
+    for _ in 0..instruments.control_count(instrument) { lines.push([]) }
+    let seen: Vec<str> = []
+    for m in move ms {
+        let p = join(path, m.key)
+        check_dup(mut seen, m.key, path, m.line, m.col)?
+        let k = or_fail(move instruments.control_index(instrument, m.key), at(p, m.line, m.col, "'${m.key}' is not a control of ${instruments.name(instrument)} (its controls are ${control_words(instrument)})"))?
+        lines[k] = read_line(m.value, p)?
+    }
+    lines
+}
+
+priv fn control_words(id: u64) -> str {
+    let s = ""
+    for k in 0..instruments.control_count(id) {
+        if k > 0 { s.push(", ") }
+        s.push(instruments.control_name(id, k))
+    }
+    s
+}
+
+priv fn read_notes(v: json.JVal, path: str) -> Vec<Note> fails { ScoreError } {
+    let xs = array_at(v, path)?
+    let out: Vec<Note> = []
+    for i in 0..xs.len() {
+        let np = ix(path, i)
+        let item = xs[i]
+        let iline = item.line
+        let icol = item.col
+        let ns = array_at(item, np)?
+        if ns.len() != 4 {
+            fail at(np, iline, icol, "a note is [beat, beats long, midi pitch, velocity], got ${ns.len()} values")
+        }
+        let beat = num_at(ns[0], join(np, "beat"))?
+        let len = num_at(ns[1], join(np, "beats long"))?
+        let midi = num_at(ns[2], join(np, "midi pitch"))?
+        let vel = num_at(ns[3], join(np, "velocity"))?
+        if beat < 0.0 || !beat.to_f32().is_finite() {
+            fail at(join(np, "beat"), ns[0].line, ns[0].col, "note beat must be zero or more, got $beat")
+        }
+        if !(len > 0.0) || len > 100000.0 {
+            fail at(join(np, "beats long"), ns[1].line, ns[1].col, "note length in beats must be more than 0, got $len")
+        }
+        if midi < 0.0 || midi > 127.0 {
+            fail at(join(np, "midi pitch"), ns[2].line, ns[2].col, "MIDI pitch must be between 0 and 127, got $midi")
+        }
+        if vel < 0.0 || vel > 1.0 {
+            fail at(join(np, "velocity"), ns[3].line, ns[3].col, "velocity must be between 0 and 1, got $vel")
+        }
+        out.push(Note { beat: beat.to_f32(), len: len.to_f32(), midi: midi.to_f32(), vel: vel.to_f32() })
+    }
+    out
+}
+
+priv fn read_part(v: json.JVal, path: str) -> Part fails { ScoreError } {
+    let ms = objects_at(v, path)?
+    let line = v.line
+    let col = v.col
+    let instrument: Option<u64> = .None
+    let gain: f32 = 1.0
+    let pan: f32 = 0.0
+    let dirt: f32 = 0.0
+    let controls: Option<json.JVal> = .None
+    let notes: Option<json.JVal> = .None
+    let seen: Vec<str> = []
+    for m in move ms {
+        let p = join(path, m.key)
+        check_dup(mut seen, m.key, path, m.line, m.col)?
+        if m.key == "instrument" {
+            let word = text_at(m.value, p)?
+            instrument = .Some(or_fail(move instruments.index(word), at(p, m.value.line, m.value.col, "unknown instrument '$word' (known instruments are ${instruments.all_names()})"))?)
+        } else if m.key == "gain" {
+            let x = num_at(m.value, p)?
+            let f = x.to_f32()
+            if !f.is_finite() || x < 0.0 || x > 4.0 {
+                fail at(p, m.value.line, m.value.col, "gain must be between 0 and 4, got $x")
+            }
+            gain = f
+        } else if m.key == "pan" {
+            let x = num_at(m.value, p)?
+            let f = x.to_f32()
+            if !f.is_finite() || x < -1.0 || x > 1.0 {
+                fail at(p, m.value.line, m.value.col, "pan must be between -1 and 1, got $x")
+            }
+            pan = f
+        } else if m.key == "dirt" {
+            let x = num_at(m.value, p)?
+            let f = x.to_f32()
+            if !f.is_finite() || x < 0.0 || x > 1.0 {
+                fail at(p, m.value.line, m.value.col, "dirt must be between 0 and 1, got $x")
+            }
+            dirt = f
+        } else if m.key == "controls" {
+            controls = .Some(m.value)
+        } else if m.key == "notes" {
+            notes = .Some(m.value)
+        } else {
+            fail at(p, m.line, m.col, "unknown part field '${m.key}' (a part has instrument, gain, pan, dirt, controls and notes)")
+        }
+    }
+    let inst = or_fail(move instrument, at(path, line, col, "part has no instrument"))?
+    let ctrl = match controls {
+        .Some(cv) => read_controls(cv, join(path, "controls"), inst)?
+        .None => {
+            let lines: Vec<Vec<Point>> = []
+            for _ in 0..instruments.control_count(inst) { lines.push([]) }
+            lines
+        }
+    }
+    let nt = match notes {
+        .Some(nv) => read_notes(nv, join(path, "notes"))?
+        .None => fail at(path, line, col, "part has no notes list")
+    }
+    Part { instrument: inst, gain, pan, dirt, controls: ctrl, notes: nt }
+}
+
+priv fn hex6(s: str) -> bool {
+    let t = s
+    if t.starts_with("#") { t = t[1..] }
+    if t.len() != 6 { return false }
+    for i in 0..6 {
+        let c = t.byte(i)
+        let ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+        if !ok { return false }
+    }
+    true
+}
+
+/// The tempo curve `[[beat, bpm], ...]`: bpm is linear in beats between points and constant
+/// after the last. Beats go up strictly so every segment has a length.
+priv fn read_tempo(v: json.JVal, path: str) -> Vec<TempoPoint> fails { ScoreError } {
+    let xs = array_at(v, path)?
+    let out: Vec<TempoPoint> = []
+    if xs.len() == 0 { fail at(path, v.line, v.col, "a tempo needs at least one [beat, bpm] point") }
+    for i in 0..xs.len() {
+        let pp = ix(path, i)
+        let item = xs[i]
+        let iline = item.line
+        let icol = item.col
+        let pair = array_at(item, pp)?
+        if pair.len() != 2 {
+            fail at(pp, iline, icol, "a tempo point is [beat, bpm], got ${pair.len()} values")
+        }
+        let beat = num_at(pair[0], join(pp, "beat"))?
+        let bpm = num_at(pair[1], join(pp, "bpm"))?
+        let bf = beat.to_f32()
+        let vf = bpm.to_f32()
+        if !bf.is_finite() || beat < 0.0 {
+            fail at(join(pp, "beat"), pair[0].line, pair[0].col, "tempo beat must be zero or more, got $beat")
+        }
+        if !vf.is_finite() || !(bpm > 0.0) || bpm > 1000.0 {
+            fail at(join(pp, "bpm"), pair[1].line, pair[1].col, "tempo bpm must be more than 0 and at most 1000, got $bpm")
+        }
+        if out.len() > 0 {
+            let prev = out[out.len() - 1].beat
+            if bf <= prev {
+                fail at(join(pp, "beat"), pair[0].line, pair[0].col, "tempo beats must go up (beat $beat comes after $prev)")
+            }
+        }
+        out.push(TempoPoint { beat: bf, bpm: vf })
+    }
+    out
+}
+
+priv fn read_scene(v: json.JVal, path: str) -> Scene fails { ScoreError } {
+    let ms = objects_at(v, path)?
+    let line = v.line
+    let col = v.col
+    let name: Option<str> = .None
+    let about_opt: Option<str> = .None
+    let color_opt: Option<str> = .None
+    let bpm: Option<f32> = .None
+    let tempo_points: Option<Vec<TempoPoint>> = .None
+    let beats_per_bar: Option<f32> = .None
+    let bars: Option<u64> = .None
+    let parts_val: Option<json.JVal> = .None
+    let seen: Vec<str> = []
+    for m in move ms {
+        let p = join(path, m.key)
+        check_dup(mut seen, m.key, path, m.line, m.col)?
+        if m.key == "name" {
+            name = .Some(text_at(m.value, p)?)
+        } else if m.key == "about" {
+            about_opt = .Some(text_at(m.value, p)?)
+        } else if m.key == "color" {
+            let s = text_at(m.value, p)?
+            if !hex6(s) {
+                fail at(p, m.value.line, m.value.col, "color must be six hex digits such as 5aa9e6, got '$s'")
+            }
+            if s.starts_with("#") { color_opt = .Some(s[1..].clone()) } else { color_opt = .Some(s) }
+        } else if m.key == "bpm" {
+            let x = num_at(m.value, p)?
+            if !(x > 0.0) || x > 1000.0 {
+                fail at(p, m.value.line, m.value.col, "bpm must be more than 0 and at most 1000, got $x")
+            }
+            bpm = .Some(x.to_f32())
+        } else if m.key == "tempo" {
+            tempo_points = .Some(read_tempo(m.value, p)?)
+        } else if m.key == "beats_per_bar" {
+            let x = num_at(m.value, p)?
+            if !(x > 0.0) || x > 64.0 {
+                fail at(p, m.value.line, m.value.col, "beats_per_bar must be more than 0 and at most 64, got $x")
+            }
+            beats_per_bar = .Some(x.to_f32())
+        } else if m.key == "bars" {
+            let n = integer_at(m.value, p, "bars")?
+            if n < 1 || n > 100000 {
+                fail at(p, m.value.line, m.value.col, "bars must be a whole number from 1 to 100000, got $n")
+            }
+            bars = .Some(n.to_u64())
+        } else if m.key == "parts" {
+            parts_val = .Some(m.value)
+        } else {
+            fail at(p, m.line, m.col, "unknown scene field '${m.key}' (a scene has name, about, color, bpm, tempo, beats_per_bar, bars and parts)")
+        }
+    }
+    let sname = or_fail(move name, at(path, line, col, "scene has no name"))?
+    let sbpm = or_fail(move bpm, at(path, line, col, "scene '${sname}' has no bpm"))?
+    let bpb = or_fail(move beats_per_bar, at(path, line, col, "scene '${sname}' has no beats_per_bar"))?
+    let sbar = or_fail(move bars, at(path, line, col, "scene '${sname}' has no bars"))?
+    let pv = or_fail(move parts_val, at(path, line, col, "scene '${sname}' has no parts list"))?
+    let pvec = array_at(pv, join(path, "parts"))?
+    let parts: Vec<Part> = []
+    for i in 0..pvec.len() {
+        parts.push(read_part(pvec[i], ix(join(path, "parts"), i))?)
+    }
+    let about = match about_opt {
+        .Some(x) => x
+        .None => { let empty = ""; "$empty" }
+    }
+    let color = match color_opt {
+        .Some(x) => x
+        .None => { let base = "5aa9e6"; "$base" }
+    }
+    let tempo = match tempo_points {
+        .Some(pts) => Tempo { bpm: sbpm, points: pts }
+        .None => Tempo.constant(sbpm)
+    }
+    Scene { name: sname, about, color, bpm: sbpm, tempo, beats_per_bar: bpb, bars: sbar, parts }
+}
+
+/// Read and check a score from JSON bytes. Every error names the field and where it is.
+pub fn read(bytes: [u8]) -> Score fails { ScoreError } {
+    let root = json.parse(bytes) catch { e => fail ScoreError { message: "score: ${e.show()}" } }
+    let ms = objects_at(root, "")?
+    let title: Option<str> = .None
+    let subtitle = ""
+    let seed: u64 = 0
+    let room = Room { size: 0.6, damp: 0.4, wet: 0.2 }
+    let scenes_val: Option<json.JVal> = .None
+    let seen: Vec<str> = []
+    for m in move ms {
+        let p = join("", m.key)
+        check_dup(mut seen, m.key, "", m.line, m.col)?
+        if m.key == "title" {
+            title = .Some(text_at(m.value, p)?)
+        } else if m.key == "subtitle" {
+            subtitle = text_at(m.value, p)?
+        } else if m.key == "seed" {
+            let n = integer_at(m.value, p, "seed")?
+            if n < 0 {
+                fail at(p, m.value.line, m.value.col, "seed must be zero or more, got $n")
+            }
+            seed = n.to_u64()
+        } else if m.key == "room" {
+            room = read_room(m.value, p)?
+        } else if m.key == "scenes" {
+            scenes_val = .Some(m.value)
+        } else {
+            fail at(p, m.line, m.col, "unknown score field '${m.key}' (a score has title, subtitle, seed, room and scenes)")
+        }
+    }
+    let stitle = or_fail(move title, at("", 1, 1, "score has no title"))?
+    let sv = or_fail(move scenes_val, at("", 1, 1, "score has no scenes list"))?
+    let sarr = array_at(sv, "scenes")?
+    if sarr.len() == 0 { fail at("scenes", sv.line, sv.col, "a score needs at least one scene") }
+    let scenes: Vec<Scene> = []
+    for i in 0..sarr.len() {
+        scenes.push(read_scene(sarr[i], ix("scenes", i))?)
+    }
+    Score { title: stitle, subtitle, seed, room, scenes }
+}
+
+// ---- Timing ----
+
+/// Frames in one beat at a constant bpm.
+pub fn beat_frames(bpm: f32) -> f64 { 60.0 / bpm.to_f64() * 48000.0 }
+
+/// Length of a scene in frames: the integral of its tempo over bars * beats_per_bar beats.
+pub fn Scene.frames(s: Scene) -> u64 {
+    let beats = s.bars.to_f64() * s.beats_per_bar.to_f64()
+    let f = s.tempo.frames_of_beats(beats).round()
+    f.to_u64()
+}
+
+/// The frame at which a scene starts within the piece.
+pub fn Score.scene_start(s: Score, idx: u64) -> u64 {
+    let t: u64 = 0
+    for i in 0..idx { t += s.scenes[i].frames() }
+    t
+}
+
+/// Total length of the piece's scenes, in frames, without tails.
+pub fn Score.frames(s: Score) -> u64 {
+    let t: u64 = 0
+    for sc in s.scenes { t += sc.frames() }
+    t
+}
+
+/// Length in seconds of a scene.
+pub fn Scene.seconds(s: Scene) -> f64 { s.frames().to_f64() / 48000.0 }
+
+/// Length in seconds of the piece's scenes.
+pub fn Score.seconds(s: Score) -> f64 { s.frames().to_f64() / 48000.0 }
+
+/// The value of control `k` at `beat`, straight between the line's points; the instrument's default when absent.
+pub fn Part.control_at(p: Part, k: u64, beat: f32) -> f32 {
+    if k >= p.controls.len() { return 0.0 }
+    let line = p.controls[k]
+    if line.len() == 0 { return instruments.default_control(p.instrument, k) }
+    if beat <= line[0].beat { return line[0].value }
+    let last = line.len() - 1
+    if beat >= line[last].beat { return line[last].value }
+    for i in 1..line.len() {
+        if beat <= line[i].beat {
+            let a = line[i - 1]
+            let b = line[i]
+            let span = b.beat - a.beat
+            if span <= 0.0 { return b.value }
+            return a.value + (b.value - a.value) * ((beat - a.beat) / span)
+        }
+    }
+    line[last].value
+}
+
+/// A note's start and length in frames, by the scene's tempo (the one conversion).
+pub fn Note.start_frame(n: Note, t: Tempo) -> u64 { t.frames_at(n.beat.to_f64()).round().to_u64() }
+pub fn Note.len_frames(n: Note, t: Tempo) -> u64 {
+    t.length_frames(n.beat.to_f64(), n.len.to_f64())
+}

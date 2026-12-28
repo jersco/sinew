@@ -1,0 +1,234 @@
+{
+ "name": "spell_shield",
+ "seconds": 4.0,
+ "seed": 73,
+ "lufs": -20.0,
+ "set": "magic",
+ "heavy": false,
+ "layers": [
+  {
+   "at": 0.0,
+   "gain": [
+    [
+     0,
+     0.45
+    ],
+    [
+     0.3,
+     0.8
+    ],
+    [
+     0.35,
+     1.15
+    ],
+    [
+     0.39,
+     0.5
+    ],
+    [
+     0.43,
+     0.16
+    ],
+    [
+     0.48,
+     0.0
+    ]
+   ],
+   "pan": 0.0,
+   "exciter": {
+    "type": "strike",
+    "hardness": 0.8,
+    "velocity": 1.9,
+    "mass": 0.3,
+    "bounces": 0
+   },
+   "body": {
+    "type": "modes",
+    "shape": "bell",
+    "material": "bronze",
+    "hz": 440.0,
+    "size": 0.5,
+    "modes": 24,
+    "damp": 1.0
+   },
+   "laws": {
+    "time": [
+     [
+      0,
+      -0.3
+     ],
+     [
+      0.29,
+      -0.3
+     ],
+     [
+      0.315,
+      8.0
+     ],
+     [
+      0.5,
+      8.0
+     ]
+    ]
+   }
+  },
+  {
+   "at": 0.0,
+   "gain": [
+    [
+     0,
+     0.3
+    ],
+    [
+     0.3,
+     0.5
+    ],
+    [
+     0.35,
+     0.75
+    ],
+    [
+     0.39,
+     0.32
+    ],
+    [
+     0.43,
+     0.1
+    ],
+    [
+     0.48,
+     0.0
+    ]
+   ],
+   "pan": 0.0,
+   "exciter": {
+    "type": "scrape",
+    "speed": 0.3,
+    "pressure": 0.42,
+    "roughness": 0.2,
+    "stiffness": 800,
+    "mass": 0.002
+   },
+   "body": {
+    "type": "modes",
+    "shape": "plate",
+    "material": "bronze",
+    "hz": 220.0,
+    "size": 0.6,
+    "modes": 20,
+    "damp": 1.0
+   },
+   "laws": {
+    "time": [
+     [
+      0,
+      -0.3
+     ],
+     [
+      0.29,
+      -0.3
+     ],
+     [
+      0.315,
+      8.0
+     ],
+     [
+      0.5,
+      8.0
+     ]
+    ]
+   }
+  },
+  {
+   "at": 0.3,
+   "gain": [
+    [
+     0,
+     0.4
+    ],
+    [
+     0.06,
+     0.32
+    ],
+    [
+     0.18,
+     0.16
+    ],
+    [
+     0.28,
+     0.05
+    ],
+    [
+     0.34,
+     0.0
+    ]
+   ],
+   "pan": 0.15,
+   "exciter": {
+    "type": "scrape",
+    "speed": 0.32,
+    "pressure": 0.42,
+    "roughness": 0.2,
+    "stiffness": 850,
+    "mass": 0.0018
+   },
+   "body": {
+    "type": "modes",
+    "shape": "plate",
+    "material": "bronze",
+    "hz": 440.0,
+    "size": 0.5,
+    "modes": 22,
+    "damp": 9.0
+   }
+  },
+  {
+   "at": 0.33,
+   "gain": 0.4,
+   "pan": -0.2,
+   "exciter": {
+    "type": "strike",
+    "hardness": 1.0,
+    "velocity": 2.2,
+    "mass": 0.025,
+    "bounces": 0,
+    "restitution": 0.5
+   },
+   "body": {
+    "type": "modes",
+    "shape": "plate",
+    "material": "steel",
+    "hz": 2349.32,
+    "size": 0.2,
+    "modes": 16,
+    "damp": 4.0
+   }
+  }
+ ],
+ "space": {
+  "width": 4.6,
+  "predelay": 0.04,
+  "decay": 3.2,
+  "drift": 0.45,
+  "shimmer": 0.28,
+  "resonance": 0.55,
+  "mix": 0.22,
+  "notes": [
+   220.0,
+   293.66,
+   349.23,
+   440.0,
+   587.33,
+   622.25
+  ]
+ },
+ "dark": {
+  "speed": 0.85,
+  "drive": 0.5,
+  "top": 1.0,
+  "waver": 1.5,
+  "waver_depth": 0.12,
+  "sub": 0.055,
+  "sub_fall": 0.5
+ }
+}

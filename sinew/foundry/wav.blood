@@ -1,0 +1,67 @@
+/// WAV writer: 48 kHz, stereo, 24-bit PCM.
+namespace foundry
+
+priv fn put_u16(mut b: Vec<u8>, v: u32) {
+    b.push_byte((v & 0xff).to_u8())
+    b.push_byte(((v >> 8) & 0xff).to_u8())
+}
+
+priv fn put_u32(mut b: Vec<u8>, v: u64) {
+    b.push_byte((v & 0xff).to_u8())
+    b.push_byte(((v >> 8) & 0xff).to_u8())
+    b.push_byte(((v >> 16) & 0xff).to_u8())
+    b.push_byte(((v >> 24) & 0xff).to_u8())
+}
+
+priv fn put_tag(mut b: Vec<u8>, tag: str) {
+    for i in 0..tag.len() {
+        b.push_byte(tag.byte(i))
+    }
+}
+
+priv fn put_i24(mut b: Vec<u8>, x: f32) {
+    let xc = clampf(x, -1.0, 1.0)
+    let v = (xc * 8388607.0).round().to_i32()
+    b.push_byte((v & 0xff).to_u8())
+    b.push_byte(((v >> 8) & 0xff).to_u8())
+    b.push_byte(((v >> 16) & 0xff).to_u8())
+}
+
+/// Encode a stereo buffer as 24-bit PCM WAV bytes.
+pub fn wav_bytes(st: Stereo) -> Vec<u8> {
+    let n = st.left.len()
+    let data = n * 6
+    let out: Vec<u8> = Vec.with_capacity(44 + data)
+    put_tag(mut out, "RIFF")
+    put_u32(mut out, 36 + data)
+    put_tag(mut out, "WAVE")
+    put_tag(mut out, "fmt ")
+    put_u32(mut out, 16)
+    put_u16(mut out, 1) // PCM
+    put_u16(mut out, 2) // stereo
+    put_u32(mut out, 48000)
+    put_u32(mut out, 48000 * 6)
+    put_u16(mut out, 6) // block align
+    put_u16(mut out, 24)
+    put_tag(mut out, "data")
+    put_u32(mut out, data)
+    for i in 0..n {
+        put_i24(mut out, st.left[i])
+        put_i24(mut out, st.right[i])
+    }
+    out
+}
+
+test "wav: header and size are right" {
+    let n: u64 = 10
+    let st = Stereo { left: Vec.filled(n, 0.25), right: Vec.filled(n, -0.25) }
+    let b = wav_bytes(st)
+    assert b.len() == 44 + n * 6
+    assert b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F'
+    assert b[8] == 'W' && b[9] == 'A' && b[10] == 'V' && b[11] == 'E'
+    assert b[22] == 2 && b[34] == 24
+    // first left sample 0.25 -> 0x200000 little endian
+    assert b[44] == 0x00 && b[45] == 0x00 && b[46] == 0x20
+    // first right sample -0.25 -> 0xe00000 little endian
+    assert b[47] == 0x00 && b[48] == 0x00 && b[49] == 0xe0
+}

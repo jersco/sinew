@@ -1,0 +1,6 @@
+Package {
+    name: "foundry_cli"
+    entry: "foundry_cli.main"
+    deps: [Dep { name: "foundry", source: .Path { path: "../foundry" }, caps: [] }]
+    caps: [.Fs, .Stdio, .Env, .Process]
+}

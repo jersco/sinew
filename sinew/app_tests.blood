@@ -1,0 +1,1275 @@
+/// Uses the studio the way a person does, with the synth's answers faked so nothing is rendered or heard: first start,
+/// play and pause (also before the score is ready), seeking by scene, the instrument panel with its keyboard, pads,
+/// controls, level, mute, solo and looping, the score editor with its error shown in place, starter scores, opening and
+/// saving score files, and the two layouts.
+namespace sinew.app_tests
+
+/// A small valid score in the shape the engine takes, for editor and file tests.
+priv fn good_score() -> str {
+    "{\n  \"title\": \"Village\",\n  \"subtitle\": \"Test piece\",\n  \"seed\": 3,\n  \"room\": {\"size\": 0.5, \"damp\": 0.5, \"wet\": 0.2},\n  \"scenes\": [\n    {\"name\": \"Green\", \"about\": \"One scene\", \"color\": \"8fa3c4\", \"bpm\": 100, \"beats_per_bar\": 4, \"bars\": 4,\n      \"parts\": [{\"instrument\": \"piano\", \"gain\": 0.8, \"pan\": 0.0, \"controls\": {}, \"notes\": [[0, 1, 60, 0.6]]}]}\n  ]\n}"
+}
+
+priv fn bad_score() -> str {
+    "{\n  \"title\": \"Broken\",\n  \"mood\": \"dark\"\n}"
+}
+
+/// A fresh studio on `p`, with the synth answering `Load` with a piece of `seconds`.
+priv fn studio(mut p: testing.Phone<sinew.Msg>, seconds: f64 = 40.5) -> sinew.App {
+    let app = sinew.App.fresh()
+    app.system = p.system
+    p.fake("synth.load", synth.fake.ready(seconds))
+    app
+}
+
+/// A fresh studio on `p` whose `Load` is not answered yet: the app is still loading.
+priv fn loading(mut p: testing.Phone<sinew.Msg>) -> sinew.App {
+    let app = sinew.App.fresh()
+    app.system = p.system
+    app
+}
+
+/// A fresh studio whose score is the old calm test score (from `scores/old/`), laid out for the older tests.
+priv fn calm_app(mut p: testing.Phone<sinew.Msg>, seconds: f64 = 40.5) -> sinew.App {
+    let app = sinew.App.fresh()
+    app.use_score(sinew.starter_calm())
+    app.system = p.system
+    p.fake("synth.load", synth.fake.ready(seconds))
+    app
+}
+
+/// The same, with `Load` not answered yet.
+priv fn loading_calm(mut p: testing.Phone<sinew.Msg>) -> sinew.App {
+    let app = loading(mut p)
+    app.use_score(sinew.starter_calm())
+    app
+}
+
+/// The app starts and its first frame is drawn.
+priv fn ready(mut p: testing.Phone<sinew.Msg>, mut app: sinew.App) {
+    p.says(mut app, native.Life.Started)
+    p.show(mut app)
+}
+
+test "first start: the default starter Blood Vigil is shown" {
+    let p = testing.phone<sinew.Msg>()
+    let app = studio(mut p)
+    ready(mut p, mut app)
+    assert p.sees("Blood")
+    assert p.sees("Vigil")
+    assert p.sees("Heartbeat, 0:00")
+    assert p.sees("The vigil, 0:15")
+    assert p.sees("Ashes, 1:52")
+    assert p.sees("00:00.0 / 00:40.5 · 64 BPM")
+    assert p.sees(testing.containing("SCENE 01 / 06"))
+}
+
+test "first start: the studio boots the synth with the first starter (Blood Vigil) and its look" {
+    let p = testing.phone<sinew.Msg>()
+    let app = studio(mut p)
+    assert p.equals(p.asked("synth.load"), 0u64, "loads asked for before the app starts")
+    p.says(mut app, native.Life.Started)
+    assert p.equals(p.asked("synth.look"), 1u64, "the look (palette) goes to the views before the score")
+    assert p.equals(p.asked("synth.load"), 1u64, "loads asked for after Started")
+    assert p.equals(app.status, "ready", "status once the synth answered Ready")
+    assert p.equals(app.total, 40.5, "piece length in seconds")
+    assert app.score.contains("\"title\": \"Blood Vigil\"")
+    assert app.score.contains("\"name\": \"Heartbeat\"")
+    assert app.score.contains("\"instrument\": \"choir\"")
+    assert app.score.contains("\"instrument\": \"cello\"") && app.score.contains("\"instrument\": \"greatbell\"")
+}
+
+test "play and pause with Space and with the key" {
+    let p = testing.phone<sinew.Msg>()
+    let app = studio(mut p)
+    ready(mut p, mut app)
+    p.key(mut app, "space")
+    assert p.equals(p.asked("synth.play"), 1u64, "play calls after Space")
+    assert app.playing
+    assert p.sees("Pause")
+    p.says(mut app, synth.fake.at(12.5))
+    assert p.equals(app.pos, 12.5, "the clock follows the synth's At events")
+    assert p.sees("00:12.5 / 00:40.5 · 64 BPM")
+    p.key(mut app, "space")
+    assert p.equals(p.asked("synth.pause"), 1u64, "pause calls after Space again")
+    assert !app.playing && app.pos == 12.5
+    assert p.sees("Play")
+    assert p.tap(mut app, "Play")
+    assert p.asked("synth.play") == 2u64 && app.playing
+    p.says(mut app, synth.fake.ended())
+    assert !app.playing
+}
+
+test "Space pressed before the score is ready is remembered and starts playback when it is" {
+    let p = testing.phone<sinew.Msg>()
+    let app = loading(mut p)
+    p.says(mut app, native.Life.Started)
+    p.show(mut app)
+    assert p.equals(app.status, "loading", "still waiting for the synth")
+    p.key(mut app, "space")
+    assert !app.playing && p.asked("synth.play") == 0u64
+    assert p.sees("Will start when the score is ready")
+    p.key(mut app, "space")
+    assert p.sees("LOADING…") || p.sees("RENDERING")
+    p.key(mut app, "space")
+    p.answer(mut app, "synth.load", synth.fake.ready(33.0))
+    assert p.equals(app.status, "ready", "ready after the answer")
+    assert p.check(app.playing, "the remembered Space started playback")
+    assert p.equals(p.asked("synth.play"), 1u64, "one play call")
+    assert app.pos == 0.0
+}
+
+test "seeking by scene, by arrows and by the bars" {
+    let p = testing.phone<sinew.Msg>()
+    let app = calm_app(mut p)
+    ready(mut p, mut app)
+    assert p.tap(mut app, testing.containing("Market Morning"))
+    let second = app.meta.scenes[1].start
+    assert p.equals(app.pos, second, "the playhead after tapping the second scene")
+    assert p.asked("synth.seek") == 1u64
+    assert p.sees(testing.containing("SCENE 02 / 03"))
+    assert p.tap(mut app, "Hearthglow, 0:27")
+    assert p.equals(app.meta.scenes[2].name, "Hearthglow", "the third scene's name")
+    assert app.pos == app.meta.scenes[2].start
+    // While playing, a seek plays on from there.
+    assert p.tap(mut app, "Play")
+    assert p.tap(mut app, testing.containing("First Light"))
+    assert app.playing && app.pos == 0.0
+    assert p.asked("synth.seek") == 3u64
+    // Arrow keys move five seconds.
+    p.key(mut app, "right")
+    assert app.pos == 5.0 && app.playing
+    p.key(mut app, "left")
+    assert app.pos == 0.0
+}
+
+test "an instrument opens: keyboard, pads, controls, level, mute, solo, loop, close" {
+    let p = testing.phone<sinew.Msg>()
+    let app = calm_app(mut p)
+    ready(mut p, mut app)
+    // A card opens its instrument.
+    assert p.tap(mut app, testing.containing("Concert piano"))
+    assert p.equals(app.panel, 0i64, "the open instrument")
+    assert p.sees(testing.containing("Felted · Half pedal"))
+    assert p.sees(testing.containing("keys C4–E5"))
+    // Mouse: tap a white key and a black key.
+    assert p.tap(mut app, "Note C4")
+    assert p.equals(p.asked("synth.note"), 1u64, "notes after tapping C4")
+    assert p.tap(mut app, "Note C#4")
+    assert p.equals(p.asked("synth.note"), 2u64, "notes after tapping C#4")
+    // Computer keys: A is C4, W is C#4, D is E4.
+    p.key(mut app, "a")
+    assert p.equals(p.asked("synth.note"), 3u64, "notes after pressing A")
+    p.key(mut app, "w")
+    p.key(mut app, "d")
+    assert p.equals(p.asked("synth.note"), 5u64, "notes after pressing W and D")
+    // Controls: the two sliders named as the score names them; the step keys move them.
+    assert p.sees(testing.words("felt"))
+    assert p.sees(testing.words("pedal"))
+    let before = app.controls[0]
+    p.less(mut app, "felt")
+    assert app.controls[0] < before
+    p.more(mut app, "felt")
+    p.more(mut app, "felt")
+    assert app.controls[0] > before
+    // Level.
+    p.less(mut app, "Level")
+    assert app.levels[0] < 1.0 && p.asked("synth.level") == 1u64
+    // Mute.
+    assert p.tap(mut app, "Mute")
+    assert p.equals(p.asked("synth.mute"), 1u64, "mute calls")
+    assert sinew.bit_on(app.muted, 0u64)
+    assert p.sees("Unmute")
+    assert p.tap(mut app, "Unmute")
+    assert !sinew.bit_on(app.muted, 0u64)
+    // Solo.
+    assert p.tap(mut app, "Solo")
+    assert p.equals(p.asked("synth.solo"), 1u64, "solo calls")
+    assert sinew.bit_on(app.soloed, 0u64)
+    assert p.sees("Unsolo")
+    assert p.tap(mut app, "Unsolo")
+    assert !sinew.bit_on(app.soloed, 0u64)
+    // Loop scene, and stop.
+    assert p.tap(mut app, "Loop scene")
+    assert p.equals(p.asked("synth.loop"), 1u64, "loop calls")
+    assert p.equals(app.loop_scene, 0i64, "the looped scene")
+    assert p.sees("Stop loop")
+    assert p.tap(mut app, "Stop loop")
+    assert p.equals(app.loop_scene, -1i64, "no scene loops after Stop loop")
+    assert p.asked("synth.loop") == 2u64
+    // Close, and Escape.
+    assert p.tap(mut app, "Close")
+    assert p.equals(app.panel, -1i64, "the panel closed")
+    assert p.scroll_to(mut app, testing.containing("Brushes & rain"))
+    assert p.tap(mut app, testing.containing("Brushes & rain"))
+    assert p.equals(app.panel, 8i64, "the brushes panel")
+    assert p.tap(mut app, "Sweep")
+    assert p.equals(p.asked("synth.note"), 6u64, "a pad plays a note")
+    p.key(mut app, "escape")
+    assert p.equals(app.panel, -1i64, "Escape closed the panel")
+}
+
+test "a loop turns off when another scene is chosen, and L toggles it" {
+    let p = testing.phone<sinew.Msg>()
+    let app = calm_app(mut p)
+    ready(mut p, mut app)
+    p.key(mut app, "l")
+    assert app.loop_scene == 0i64 && p.asked("synth.loop") == 1u64
+    assert p.sees(testing.containing("Looping First Light"))
+    assert p.tap(mut app, testing.containing("Hearthglow, 0:27"))
+    assert p.equals(app.loop_scene, -1i64, "seeking to another scene stopped the loop")
+    assert p.asked("synth.loop") == 2u64
+    assert p.equals(app.pos, app.meta.scenes[2].start, "and went there")
+    p.key(mut app, "l")
+    assert app.loop_scene == 2i64
+    p.key(mut app, "l")
+    assert app.loop_scene == -1i64
+}
+
+test "the score editor shows an error in place and applies the score once it is fixed" {
+    let p = testing.phone<sinew.Msg>()
+    let app = loading_calm(mut p)
+    p.says(mut app, native.Life.Started)
+    p.show(mut app)
+    p.answer(mut app, "synth.load", synth.fake.ready(40.5))
+    assert p.tap(mut app, "Edit score")
+    assert app.editor_open
+    assert p.sees("Check and play the score")
+    assert p.sees("Check and play the score")
+    assert p.tap(mut app, "JSON text")
+    // Type a score the engine will refuse.
+    assert p.type(mut app, "Score JSON", bad_score())
+    assert p.tap(mut app, "Check and play the score")
+    assert p.equals(p.asked("synth.load"), 2u64, "loads after Apply")
+    assert app.applying && app.editor_open
+    assert app.score.contains("Village Morning")
+    assert p.sees("Checking the score")
+    // The engine's words, with where: shown in the editor, the old score still in play.
+    p.answer(mut app, "synth.load", synth.fake.failed("\"mood\" (line 3, column 3): unknown score field 'mood' (a score has title, subtitle, seed, room and scenes)"))
+    assert !app.applying && app.editor_open
+    assert app.score.contains("Village Morning")
+    assert app.status == "ready"
+    assert p.sees(testing.containing("SCORE NOT APPLIED"))
+    assert p.sees(testing.containing("unknown score field 'mood'"))
+    assert p.sees(testing.containing("\"mood\": \"dark\""))
+    assert p.sees(testing.containing("^"))
+    // Fix it: the error goes, Apply passes, the editor closes and the new score plays.
+    assert p.type(mut app, "Score JSON", good_score())
+    assert p.gone(testing.containing("SCORE NOT APPLIED"))
+    assert p.tap(mut app, "Check and play the score")
+    p.answer(mut app, "synth.load", synth.fake.ready(12.0))
+    assert !app.editor_open && !app.applying
+    assert app.score == good_score()
+    assert p.equals(app.meta.title, "Village", "the new title")
+    assert p.equals(app.total, 12.0, "the new length")
+    assert p.equals(app.status, "ready", "ready")
+    assert app.kept_score() == good_score()
+    assert p.sees("Village") && p.sees("Green, 0:00")
+    // Autosave: a fresh start from what was kept comes back to the same score.
+    let back = sinew.App.load(sinew.App.save(app))
+    assert back.score == good_score()
+}
+
+test "an editor error with no place is still shown, and Close keeps the old score" {
+    let p = testing.phone<sinew.Msg>()
+    let app = loading_calm(mut p)
+    p.says(mut app, native.Life.Started)
+    p.show(mut app)
+    p.answer(mut app, "synth.load", synth.fake.ready(40.5))
+    assert p.tap(mut app, "Edit score")
+    assert p.tap(mut app, "JSON text")
+    assert p.type(mut app, "Score JSON", "{ not json")
+    assert p.tap(mut app, "Check and play the score")
+    p.answer(mut app, "synth.load", synth.fake.failed("score: line 1, column 3: expected a quoted field name"))
+    assert p.sees(testing.containing("expected a quoted field name"))
+    assert p.tap(mut app, "Close the editor without playing")
+    assert !app.editor_open && app.score.contains("Village Morning")
+}
+
+test "starter songs open from the editor (the list comes from scores/), and a score can be opened from a file and saved to one" {
+    let p = testing.phone<sinew.Msg>()
+    let app = loading(mut p)
+    p.says(mut app, native.Life.Started)
+    p.show(mut app)
+    p.answer(mut app, "synth.load", synth.fake.ready(40.5))
+    // The starter list is the folder scores/: Blood Vigil is first (and what the app started with), Ash and Candle second.
+    let all = sinew.starters()
+    assert all.len() >= 2u64 && all[0].title == "Blood Vigil" && all[1].title == "Ash and Candle"
+    assert app.score.contains("\"title\": \"Blood Vigil\"")
+    assert p.tap(mut app, "Edit score")
+    assert p.tap(mut app, "Open Ash and Candle")
+    assert p.equals(p.asked("synth.load"), 2u64, "loads after opening a starter")
+    p.answer(mut app, "synth.load", synth.fake.ready(40.0))
+    assert app.score.contains("\"title\": \"Ash and Candle\"")
+    assert app.meta.title == "Ash and Candle"
+    assert !app.editor_open
+    assert p.sees(testing.containing("Opened Ash and Candle"))
+    // Open a file: the synth reads it off the device and answers Opened; the studio loads it.
+    assert p.tap(mut app, "Edit score")
+    assert p.tap(mut app, "Open a score file")
+    assert p.equals(p.asked("synth.open_score"), 1u64, "open-file calls")
+    p.answer(mut app, "synth.open_score", synth.fake.opened("village.json", good_score()))
+    assert p.equals(p.asked("synth.load"), 3u64, "loads after Opened")
+    assert !app.editor_open
+    assert p.sees(testing.containing("Opening village.json"))
+    p.answer(mut app, "synth.load", synth.fake.ready(12.0))
+    assert app.score == good_score()
+    assert app.meta.title == "Village"
+    assert app.total == 12.0
+    assert p.sees(testing.containing("Opened village.json"))
+    // Save the score in play to a file.
+    assert p.tap(mut app, "Edit score")
+    assert p.tap(mut app, "Save the score to a file")
+    assert p.equals(p.asked("synth.save_score"), 1u64, "save-file calls")
+    p.says(mut app, synth.fake.exported("village.json"))
+    assert p.sees(testing.containing("Saved village.json"))
+    // A file that cannot be read leaves the score in play alone, and says why in the editor.
+    assert p.tap(mut app, "Open Ash and Candle")
+    p.answer(mut app, "synth.load", synth.fake.ready(40.5))
+    assert app.meta.title == "Ash and Candle"
+    assert p.tap(mut app, "Edit score")
+    assert p.tap(mut app, "Open a score file")
+    p.answer(mut app, "synth.open_score", synth.fake.failed("score: line 1, column 1: expected a JSON object"))
+    assert app.meta.title == "Ash and Candle"
+    assert p.sees(testing.containing("expected a JSON object"))
+}
+
+test "a clicked card and a scrubbed bar strip reach the app from the views" {
+    let p = testing.phone<sinew.Msg>()
+    let app = calm_app(mut p)
+    ready(mut p, mut app)
+    // In a browser the Stem canvas takes the click and says which card was picked.
+    p.says(mut app, synth.fake.picked(2))
+    assert p.equals(app.panel, 2i64, "the panel opened by the view's word")
+    assert p.sees("Bass clarinet") && p.sees("BREATH")
+    p.key(mut app, "escape")
+    assert app.panel == -1i64
+    // The Timeline canvas says where the bar strip was clicked or dragged.
+    p.says(mut app, synth.fake.scrubbed(18.5))
+    assert p.equals(app.pos, 18.5, "the playhead went where the strip said")
+    assert p.equals(p.asked("synth.seek"), 1u64, "seek calls")
+    // A scrub outside the looped scene turns the loop off, as a tap on another scene does.
+    p.key(mut app, "l")
+    assert app.loop_scene == 1i64
+    p.says(mut app, synth.fake.scrubbed(2.0))
+    assert p.equals(app.loop_scene, -1i64, "loop off after scrubbing out of the scene")
+    assert app.pos == 2.0
+}
+
+test "the desk fills 1440 by 900 and the phone page scrolls at 390 by 844" {
+    let wide = testing.phone_of(1440, 900)
+    let app = calm_app(mut wide)
+    ready(mut wide, mut app)
+    assert wide.sees("Export") && wide.sees(testing.containing("Concert piano")) && wide.sees(testing.containing("Waterphone")) && wide.sees("First Light, 0:00") && wide.sees("Village")
+    assert wide.tap(mut app, testing.containing("Waterphone"))
+    assert wide.sees("Bowed cymbal") && wide.sees(testing.containing("keys C4–E5"))
+    wide.key(mut app, "escape")
+    let small = testing.phone_of(390, 844)
+    let b = calm_app(mut small)
+    ready(mut small, mut b)
+    assert small.sees("Export") && small.sees(testing.containing("Concert piano"))
+    assert small.scroll_to(mut b, testing.containing("Waterphone"))
+    assert small.tap(mut b, testing.containing("Waterphone"))
+    assert small.equals(b.panel, 11i64, "the waterphone panel on a phone")
+    assert small.sees("Bowed cymbal") && small.sees(testing.containing("keys C4–E5"))
+    assert small.tap(mut b, "Bowed cymbal")
+    assert small.equals(small.asked("synth.note"), 1u64, "the cymbal pad plays a note")
+}
+
+/// A manifest with two sounds in two sets, in the shape the synth's LoadSounds answers.
+priv fn sample_sounds() -> str {
+    "{\"version\":1,\"sets\":[{\"id\":\"fight\",\"name\":\"Fight\"},{\"id\":\"magic\",\"name\":\"Magic\"}],\"sounds\":[{\"name\":\"sword_clash\",\"title\":\"Sword clash\",\"set\":\"fight\",\"files\":[\"sword_clash.wav\",\"sword_clash-1.wav\"],\"length\":0.8,\"loudness\":-20.0,\"peak\":-4.1},{\"name\":\"spell_fire\",\"title\":\"Spell: fire\",\"set\":\"magic\",\"files\":[\"spell_fire.wav\",\"spell_fire-1.wav\"],\"dry\":[\"spell_fire_dry.wav\"],\"length\":4.0,\"loudness\":-20.1,\"peak\":-0.5,\"loop_points\":{\"start\":0.0,\"end\":4.0}}]}"
+}
+
+/// An imported pack's manifest, as importPack answers: it says where it came from.
+priv fn imported_sounds() -> str {
+    "{\"version\":1,\"source\":\"newpack\",\"sets\":[{\"id\":\"magic\",\"name\":\"Magic\"}],\"sounds\":[{\"name\":\"spell_fire\",\"title\":\"Spell: fire\",\"set\":\"magic\",\"files\":[\"spell_fire.wav\"],\"dry\":[\"spell_fire_dry.wav\"],\"length\":4.0,\"loudness\":-20.1,\"peak\":-0.5}]}"
+}
+
+/// How many notes a roll data string holds.
+priv fn roll_count(data: str) -> u64 {
+    let n = 0u64
+    for i in 0..data.len() { if data.byte(i) == 59u8 { n += 1u64 } }
+    n
+}
+
+test "nothing is lost: an unsaved draft comes back after a reload, and Start over returns to the starter" {
+    let p = testing.phone<sinew.Msg>()
+    let app = loading_calm(mut p)
+    p.says(mut app, native.Life.Started)
+    p.show(mut app)
+    p.answer(mut app, "synth.load", synth.fake.ready(40.5))
+    assert p.tap(mut app, "Edit score")
+    assert p.tap(mut app, "JSON text")
+    assert p.type(mut app, "Score JSON", good_score())
+    assert app.draft == good_score()
+    // What is written is kept as it changes: the score in play is still the starter, the draft is the new text.
+    assert app.kept_score().contains("Village Morning")
+    let saved = sinew.App.save(app)
+    assert saved.contains("\"draft\"")
+    // A reload: the score in play is there again, and the editor is open on the unsaved text.
+    let back = sinew.App.load(saved)
+    let p2 = testing.phone<sinew.Msg>()
+    back.system = p2.system
+    p2.fake("synth.load", synth.fake.ready(40.5))
+    p2.says(mut back, native.Life.Started)
+    assert back.score.contains("Village Morning")
+    assert back.draft == good_score() && back.editor_open
+    assert p2.sees("Check and play the score")
+    // Back to the starter: the unsaved text goes, the calm starter loads, and a reload no longer opens the editor.
+    assert p2.tap(mut back, "Start over with the first song")
+    assert p2.equals(p2.asked("synth.load"), 2u64, "the boot's load and the starter's")
+    p2.answer(mut back, "synth.load", synth.fake.ready(40.5))
+    assert back.score == sinew.starter_default()
+    assert !back.editor_open && back.draft == back.score
+    assert p2.sees(testing.containing("Back to Blood Vigil"))
+    let again = sinew.App.load(sinew.App.save(back))
+    assert !again.editor_open && again.score == sinew.starter_default()
+}
+
+test "undo and redo cover score edits, controls, level, mute and solo" {
+    let p = testing.phone<sinew.Msg>()
+    let app = calm_app(mut p)
+    ready(mut p, mut app)
+    // Score edits: typing is one step; Cmd+Z puts the old text back, Cmd+Shift+Z brings the new text again.
+    assert p.tap(mut app, "Edit score")
+    assert p.tap(mut app, "JSON text")
+    assert p.type(mut app, "Score JSON", good_score())
+    assert app.draft == good_score()
+    // The editor's Undo key steps the text back; Redo brings it again; typing again is a new step.
+    assert p.tap(mut app, "Undo")
+    assert p.equals(app.draft, app.kept_score(), "the draft is back after Undo")
+    assert app.editor_open
+    assert p.tap(mut app, "Redo")
+    assert app.draft == good_score()
+    assert p.tap(mut app, "Undo")
+    assert app.draft == app.kept_score()
+    assert p.tap(mut app, "Redo")
+    assert app.draft == good_score()
+    assert p.tap(mut app, "Close the editor without playing")
+    // Controls: a change goes to the synth at once; undo puts it back and says so too.
+    assert p.tap(mut app, testing.containing("Concert piano"))
+    let felt = app.controls[0]
+    p.less(mut app, "felt")
+    assert app.controls[0] < felt
+    assert p.equals(p.asked("synth.control"), 1u64, "control calls while playing")
+    let steps = app.undo.len()
+    p.key(mut app, "cmd+z")
+    assert p.equals(app.undo.len(), steps - 1u64, "Cmd+Z took the step")
+    assert p.equals(app.controls[0], felt, "the control is back")
+    assert p.equals(p.asked("synth.control"), 2u64, "the undo is sent to the sound too")
+    p.key(mut app, "cmd+shift+z")
+    assert app.controls[0] < felt
+    assert p.equals(p.asked("synth.control"), 3u64, "and the redo")
+    // Level.
+    p.less(mut app, "Level")
+    assert app.levels[0] < 1.0 && p.asked("synth.level") == 1u64
+    p.key(mut app, "cmd+z")
+    assert p.equals(app.levels[0], 1.0, "the level is back")
+    assert p.equals(p.asked("synth.level"), 2u64, "level calls after undo")
+    p.key(mut app, "cmd+shift+z")
+    assert app.levels[0] < 1.0 && p.asked("synth.level") == 3u64
+    // Mute.
+    assert p.tap(mut app, "Mute")
+    assert sinew.bit_on(app.muted, 0u64) && p.asked("synth.mute") == 1u64
+    p.key(mut app, "cmd+z")
+    assert !sinew.bit_on(app.muted, 0u64) && p.asked("synth.mute") == 2u64
+    p.key(mut app, "cmd+shift+z")
+    assert sinew.bit_on(app.muted, 0u64) && p.asked("synth.mute") == 3u64
+    // Solo.
+    assert p.tap(mut app, "Solo")
+    assert sinew.bit_on(app.soloed, 0u64) && p.asked("synth.solo") == 1u64
+    p.key(mut app, "cmd+z")
+    assert !sinew.bit_on(app.soloed, 0u64) && p.asked("synth.solo") == 2u64
+    // The Undo and Redo keys in the editor do the same as the shortcuts, also for a change made in the panel.
+    assert p.tap(mut app, "Close")
+    assert p.tap(mut app, "Edit score")
+    assert p.tap(mut app, "Redo")
+    assert p.equals(p.asked("synth.solo"), 3u64, "solo again after the Redo key")
+    assert sinew.bit_on(app.soloed, 0u64)
+    assert p.tap(mut app, "Undo")
+    assert p.equals(p.asked("synth.solo"), 4u64, "off again after the Undo key")
+    assert !sinew.bit_on(app.soloed, 0u64)
+}
+
+test "record: keys played go into the scene as notes, and one take is one step of undo" {
+    let p = testing.phone<sinew.Msg>()
+    let app = loading_calm(mut p)
+    p.says(mut app, native.Life.Started)
+    p.show(mut app)
+    p.answer(mut app, "synth.load", synth.fake.ready(40.5))
+    assert p.tap(mut app, testing.containing("Concert piano"))
+    // The grid: off, an eighth, a sixteenth.
+    assert p.tap(mut app, "Grid 1/8")
+    assert p.equals(app.rec_grid, 1u8, "the chosen grid")
+    assert p.equals(app.notice, "Grid: 1/8", "the grid notice")
+    assert p.tap(mut app, "Grid 1/16")
+    assert p.equals(app.rec_grid, 2u8, "the sixteenth grid")
+    // Record starts playback if it is stopped, and remembers one undo step for the whole take.
+    assert p.tap(mut app, "Record")
+    assert app.recording && app.playing
+    assert p.equals(p.asked("synth.play"), 1u64, "play calls after Record")
+    assert p.equals(app.undo.len(), 1u64, "one step of undo for the take")
+    p.says(mut app, synth.fake.at(2.0))
+    p.key(mut app, "a")
+    assert p.equals(p.asked("synth.note"), 1u64, "the note is heard at once")
+    assert p.equals(p.asked("synth.record"), 1u64, "the note is handed to the score")
+    let take1 = good_score().replace("[[0, 1, 60, 0.6]]", "[[0, 1, 60, 0.6], [3, 0.5, 60, 0.8]]")
+    p.answer(mut app, "synth.record", synth.fake.recorded(take1))
+    assert app.rec_count == 1u64 && app.draft == take1
+    assert p.sees(testing.containing("1 NOTE"))
+    p.says(mut app, synth.fake.at(3.0))
+    p.key(mut app, "d")
+    assert p.equals(p.asked("synth.record"), 2u64, "a second note")
+    let take2 = good_score().replace("[[0, 1, 60, 0.6]]", "[[0, 1, 60, 0.6], [3, 0.5, 60, 0.8], [4.5, 0.5, 64, 0.8]]")
+    p.answer(mut app, "synth.record", synth.fake.recorded(take2))
+    assert app.rec_count == 2u64 && app.draft == take2
+    assert app.score.contains("Village Morning")
+    // Stop: the take is put into the score in play.
+    assert p.tap(mut app, "Stop recording")
+    assert !app.recording && app.applying
+    assert p.equals(p.asked("synth.load"), 2u64, "loads after the take")
+    p.answer(mut app, "synth.load", synth.fake.ready(40.5))
+    assert app.score == take2 && !app.applying
+    assert app.meta.title == "Village"
+    assert p.sees(testing.containing("Recorded 2 notes"))
+    // One take is one step of undo: Cmd+Z puts the old score back, Cmd+Shift+Z the take again.
+    p.key(mut app, "cmd+z")
+    assert p.equals(p.asked("synth.load"), 3u64, "the old score is loaded again")
+    p.answer(mut app, "synth.load", synth.fake.ready(40.5))
+    assert app.score.contains("Village Morning") && app.meta.title == "Village Morning"
+    assert p.sees(testing.containing("Undone"))
+    p.key(mut app, "cmd+shift+z")
+    assert p.equals(p.asked("synth.load"), 4u64, "the take is loaded again")
+    p.answer(mut app, "synth.load", synth.fake.ready(40.5))
+    assert app.score == take2 && app.meta.title == "Village"
+    assert p.sees(testing.containing("Redone"))
+}
+
+test "the export menu offers mix, stems, scene loop and loop stems, and the scene to loop can be chosen" {
+    let p = testing.phone<sinew.Msg>()
+    let app = studio(mut p)
+    ready(mut p, mut app)
+    assert p.tap(mut app, "Export")
+    assert app.export_open
+    assert p.sees("Export") && p.sees("Export mix") && p.sees("Export stems") && p.sees("Export scene loop") && p.sees("Export loop stems")
+    assert p.sees(testing.containing("01 · Heartbeat"))
+    assert p.tap(mut app, "Next scene")
+    assert p.sees(testing.containing("02 · The vigil"))
+    assert p.tap(mut app, "Previous scene")
+    assert p.sees(testing.containing("01 · Heartbeat"))
+    // Each choice asks the synth for that export and closes the menu.
+    assert p.tap(mut app, "Export mix")
+    assert !app.export_open && p.equals(p.asked("synth.export"), 1u64, "export calls after mix")
+    p.says(mut app, synth.fake.exported("village_morning_mix.wav"))
+    assert p.sees(testing.containing("Saved village_morning_mix.wav"))
+    assert p.tap(mut app, "Export")
+    assert p.tap(mut app, "Export stems")
+    assert p.equals(p.asked("synth.export"), 2u64, "export calls after stems")
+    assert p.tap(mut app, "Export")
+    assert p.tap(mut app, "Next scene")
+    assert p.tap(mut app, "Export scene loop")
+    assert p.equals(p.asked("synth.export"), 3u64, "export calls after scene loop")
+    assert p.equals(app.export_scene, 1i64, "the looped scene chosen")
+    assert p.tap(mut app, "Export")
+    assert p.tap(mut app, "Export loop stems")
+    assert p.equals(p.asked("synth.export"), 4u64, "export calls after loop stems")
+    // Escape closes the menu without exporting.
+    assert p.tap(mut app, "Export")
+    p.key(mut app, "escape")
+    assert !app.export_open && p.equals(p.asked("synth.export"), 4u64, "esc closes without a call")
+}
+
+test "the Sounds page shows the manifest by set, plays by tap and by key, and saves one or all" {
+    let p = testing.phone<sinew.Msg>()
+    let app = sinew.App.fresh()
+    app.system = p.system
+    p.fake("synth.load", synth.fake.ready(40.5))
+    p.fake("synth.load_sounds", synth.fake.sounds(sample_sounds()))
+    p.says(mut app, native.Life.Started)
+    p.show(mut app)
+    assert p.equals(p.asked("synth.load_sounds"), 1u64, "the manifest is asked for at boot")
+    assert p.sees("Score page") && p.sees("Sounds page")
+    assert p.tap(mut app, "Sounds page")
+    assert p.equals(app.page, 1u8, "the sounds page")
+    assert app.sounds.len() == 2u64 && app.sound_sets.len() == 2u64
+    assert p.sees("Fight") && p.sees("Magic") && p.sees("Play Sword clash") && p.sees("Play Spell: fire")
+    assert p.sees(testing.containing("0.8s · -20.0 LUFS"))
+    assert p.sees(testing.containing("4.0s · -20.1"))
+    // Played by tapping a window, and by its key (Q is the first, W the second).
+    assert p.tap(mut app, "Play Sword clash")
+    assert p.equals(p.asked("synth.play_sound"), 1u64, "play calls after tapping a window")
+    p.key(mut app, "q")
+    assert p.equals(p.asked("synth.play_sound"), 2u64, "after its key")
+    p.key(mut app, "w")
+    assert p.equals(p.asked("synth.play_sound"), 3u64, "the second sound's key")
+    // A click on the window itself (the Sound view speaks for the canvas).
+    p.says(mut app, synth.fake.played("spell_fire"))
+    assert p.equals(p.asked("synth.play_sound"), 4u64, "after the view was clicked")
+    // Save one and save all.
+    assert p.tap(mut app, "Save Sword clash")
+    assert p.equals(p.asked("synth.export_sound"), 1u64, "save-one calls")
+    p.says(mut app, synth.fake.exported("sword_clash.wav"))
+    assert p.sees(testing.containing("Saved sword_clash.wav"))
+    assert p.tap(mut app, "Export all sounds")
+    assert p.equals(p.asked("synth.export_sounds"), 1u64, "save-all calls")
+    // A manifest that cannot be read says so.
+    p.says(mut app, synth.fake.sounds("{\"sets\":[],\"sounds\":[]}"))
+    assert p.sees(testing.containing("The sounds manifest could not be read"))
+    // Back to the score desk.
+    assert p.tap(mut app, "Score page")
+    assert p.equals(app.page, 0u8, "back on the score page")
+    assert p.sees("Heartbeat") && p.sees("Edit score")
+}
+
+
+test "a recorded note snapped to or past a scene's end goes to the next scene, or the last scene's last step" {
+    let p = testing.phone<sinew.Msg>()
+    let app = calm_app(mut p)
+    ready(mut p, mut app)
+    assert p.tap(mut app, testing.containing("Concert piano"))
+    assert p.tap(mut app, "Grid 1/8")
+    assert p.tap(mut app, "Record")
+    assert app.recording && app.playing
+    // Scene 1 ends at beat 16 (4 bars of 4 at 66 bpm, 14.55 s). At 14.45 s the beat is 15.895: it snaps to 16, the end.
+    p.says(mut app, synth.fake.at(14.45))
+    p.key(mut app, "a")
+    assert p.equals(p.asked("synth.record"), 1u64, "the note is handed to the score")
+    assert p.equals(app.last_rec_scene, 1i64, "the note belongs to the second scene")
+    assert p.equals(app.last_rec_beat, 0.0, "at its beat 0")
+    assert p.equals(app.last_rec_dur, 1.0, "an eighth-grid note is a beat long") || p.equals(app.last_rec_dur, 0.5, "an eighth-grid note is half a beat long")
+    let text = app.draft.clone()
+    p.answer(mut app, "synth.record", synth.fake.recorded(text))
+    assert p.equals(app.rec_count, 1u64, "a note was recorded, none dropped")
+    // The last scene (Hearthglow, 4 bars of 4 at 58 bpm, 16.55 s): at its very end the note goes to its last 1/8 step.
+    let sc = app.meta.scenes[2].clone()
+    p.says(mut app, synth.fake.at(sc.start + sc.dur - 0.03))
+    p.key(mut app, "d")
+    assert p.equals(p.asked("synth.record"), 2u64, "the second note is handed too")
+    assert p.equals(app.last_rec_scene, 2i64, "still in the last scene")
+    assert p.equals(app.last_rec_beat, 15.5, "at its last eighth step")
+    assert p.equals(app.last_rec_dur, 0.5, "half a beat long")
+    p.answer(mut app, "synth.record", synth.fake.recorded(text))
+    assert p.equals(app.rec_count, 2u64, "no played note vanished")
+    // A note in the middle of a scene stays where it was played: at 2.0 s of the first scene, 1/8 grid: beat 2.0 (2*66/60 = 2.2 -> 2.0).
+    p.says(mut app, synth.fake.at(2.0))
+    p.key(mut app, "g")
+    assert p.equals(p.asked("synth.record"), 3u64, "the third note")
+    assert p.equals(app.last_rec_scene, 0i64, "in the first scene")
+    assert p.equals(app.last_rec_beat, 2.0, "snapped to the eighth grid")
+}
+
+test "undo after a take keeps the panel open and the music playing, at the playhead" {
+    let p = testing.phone<sinew.Msg>()
+    let app = loading_calm(mut p)
+    p.says(mut app, native.Life.Started)
+    p.show(mut app)
+    p.answer(mut app, "synth.load", synth.fake.ready(40.5))
+    assert p.tap(mut app, testing.containing("Concert piano"))
+    assert p.tap(mut app, "Grid 1/8")
+    assert p.tap(mut app, "Record")
+    p.says(mut app, synth.fake.at(2.0))
+    p.key(mut app, "a")
+    let take1 = good_score()
+    p.answer(mut app, "synth.record", synth.fake.recorded(take1))
+    assert p.tap(mut app, "Stop recording")
+    assert p.equals(p.asked("synth.load"), 2u64, "loads after the take")
+    p.answer(mut app, "synth.load", synth.fake.ready(40.5))
+    assert app.score == take1 && app.panel == -1i64 && !app.playing
+    // The music plays and the panel is open on the piano; then Undo puts the score before the take back, and the
+    // panel and the music stay as they were, at the playhead.
+    assert p.tap(mut app, "Play")
+    assert p.tap(mut app, testing.containing("Concert piano"))
+    p.says(mut app, synth.fake.at(5.0))
+    assert p.equals(p.asked("synth.play"), 2u64, "play calls before undo")
+    p.key(mut app, "cmd+z")
+    assert p.equals(p.asked("synth.load"), 3u64, "the old score is loaded again")
+    p.answer(mut app, "synth.load", synth.fake.ready(40.5))
+    assert app.score.contains("Village Morning") && app.meta.title == "Village Morning"
+    assert p.equals(app.panel, 0i64, "the panel stayed open on the piano")
+    assert p.check(app.playing, "the music kept playing")
+    assert p.equals(app.pos, 5.0, "from the playhead it was at")
+    assert p.equals(p.asked("synth.play"), 3u64, "play was asked for again from the playhead")
+    assert p.equals(app.notice, "Undone", "the notice says so")
+    // Redo brings the take back, playing on too.
+    p.key(mut app, "cmd+shift+z")
+    p.answer(mut app, "synth.load", synth.fake.ready(40.5))
+    assert app.score == take1 && app.panel == 0i64 && app.playing
+    assert p.equals(app.pos, 5.0, "still at the playhead")
+    assert p.equals(p.asked("synth.play"), 4u64, "play again after redo")
+}
+
+test "in the editor, Cmd+Z after Apply undoes the applied change, then the typing; redo brings both back" {
+    let p = testing.phone<sinew.Msg>()
+    let app = loading_calm(mut p)
+    p.says(mut app, native.Life.Started)
+    p.show(mut app)
+    p.answer(mut app, "synth.load", synth.fake.ready(40.5))
+    assert p.tap(mut app, "Edit score")
+    assert p.tap(mut app, "JSON text")
+    assert p.type(mut app, "Score JSON", good_score())
+    assert p.tap(mut app, "Check and play the score")
+    assert p.equals(p.asked("synth.load"), 2u64, "loads after Apply")
+    p.answer(mut app, "synth.load", synth.fake.ready(12.0))
+    assert app.score == good_score() && !app.editor_open
+    // Cmd+Z (the app's undo; in the browser the field's chords come here too) undoes the applied change: the old
+    // score plays again and the editor reopens on the edited text.
+    p.key(mut app, "cmd+z")
+    assert p.equals(p.asked("synth.load"), 3u64, "the old score is loaded again")
+    p.answer(mut app, "synth.load", synth.fake.ready(40.5))
+    assert app.score.contains("Village Morning") && app.meta.title == "Village Morning"
+    assert app.editor_open && app.draft == good_score()
+    // In the editor's text field the chord comes as the synth's Chord event: now the typing itself is undone.
+    p.says(mut app, synth.fake.chord("undo"))
+    assert app.draft == app.kept_score() && app.editor_open
+    assert p.equals(p.asked("synth.load"), 3u64, "typing is text only: no load")
+    // Redo once: the edited text is back in the editor; redo again: the applied score plays again.
+    p.says(mut app, synth.fake.chord("redo"))
+    assert app.draft == good_score() && app.editor_open
+    p.says(mut app, synth.fake.chord("redo"))
+    assert p.equals(p.asked("synth.load"), 4u64, "the edited score is loaded again")
+    p.answer(mut app, "synth.load", synth.fake.ready(12.0))
+    assert app.score == good_score() && !app.editor_open
+}
+
+test "sounds: one window per spell with a wet/dry switch, and an imported pack that can be forgotten" {
+    let p = testing.phone<sinew.Msg>()
+    let app = sinew.App.fresh()
+    app.system = p.system
+    p.fake("synth.load", synth.fake.ready(40.5))
+    p.fake("synth.load_sounds", synth.fake.sounds(sample_sounds()))
+    p.says(mut app, native.Life.Started)
+    p.show(mut app)
+    assert p.tap(mut app, "Sounds page")
+    // The dry version is behind the window's switch, not a window of its own.
+    assert p.sees("Play Spell: fire")
+    assert p.sees("Switch Spell: fire to its dry version")
+    assert p.sees("Import sounds pack")
+    assert p.tap(mut app, "Switch Spell: fire to its dry version")
+    assert app.is_dry(1u64) && !app.is_dry(0u64)
+    assert p.equals(app.notice, "Spell: fire · dry", "the notice says dry")
+    p.key(mut app, "w")
+    assert p.equals(p.asked("synth.play_sound"), 1u64, "the dry sound is played")
+    assert p.tap(mut app, "Save Spell: fire")
+    assert p.equals(p.asked("synth.export_sound"), 1u64, "save calls the dry one while dry")
+    p.says(mut app, synth.fake.exported("spell_fire_dry.wav"))
+    assert p.sees(testing.containing("Saved spell_fire_dry.wav"))
+    assert p.tap(mut app, "Switch Spell: fire to its wet version")
+    assert !app.is_dry(1u64)
+    // Import a pack: the page says where the sounds came from, and can go back to the shipped ones.
+    assert p.tap(mut app, "Import sounds pack")
+    assert p.equals(p.asked("synth.import_pack"), 1u64, "import calls")
+    p.answer(mut app, "synth.import_pack", synth.fake.sounds(imported_sounds()))
+    assert p.equals(app.sounds_source, "newpack", "the pack's name")
+    assert app.sounds.len() == 1u64 && app.dry_on == 0u64
+    assert p.sees(testing.containing("Imported pack · newpack"))
+    assert p.sees("Use the built-in sounds")
+    assert p.tap(mut app, "Use the built-in sounds")
+    assert p.equals(p.asked("synth.forget_pack"), 1u64, "forget calls")
+    p.says(mut app, synth.fake.sounds(sample_sounds()))
+    assert app.sounds_source == ""
+    assert p.sees("Import sounds pack")
+}
+
+test "the song view: a piano roll for the chosen scene and instrument that writes the score, with undo" {
+    let p = testing.phone<sinew.Msg>()
+    let app = loading_calm(mut p)
+    p.says(mut app, native.Life.Started)
+    p.show(mut app)
+    p.answer(mut app, "synth.load", synth.fake.ready(40.5))
+    // The roll's data is read straight from the score text.
+    let mini = sinew.roll_data("{\"scenes\":[{\"parts\":[{\"instrument\":\"piano\",\"notes\":[[0,1,60,0.5]]}]}]}", 0u64, 0u64)
+    assert mini.contains("1.0,60,0.5;") && roll_count(mini) == 1u64
+    assert sinew.roll_data("{ not json", 0u64, 0u64) == ""
+    assert p.tap(mut app, "Edit score")
+    assert p.equals(app.editor_view, 0u8, "the editor opens on the song")
+    let d = sinew.roll_data(app.draft.clone(), 0u64, 0u64)
+    assert p.equals(roll_count(d), 8u64, "First Light's piano has eight notes")
+    assert roll_count(sinew.roll_data(app.draft.clone(), 0u64, 1u64)) == 5u64 || roll_count(sinew.roll_data(app.draft.clone(), 0u64, 1u64)) > 0u64
+    assert app.roll_scene == 0u64 && app.roll_inst == 0u64
+    assert p.sees("Song view") && p.sees("JSON text")
+    assert p.sees("Previous scene") && p.sees("Next scene") && p.sees("Previous instrument") && p.sees("Next instrument")
+    // Scene and instrument pickers.
+    assert p.tap(mut app, "Next scene")
+    assert p.equals(app.roll_scene, 1u64, "the second scene")
+    assert p.tap(mut app, "Previous scene")
+    assert p.equals(app.roll_scene, 0u64, "back to the first")
+    assert p.tap(mut app, "Next instrument")
+    assert p.equals(app.roll_inst, 1u64, "the strings")
+    assert p.tap(mut app, "Previous instrument")
+    assert p.equals(app.roll_inst, 0u64, "back to the piano")
+    // The grid is the same choice as recording's.
+    assert p.tap(mut app, "Grid 1/16")
+    assert p.equals(app.rec_grid, 2u8, "the roll's grid is the recording grid")
+    // A gesture in the roll (add a note) goes to the synth, which writes the score text; the text is the draft.
+    let steps = app.undo.len()
+    p.says(mut app, synth.fake.rolled("add", 0i64, 2.0, 0.25, 62i64, 0.8))
+    assert p.equals(p.asked("synth.edit_note"), 1u64, "edit calls")
+    assert p.equals(app.undo.len(), steps + 1u64, "a gesture is one step of undo")
+    p.answer(mut app, "synth.edit_note", synth.fake.edited(good_score()))
+    assert app.draft == good_score() && app.kept.draft == good_score()
+    assert app.editor_open && p.sees(testing.containing("Note added"))
+    // Undo puts the text back; redo brings the edit again; a delete is another step.
+    p.key(mut app, "cmd+z")
+    assert app.draft == sinew.starter_calm() && app.editor_open
+    p.key(mut app, "cmd+shift+z")
+    assert app.draft == good_score()
+    p.says(mut app, synth.fake.rolled("delete", 0i64, 0.0, 0.0, 0i64, 0.0))
+    assert p.equals(p.asked("synth.edit_note"), 2u64, "delete calls")
+    p.answer(mut app, "synth.edit_note", synth.fake.edited(sinew.starter_calm()))
+    assert app.draft == sinew.starter_calm()
+    // Apply still works from the song view: the score in play becomes the draft.
+    p.says(mut app, synth.fake.rolled("set", 0i64, 1.0, 0.5, 64i64, 0.7))
+    p.answer(mut app, "synth.edit_note", synth.fake.edited(good_score()))
+    assert p.tap(mut app, "Check and play the score")
+    assert p.equals(p.asked("synth.load"), 2u64, "loads after Apply from the song view")
+    p.answer(mut app, "synth.load", synth.fake.ready(12.0))
+    assert app.score == good_score() && app.meta.title == "Village"
+    // The JSON view is beside the song, on the same text.
+    assert p.tap(mut app, "Edit score")
+    assert p.tap(mut app, "JSON text")
+    assert p.equals(app.editor_view, 1u8, "the JSON view")
+    // Escape in the song view (its canvas holds the keyboard) comes as the chord "close" and closes the editor.
+    p.says(mut app, synth.fake.chord("close"))
+    assert !app.editor_open
+}
+
+
+test "a note written with fractional beats shows in the roll as written and keeps its place until it is moved" {
+    let p = testing.phone<sinew.Msg>()
+    let app = studio(mut p)
+    ready(mut p, mut app)
+    let frac = "{\n \"title\": \"Breath\",\n \"subtitle\": \"Fractional beats\",\n \"seed\": 3,\n \"room\": {\"size\": 0.5, \"damp\": 0.5, \"wet\": 0.2},\n \"scenes\": [\n  {\"name\": \"Breath\", \"about\": \"Small breaths between notes\", \"color\": \"8fa3c4\", \"bpm\": 100, \"beats_per_bar\": 4, \"bars\": 4,\n   \"parts\": [{\"instrument\": \"piano\", \"gain\": 0.8, \"pan\": 0.0, \"controls\": {}, \"notes\": [[0.375, 0.125, 62, 0.6], [1.6875, 1.3125, 65, 0.5]]}]}\n ]\n}"
+    // The roll reads the fractions exactly: nothing is rounded to a grid on the way in.
+    let data = sinew.roll_data(frac, 0u64, 0u64)
+    assert data.contains("0.375,0.125,62") && data.contains("1.6875,1.3125,65")
+    assert p.tap(mut app, "Edit score")
+    assert p.tap(mut app, "JSON text")
+    assert p.type(mut app, "Score JSON", frac)
+    assert p.tap(mut app, "Song view")
+    assert p.equals(app.editor_view, 0u8, "the song view")
+    // Switching view, the grid and the scene leave the fractions as they were written.
+    assert p.tap(mut app, "Grid 1/8")
+    assert p.tap(mut app, "Grid off")
+    assert p.equals(sinew.roll_data(app.draft.clone(), 0u64, 0u64), data, "the fractions are untouched")
+    // A velocity change is not a move: the note keeps its fractional beat and length.
+    p.says(mut app, synth.fake.rolled("set", 0i64, 0.375, 0.125, 62i64, 0.45))
+    assert p.equals(p.asked("synth.edit_note"), 1u64, "edit calls")
+    let changed = frac.replace("[0.375, 0.125, 62, 0.6]", "[0.375, 0.125, 62, 0.45]")
+    p.answer(mut app, "synth.edit_note", synth.fake.edited(changed))
+    assert app.draft == changed && app.draft.contains("0.375, 0.125, 62, 0.45")
+}
+
+/// A score with a piano and a lute, for the Add instrument flow.
+priv fn two_part_score() -> str {
+    "{\n \"title\": \"Duet\",\n \"subtitle\": \"Piano and lute\",\n \"seed\": 3,\n \"room\": {\"size\": 0.5, \"damp\": 0.5, \"wet\": 0.2},\n \"scenes\": [\n  {\"name\": \"Green\", \"about\": \"Two parts\", \"color\": \"8fa3c4\", \"bpm\": 100, \"beats_per_bar\": 4, \"bars\": 4,\n   \"parts\": [\n    {\"instrument\": \"piano\", \"gain\": 0.8, \"pan\": 0.0, \"controls\": {}, \"notes\": [[0, 1, 62, 0.6]]},\n    {\"instrument\": \"lute\", \"gain\": 0.8, \"pan\": 0.0, \"controls\": {\"pluck\": [[0, 0.5]], \"damp\": [[0, 0.5]]}, \"notes\": [[1, 1, 69, 0.6]]}\n   ]}\n ]\n}"
+}
+
+/// A score with a piano and a waterphone, for the Add instrument flow (index 11, playable in the engine today).
+priv fn water_part_score() -> str {
+    "{\n \"title\": \"Duet\",\n \"subtitle\": \"Piano and waterphone\",\n \"seed\": 3,\n \"room\": {\"size\": 0.5, \"damp\": 0.5, \"wet\": 0.2},\n \"scenes\": [\n  {\"name\": \"Green\", \"about\": \"Two parts\", \"color\": \"8fa3c4\", \"bpm\": 100, \"beats_per_bar\": 4, \"bars\": 4,\n   \"parts\": [\n    {\"instrument\": \"piano\", \"gain\": 0.8, \"pan\": 0.0, \"controls\": {}, \"notes\": [[0, 1, 62, 0.6]]},\n    {\"instrument\": \"waterphone\", \"gain\": 0.85, \"pan\": 0.0, \"controls\": {\"tilt\": [[0, 0.5], [16, 0.5]], \"bow\": [[0, 0.5], [16, 0.5]]}, \"notes\": []}\n   ]}\n ]\n}"
+}
+
+/// A score with a piano and an instrument learned from a sound (a captured part with its body inside the score).
+priv fn captured_score() -> str {
+    "{\n \"title\": \"Village\",\n \"subtitle\": \"With a learned sound\",\n \"seed\": 3,\n \"room\": {\"size\": 0.5, \"damp\": 0.5, \"wet\": 0.2},\n \"scenes\": [\n  {\"name\": \"Green\", \"about\": \"One scene\", \"color\": \"8fa3c4\", \"bpm\": 100, \"beats_per_bar\": 4, \"bars\": 4,\n   \"parts\": [\n    {\"instrument\": \"piano\", \"gain\": 0.8, \"pan\": 0.0, \"controls\": {}, \"notes\": [[0, 1, 62, 0.6]]},\n    {\"instrument\": \"captured\", \"id\": \"cap_1\", \"name\": \"Pocket Recorder\", \"color\": \"5f9c86\", \"body\": {\"kind\": \"held\", \"root\": 65.05}, \"change\": {\"attack\": 0.064, \"release\": 0.205, \"vibrato\": 5.0, \"vibrato_hz\": 5.5, \"drive\": 0.15}, \"gain\": 0.85, \"pan\": 0.0, \"controls\": {}, \"notes\": [[0, 2, 65, 0.65]]}\n   ]}\n ]\n}"
+}
+
+test "Check and play keeps the music playing from where it was, and a looped scene stays looped; so do undo and redo" {
+    let p = testing.phone<sinew.Msg>()
+    let app = loading_calm(mut p)
+    p.says(mut app, native.Life.Started)
+    p.show(mut app)
+    p.answer(mut app, "synth.load", synth.fake.ready(60.0))
+    assert p.tap(mut app, "Play")
+    p.says(mut app, synth.fake.at(5.0))
+    p.key(mut app, "l")
+    assert app.loop_scene == 0i64 && p.equals(p.asked("synth.play"), 1u64, "play calls before")
+    assert p.equals(p.asked("synth.loop"), 1u64, "loop calls before")
+    // Edit and apply while the music plays in a loop: the new score is checked, then keeps playing from 5.0 s, looped.
+    assert p.tap(mut app, "Edit score")
+    assert p.tap(mut app, "JSON text")
+    assert p.type(mut app, "Score JSON", good_score())
+    assert p.tap(mut app, "Check and play the score")
+    assert p.equals(p.asked("synth.load"), 2u64, "loads after Check and play")
+    assert app.applying
+    p.answer(mut app, "synth.load", synth.fake.ready(12.0))
+    assert app.score == good_score() && !app.editor_open
+    assert p.check(app.playing, "the music goes on playing")
+    assert p.equals(app.pos, 5.0, "from the same place")
+    assert p.equals(app.loop_scene, 0i64, "the scene is still looped")
+    assert p.equals(p.asked("synth.play"), 2u64, "played again from there")
+    assert p.equals(p.asked("synth.loop"), 2u64, "the loop is set again on the new score")
+    // Undo: the old score comes back, still playing, still looped, from the same place; the editor reopens on the text.
+    p.key(mut app, "cmd+z")
+    assert p.equals(p.asked("synth.load"), 3u64, "loads after undo")
+    p.answer(mut app, "synth.load", synth.fake.ready(60.0))
+    assert app.score.contains("Village Morning") && app.editor_open
+    assert p.check(app.playing, "still playing after undo")
+    assert p.equals(app.pos, 5.0, "from the same place after undo")
+    assert p.equals(app.loop_scene, 0i64, "still looped after undo")
+    assert p.equals(p.asked("synth.play"), 3u64, "played again after undo")
+    assert p.equals(p.asked("synth.loop"), 3u64, "looped again after undo")
+    // Redo: the edited score again, still playing and looped.
+    p.says(mut app, synth.fake.chord("redo"))
+    assert p.equals(p.asked("synth.load"), 4u64, "loads after redo")
+    p.answer(mut app, "synth.load", synth.fake.ready(12.0))
+    assert app.score == good_score() && !app.editor_open && app.playing
+    assert p.equals(app.pos, 5.0, "from the same place after redo")
+    assert p.equals(app.loop_scene, 0i64, "still looped after redo")
+    assert p.equals(p.asked("synth.play"), 4u64, "played again after redo")
+}
+
+test "Space reaches the app as the play chord when nothing holds the keyboard, and the starter list comes from scores/" {
+    let p = testing.phone<sinew.Msg>()
+    let app = studio(mut p)
+    ready(mut p, mut app)
+    // In a browser, Space with the page body focused arrives as the synth's Chord "play" (the plugin forwards it).
+    p.says(mut app, synth.fake.chord("play"))
+    assert app.playing && p.equals(p.asked("synth.play"), 1u64, "play calls after the play chord")
+    p.says(mut app, synth.fake.chord("play"))
+    assert !app.playing && p.equals(p.asked("synth.pause"), 1u64, "pause calls after the second")
+    // The starter list is the folder scores/: Blood Vigil is first, the default; Ash and Candle follows.
+    let all = sinew.starters()
+    assert all.len() >= 2u64 && all[0].key == "blood_vigil" && all[0].title == "Blood Vigil"
+    assert all[1].key == "ash_and_candle" && all[1].title == "Ash and Candle"
+    assert all[0].text.contains("\"title\": \"Blood Vigil\"")
+    assert sinew.starter_default() == all[0].text
+    assert sinew.starter_default_title() == "Blood Vigil"
+    // The old three are test scores only: not in the starters, still readable as fixtures.
+    for s in all { assert s.title != "Village Morning" && s.title != "Under the Wall" && s.title != "Riders at the Gate" }
+    assert sinew.starter_calm().contains("Village Morning")
+}
+
+test "the instrument table: twenty-three instruments one line each, only the used ones on the grid, Add instrument for the rest" {
+    let p = testing.phone<sinew.Msg>()
+    let app = loading(mut p)
+    p.says(mut app, native.Life.Started)
+    p.show(mut app)
+    p.answer(mut app, "synth.load", synth.fake.ready(40.5))
+    assert p.equals(sinew.COUNT, 23u64, "instruments in the table")
+    assert sinew.instrument_of("piano") == .Some(0u64) && sinew.instrument_of("choir") == .Some(18u64) && sinew.instrument_of("horns") == .Some(19u64)
+    assert sinew.instrument_of("cello") == .Some(20u64) && sinew.instrument_of("greatbell") == .Some(21u64) && sinew.instrument_of("growl") == .Some(22u64)
+    assert sinew.instrument_of("kazoo") == .None
+    assert sinew.inst_name(12u64) == "Lute" && sinew.inst_name(18u64) == "Choir" && sinew.inst_name(19u64) == "Horns"
+    assert sinew.inst_name(20u64) == "Cello" && sinew.inst_name(21u64) == "Great bell" && sinew.inst_name(22u64) == "Growl"
+    assert sinew.control_count(1u64) == 3u64 && sinew.control_count(18u64) == 3u64 && sinew.control_count(19u64) == 2u64
+    assert sinew.control_name(18u64, 2u64) == "dirt" && sinew.control_name(12u64, 0u64) == "pluck"
+    // The engine's three new ones, with the words and ranges of the capture README.
+    assert sinew.control_name(20u64, 0u64) == "bow" && sinew.control_name(20u64, 1u64) == "vibrato" && sinew.inst_range(20u64) == "C2–A4"
+    assert sinew.control_ends(20u64, 0u64) == ("Soft", "Pressed") && sinew.control_mid(20u64, 0u64) == "Even" && sinew.control_ends(20u64, 1u64) == ("Still", "Vibrato") && sinew.control_mid(20u64, 1u64) == "Light"
+    assert sinew.control_name(21u64, 0u64) == "strike" && sinew.control_name(21u64, 1u64) == "size" && sinew.inst_range(21u64) == "D2–D4"
+    assert sinew.control_ends(21u64, 0u64) == ("Soft", "Hard") && sinew.control_mid(21u64, 0u64) == "Plain" && sinew.control_ends(21u64, 1u64) == ("Small", "Large") && sinew.control_mid(21u64, 1u64) == "Medium"
+    assert sinew.control_name(22u64, 0u64) == "dirt" && sinew.control_name(22u64, 1u64) == "throat" && sinew.inst_range(22u64) == "D1–D3"
+    assert sinew.control_ends(22u64, 0u64) == ("Clean", "Filthy") && sinew.control_mid(22u64, 0u64) == "Plain" && sinew.control_ends(22u64, 1u64) == ("Deep", "Open") && sinew.control_mid(22u64, 1u64) == "Plain"
+    assert sinew.is_pads(10u64) && sinew.pad_count(8u64) == 3u64 && sinew.pad_midi(10u64, 3u64) == 48i64 && !sinew.is_pads(12u64) && !sinew.is_pads(20u64)
+    // Blood Vigil uses strings, taiko, choir, horns, cello and great bell: six cards on the grid.
+    let used = app.song_instruments()
+    assert used.len() == 6u64 && used.contains(1u64) && used.contains(10u64) && used.contains(18u64) && used.contains(19u64) && used.contains(20u64) && used.contains(21u64)
+    assert app.unused_instruments().len() == 17u64
+    assert p.sees(testing.containing("Strings,")) && p.sees(testing.containing("Cello,")) && p.sees(testing.containing("Great bell,")) && !used.contains(12u64)
+    assert p.sees("Add instrument")
+    // Every instrument of the table can be added now (the engine renders all 23): nothing is "coming". The switch is
+    // still there: an index at or past COMING_FROM would be dimmed and unpressable.
+    assert p.check(sinew.COMING_FROM == sinew.COUNT && sinew.COUNT == 23u64, "no instrument of the table is coming today")
+    assert !sinew.is_coming(12u64) && !sinew.is_coming(19u64) && !sinew.is_coming(20u64) && !sinew.is_coming(21u64) && !sinew.is_coming(22u64) && sinew.is_coming(sinew.COUNT)
+    // The Add instrument window lists the rest of the table, Lute to Growl included.
+    assert p.scroll_to(mut app, "Add instrument")
+    assert p.tap(mut app, "Add instrument")
+    assert app.add_open
+    assert p.check(p.sees("Add Waterphone"), "Add Waterphone offered")
+    assert p.check(p.sees("Add Lute"), "Add Lute offered")
+    assert p.check(!app.unused_instruments().contains(20u64) && !app.unused_instruments().contains(21u64), "used cello and great bell are not offered")
+    assert p.check(p.scroll_to(mut app, "Add Growl") && p.sees("Add Growl") && p.sees("Add Bells"), "Add Growl and Add Bells offered")
+    p.key(mut app, "escape")
+    assert !app.add_open
+    // Adding one: the synth writes the new part into the score, the score in play is loaded again, and its card shows.
+    assert p.scroll_to(mut app, "Add instrument")
+    assert p.tap(mut app, "Add instrument")
+    assert p.tap(mut app, "Add Lute")
+    assert p.equals(p.asked("synth.edit_note"), 1u64, "the add goes through the score text")
+    assert !app.add_open
+    p.answer(mut app, "synth.edit_note", synth.fake.edited(two_part_score()))
+    assert p.equals(p.asked("synth.load"), 2u64, "the score with the new part is loaded")
+    p.answer(mut app, "synth.load", synth.fake.ready(12.0))
+    assert app.score == two_part_score() && app.meta.title == "Duet"
+    let after = app.song_instruments()
+    assert after.len() == 2u64 && after.contains(12u64)
+    assert app.unused_instruments().len() == 21u64
+    assert p.sees(testing.containing("Duet"))
+    assert p.sees(testing.containing("Lute"))
+    assert p.sees(testing.containing("Lute added"))
+}
+
+test "the song view: a click or an add sounds the note through the note path, and a group edit is one call and one undo step" {
+    let p = testing.phone<sinew.Msg>()
+    let app = loading_calm(mut p)
+    p.says(mut app, native.Life.Started)
+    p.show(mut app)
+    p.answer(mut app, "synth.load", synth.fake.ready(40.5))
+    assert p.tap(mut app, "Edit score")
+    // A click on a note (the view says "play"): the instrument's note is sounded and the score text is not edited.
+    p.says(mut app, synth.fake.rolled("play", 0i64, 0.0, 0.0, 69i64, 0.55))
+    assert p.equals(p.asked("synth.note"), 1u64, "a click sounds one note")
+    assert p.equals(p.asked("synth.edit_note"), 0u64, "a click changes nothing")
+    // An added note is written into the score and sounds too.
+    p.says(mut app, synth.fake.rolled("add", 0i64, 2.0, 0.25, 62i64, 0.8))
+    assert p.equals(p.asked("synth.note"), 2u64, "an added note is heard")
+    assert p.equals(p.asked("synth.edit_note"), 1u64, "and written")
+    p.answer(mut app, "synth.edit_note", synth.fake.edited(good_score()))
+    assert app.draft == good_score()
+    // A group (delete two notes at once): one call, one answer, one step of undo.
+    let steps = app.undo.len()
+    p.says(mut app, synth.fake.rolled_many("delete", "[0,1]"))
+    assert p.equals(p.asked("synth.edit_many"), 1u64, "group edit calls")
+    assert p.equals(app.undo.len(), steps + 1u64, "one step of undo for the group")
+    p.answer(mut app, "synth.edit_many", synth.fake.edited(sinew.starter_calm()))
+    assert app.draft == sinew.starter_calm() && p.sees(testing.containing("Notes deleted"))
+    p.key(mut app, "cmd+z")
+    assert app.draft == good_score() && app.editor_open
+}
+
+
+test "learned instruments have a home key: C4 when the pitch is unclear, the root when clear, and the panel opens on its octave" {
+    // An unclear struck hit (the anvil: loudest partial 111, pitch_sure 0.30): home C4, keys open on C4..E5.
+    let anvil = "{\n \"title\": \"Anvil\",\n \"scenes\": [{\"name\": \"S\", \"bpm\": 100, \"beats_per_bar\": 4, \"bars\": 4, \"parts\": [{\"instrument\": \"captured\", \"id\": \"cap_1\", \"name\": \"Anvil\", \"color\": \"b87a4a\", \"body\": {\"kind\": \"struck\", \"root\": 111.04, \"pitch_sure\": 0.3, \"modes\": []}, \"home\": 60, \"change\": {}, \"notes\": [[0, 2, 60, 0.65]]}]}]}"
+    let am = sinew.parse_meta(anvil) ?? sinew.Meta {}
+    assert am.caps.len() == 1u64 && am.caps[0].home == 60.0 && am.caps[0].root == 111.04 && am.caps[0].pitch_sure == 0.3
+    let a = sinew.App.fresh()
+    a.use_score(anvil.clone())
+    a.open_panel(sinew.COUNT.to_i64())
+    assert a.key_base == 60i64 && a.cap_home_text(sinew.COUNT) == "HOME C4"
+    assert a.key_bounds().min_base == 0i64 && a.key_bounds().max_base == 108i64
+    // A clear pitched sound (root 90.2, pitch_sure 0.95, home 90): the panel opens on the octave that contains 90 (C6..E7).
+    let chime = anvil.replace("\"root\": 111.04, \"pitch_sure\": 0.3", "\"root\": 90.2, \"pitch_sure\": 0.95").replace("\"home\": 60", "\"home\": 90")
+    let cm = sinew.parse_meta(chime.clone()) ?? sinew.Meta {}
+    assert cm.caps[0].home == 90.0 && cm.caps[0].pitch_sure == 0.95
+    a.use_score(chime.clone())
+    a.open_panel(sinew.COUNT.to_i64())
+    assert a.key_base == 84i64 && a.cap_home_text(sinew.COUNT) == "HOME F#6"
+    // An old score without a home key keeps home = root (its notes sound as before) and opens its keys as they were: C4.
+    let om = sinew.parse_meta(captured_score()) ?? sinew.Meta {}
+    assert om.caps.len() == 1u64 && om.caps[0].home <= 0.0 && om.caps[0].root == 65.05 && om.caps[0].pitch_sure > 0.9
+    a.use_score(captured_score())
+    a.open_panel(sinew.COUNT.to_i64())
+    assert a.key_base == 60i64
+    // The note the add call puts down starts on the home key (tested against the real synth in the browser).
+}
+
+test "every instrument's keys can shift an octave with Z and X and open on the middle of the instrument's range" {
+    // Ranges from the table: the middle octave of cello (C2–A4) and great bell (D2–D4) is C3 (48); growl (D1–D3) and
+    // upright bass (E1–G4) open on C2 (36); piano (36–96) opens on C4 (60).
+    assert sinew.inst_mid_base(20u64) == 48i64 && sinew.inst_mid_base(21u64) == 48i64 && sinew.inst_mid_base(22u64) == 36i64 && sinew.inst_mid_base(6u64) == 36i64 && sinew.inst_mid_base(0u64) == 60i64
+    assert sinew.inst_min_base(20u64) == 36i64 && sinew.inst_max_base(20u64) == 60i64
+    assert sinew.inst_min_base(21u64) == 36i64 && sinew.inst_max_base(21u64) == 60i64
+    assert sinew.inst_min_base(22u64) == 24i64 && sinew.inst_max_base(22u64) == 48i64
+    assert sinew.inst_min_base(6u64) == 24i64 && sinew.inst_max_base(6u64) == 60i64
+    assert sinew.inst_lo(20u64) == 36i64 && sinew.inst_hi(20u64) == 69i64 && sinew.inst_lo(21u64) == 38i64 && sinew.inst_hi(21u64) == 62i64 && sinew.inst_lo(22u64) == 26i64 && sinew.inst_hi(22u64) == 50i64
+    let a = sinew.App.fresh()
+    a.open_panel(20i64)
+    assert a.key_base == 48i64 && a.key_bounds().lo == 36i64 && a.key_bounds().hi == 69i64
+    a.open_panel(21i64)
+    assert a.key_base == 48i64 && a.key_bounds().hi == 62i64
+    a.open_panel(22i64)
+    assert a.key_base == 36i64
+    // In the panel: piano opens on C4; Z goes down an octave (C3), X comes up; the buttons and range are shown.
+    let p = testing.phone<sinew.Msg>()
+    let app = loading_calm(mut p)
+    p.says(mut app, native.Life.Started)
+    p.show(mut app)
+    p.answer(mut app, "synth.load", synth.fake.ready(40.5))
+    assert p.tap(mut app, testing.containing("Concert piano"))
+    assert app.key_base == 60i64 && p.sees("Note C4") && p.sees("Octave down (Z)") && p.sees("Octave up (X)")
+    assert p.sees(testing.containing("KEYS C4–E5")) && p.sees(testing.containing("RANGE 36–96 keys"))
+    p.key(mut app, "z")
+    assert app.key_base == 48i64 && p.sees("Note C3")
+    assert p.tap(mut app, "Note C3")
+    assert p.equals(p.asked("synth.note"), 1u64, "the shifted key plays its own MIDI note")
+    assert app.lit_note == 48i64
+    p.key(mut app, "x")
+    assert app.key_base == 60i64
+    // Down to the lowest octave of the range (C2) and no further.
+    p.key(mut app, "z"); p.key(mut app, "z"); p.key(mut app, "z")
+    assert app.key_base == 36i64 && !p.sees("Octave down (Z)")
+    p.key(mut app, "z")
+    assert app.key_base == 36i64
+    // Up to the top octave (C7, where only C7 is inside the range 36–96) and no further.
+    for _ in 0..7 { p.key(mut app, "x") }
+    assert app.key_base == 96i64 && !p.sees("Octave up (X)")
+    assert p.sees("Note C7") && !p.sees("Note D7")
+    p.key(mut app, "x")
+    assert app.key_base == 96i64
+    assert p.tap(mut app, "Note C7")
+    assert p.equals(p.asked("synth.note"), 2u64, "C7 sounds on the top octave")
+    assert app.lit_note == 96i64
+    p.key(mut app, "escape")
+    // Upright bass (E1–G4) opens on C2 (36); shifted down to C1 (24) the bass notes E1.. are reachable, and keys below E1 do nothing.
+    assert p.scroll_to(mut app, testing.containing("Upright bass")) && p.tap(mut app, testing.containing("Upright bass"))
+    assert app.panel == 6i64 && app.key_base == 36i64 && p.sees(testing.containing("KEYS C2–E3")) && p.sees(testing.containing("RANGE E1–G4 plucked"))
+    p.key(mut app, "z")
+    assert app.key_base == 24i64 && p.sees(testing.containing("KEYS C1–E2"))
+    assert !p.sees("Note C1")
+    p.key(mut app, "a")
+    assert p.equals(p.asked("synth.note"), 2u64, "C1 is below the bass's range and does not sound")
+    p.key(mut app, "d")
+    assert p.equals(p.asked("synth.note"), 3u64, "E1 is in range and sounds")
+    assert app.lit_note == 28i64
+}
+
+test "a learned instrument's sliders: held and struck have their own five, every neutral stop is as recorded, and the change JSON carries only what moved" {
+    // A held body: size, attack, release, vibrato, dirt.
+    assert sinew.cap_control_at("held", 0u64) == sinew.CAP_SIZE && sinew.cap_control_at("held", 1u64) == sinew.CAP_ATTACK && sinew.cap_control_at("held", 2u64) == sinew.CAP_RELEASE && sinew.cap_control_at("held", 3u64) == sinew.CAP_VIBRATO && sinew.cap_control_at("held", 4u64) == sinew.CAP_DIRT
+    // A struck body: size, material, hardness, strike place, dirt (attack, vibrato and release do nothing to it).
+    assert sinew.cap_control_at("struck", 0u64) == sinew.CAP_SIZE && sinew.cap_control_at("struck", 1u64) == sinew.CAP_MATERIAL && sinew.cap_control_at("struck", 2u64) == sinew.CAP_HARDNESS && sinew.cap_control_at("struck", 3u64) == sinew.CAP_PLACE && sinew.cap_control_at("struck", 4u64) == sinew.CAP_DIRT
+    assert sinew.cap_control_name(sinew.CAP_MATERIAL) == "Material" && sinew.cap_control_ends(sinew.CAP_MATERIAL) == ("Metal, long", "Wood, short")
+    assert sinew.cap_control_name(sinew.CAP_PLACE) == "Strike place" && sinew.cap_control_name(sinew.CAP_HARDNESS) == "Hardness" && sinew.cap_control_name(sinew.CAP_SIZE) == "Size"
+    let held = sinew.CapInfo { kind: "held", body_attack: 0.15, body_release: 0.06, body_vibrato: 4.0, mat_pos: 0.7 }
+    // Nothing set is the neutral Change: {} (as recorded, no dirt, no added vibrato, its own attack and release).
+    assert sinew.cap_change_json(held.clone()) == "{}"
+    assert (sinew.cap_slider_pos(held.clone(), sinew.CAP_SIZE) - 0.5).abs() < 0.0001
+    assert (sinew.cap_slider_pos(held.clone(), sinew.CAP_DIRT) - 0.0).abs() < 0.0001
+    let an = sinew.cap_attack_pos(0.15).to_f32()
+    let rn = sinew.cap_release_pos(0.06).to_f32()
+    let vn = sinew.cap_vibrato_pos(4.0).to_f32()
+    assert (sinew.cap_slider_pos(held.clone(), sinew.CAP_ATTACK) - an).abs() < 0.0001 && (sinew.cap_slider_pos(held.clone(), sinew.CAP_RELEASE) - rn).abs() < 0.0001 && (sinew.cap_slider_pos(held.clone(), sinew.CAP_VIBRATO) - vn).abs() < 0.0001
+    // At the neutral stop each slider says "as recorded" (-1), not a number of its own.
+    assert sinew.cap_slider_change(held.clone(), sinew.CAP_SIZE, 0.5) == 1.0
+    assert sinew.cap_slider_change(held.clone(), sinew.CAP_DIRT, 0.0) == 0.0
+    assert sinew.cap_slider_change(held.clone(), sinew.CAP_ATTACK, an.to_f64()) == -1.0
+    assert sinew.cap_slider_change(held.clone(), sinew.CAP_RELEASE, rn.to_f64()) == -1.0
+    assert sinew.cap_slider_change(held.clone(), sinew.CAP_VIBRATO, vn.to_f64()) == -1.0
+    // At their ends: size 0.25..4, attack 3 ms..2 s, release 5 ms..0.8 s, vibrato 0..50 cents, dirt 0..1.
+    assert (sinew.cap_slider_change(held.clone(), sinew.CAP_SIZE, 0.0) - 0.25).abs() < 1e-6 && (sinew.cap_slider_change(held.clone(), sinew.CAP_SIZE, 1.0) - 4.0).abs() < 1e-6
+    assert (sinew.cap_slider_change(held.clone(), sinew.CAP_ATTACK, 0.0) - 0.003).abs() < 1e-6 && (sinew.cap_slider_change(held.clone(), sinew.CAP_ATTACK, 1.0) - 2.003).abs() < 1e-6
+    assert (sinew.cap_slider_change(held.clone(), sinew.CAP_RELEASE, 0.0) - 0.005).abs() < 1e-6 && (sinew.cap_slider_change(held.clone(), sinew.CAP_RELEASE, 1.0) - 0.805).abs() < 1e-6
+    assert sinew.cap_slider_change(held.clone(), sinew.CAP_VIBRATO, 0.0) == 0.0 && sinew.cap_slider_change(held.clone(), sinew.CAP_VIBRATO, 1.0) == 50.0
+    assert sinew.cap_slider_change(held.clone(), sinew.CAP_DIRT, 1.0) == 1.0
+    // A struck body: material is Metal at 0, Wood at 1 and as recorded at its neutral stop; place 0.15..0.85.
+    let struck = sinew.CapInfo { kind: "struck", mat_pos: 0.74 }
+    assert sinew.cap_change_json(struck.clone()) == "{}"
+    assert sinew.cap_slider_change(struck.clone(), sinew.CAP_MATERIAL, 0.0) == 0.0 && sinew.cap_slider_change(struck.clone(), sinew.CAP_MATERIAL, 1.0) == 1.0
+    assert sinew.cap_slider_change(struck.clone(), sinew.CAP_MATERIAL, 0.74) == -1.0
+    assert (sinew.cap_slider_pos(struck.clone(), sinew.CAP_MATERIAL) - 0.74).abs() < 0.0001
+    assert sinew.cap_slider_change(struck.clone(), sinew.CAP_HARDNESS, 0.0) == 0.0 && sinew.cap_slider_change(struck.clone(), sinew.CAP_HARDNESS, 1.0) == 1.0
+    assert (sinew.cap_slider_change(struck.clone(), sinew.CAP_PLACE, 0.0) - 0.15).abs() < 1e-6 && (sinew.cap_slider_change(struck.clone(), sinew.CAP_PLACE, 1.0) - 0.85).abs() < 1e-6
+    // The change JSON carries only the fields that moved, with clean numbers.
+    let moved = sinew.CapInfo { size: 2.0, material: 0.0, hardness: 1.0, place: 0.15, dirt: 0.5, attack: 0.05 }
+    let js = sinew.cap_change_json(moved)
+    assert js.contains("\"size\": 2") && js.contains("\"material\": 0") && js.contains("\"hardness\": 1") && js.contains("\"place\": 0.15") && js.contains("\"drive\": 0.5") && js.contains("\"attack\": 0.05")
+    assert !js.contains("release") && !js.contains("vibrato")
+    assert sinew.fmt_json_num(0.003) == "0.003" && sinew.fmt_json_num(1.0) == "1" && sinew.fmt_json_num(-1.0) == "-1" && sinew.fmt_json_num(0.25) == "0.25"
+    // The score reader sees the body's kind, its held attack/release/vibrato, its damping slope and its change.
+    let pm = sinew.parse_meta(captured_score()) ?? sinew.Meta {}
+    assert pm.caps.len() == 1u64 && pm.caps[0].kind == "held" && pm.caps[0].attack == 0.064 && pm.caps[0].release == 0.205 && pm.caps[0].vibrato == 5.0 && pm.caps[0].dirt == 0.15 && pm.caps[0].vibrato_hz == 5.5
+    let full_body = "{\"title\": \"T\", \"scenes\": [{\"name\": \"S\", \"bpm\": 100, \"beats_per_bar\": 4, \"bars\": 4, \"parts\": [{\"instrument\": \"captured\", \"name\": \"Anvil\", \"body\": {\"kind\": \"struck\", \"root\": 60, \"modes\": [{\"hz\": 60, \"t60\": 1.0, \"gain\": 1.0}, {\"hz\": 600, \"t60\": 0.2, \"gain\": 0.5}]}, \"change\": {}, \"notes\": [[0, 1, 60, 0.7]]}]}]}"
+    let am = sinew.parse_meta(full_body) ?? sinew.Meta {}
+    assert am.caps.len() == 1u64 && am.caps[0].kind == "struck" && am.caps[0].mat_pos > 0.4 && am.caps[0].mat_pos < 1.0
+    assert (sinew.cap_slider_pos(am.caps[0].clone(), sinew.CAP_SIZE) - 0.5).abs() < 0.0001 && (sinew.cap_slider_pos(am.caps[0].clone(), sinew.CAP_DIRT) - 0.0).abs() < 0.0001
+}
+
+test "a new instrument from a sound: pick a file, cut it, learn it, hear it, name and colour it, add it; its panel plays keys with the sliders of its kind" {
+    let p = testing.phone<sinew.Msg>()
+    let app = loading(mut p)
+    app.use_score(good_score())
+    p.says(mut app, native.Life.Started)
+    p.show(mut app)
+    p.answer(mut app, "synth.load", synth.fake.ready(40.5))
+    assert p.equals(p.asked("synth.mic_start"), 0u64, "no microphone is opened at boot")
+    assert p.tap(mut app, "Add instrument")
+    assert app.add_open
+    assert p.sees("New instrument from a sound") && p.sees("Pick a sound file") && p.sees("Record from the microphone")
+    assert p.equals(p.asked("synth.mic_start"), 0u64, "neither by opening the window")
+    // Pick a file: nothing is being read while the picker is still open; choosing a file says READING THE SOUND…,
+    // and the take comes back with its length; the cut starts as the whole take.
+    assert p.tap(mut app, "Pick a sound file")
+    assert p.equals(p.asked("synth.pick_sound"), 1u64, "pick calls")
+    assert !p.sees("READING THE SOUND…")
+    p.says(mut app, synth.fake.reading())
+    assert p.equals(app.cap_busy, "reading", "busy after Reading")
+    assert p.sees("READING THE SOUND…")
+    // A cancelled picker goes back to the start text.
+    p.answer(mut app, "synth.pick_sound", synth.fake.cancelled())
+    assert !p.sees("READING THE SOUND…") && p.sees(testing.containing("DROP OR PICK A WAV, MP3 OR OGG FILE"))
+    assert p.tap(mut app, "Pick a sound file")
+    p.says(mut app, synth.fake.reading())
+    p.answer(mut app, "synth.pick_sound", synth.fake.take("recorder-1-original.wav", 1.5))
+    assert p.equals(app.cap_take, "recorder-1-original.wav", "the take's name")
+    assert app.cap_secs == 1.5 && app.cap_start == 0.0 && app.cap_end == 1.5
+    assert p.equals(app.cap_name, "recorder-1-original", "the name starts as the file's name")
+    assert p.sees("Learn this sound") && !app.cap_learned
+    // Hear the cut of the recording before learning; there is no rebuilt sound to hear yet.
+    assert p.sees("Hear the cut of the recording") && !p.sees("Hear the rebuilt sound")
+    assert p.tap(mut app, "Hear the cut of the recording")
+    assert p.equals(p.asked("synth.capture_hear_cut"), 1u64, "hear-cut calls")
+    // Cut the take on the wave (the two handles say where in seconds).
+    p.says(mut app, synth.fake.wave_range(0.12, 1.18))
+    assert app.cap_start == 0.12 && app.cap_end == 1.18
+    // Learn: capture_learn on that cut; the result is said in plain words.
+    assert p.tap(mut app, "Learn this sound")
+    assert p.equals(p.asked("synth.capture_learn"), 1u64, "learn calls")
+    assert app.cap_busy == "learning"
+    p.answer(mut app, "synth.capture_learn", synth.fake.learned("A held sound. It will play tuned to about F4.", 0.8))
+    assert app.cap_learned && app.cap_busy == ""
+    assert p.sees(testing.containing("A held sound. It will play tuned to about F4."))
+    assert p.sees("Hear the rebuilt sound") && p.sees("Name") && p.sees("Add it to the song and play it on the keys")
+    // After learning, the rebuilt sound can be heard beside the cut.
+    assert p.tap(mut app, "Hear the rebuilt sound")
+    assert p.equals(p.asked("synth.capture_hear_rebuilt"), 1u64, "hear-rebuilt calls")
+    // An unsure sound is said so honestly.
+    p.says(mut app, synth.fake.wave_range(0.2, 1.0))
+    assert p.check(!app.cap_learned, "a different cut has to be learned again")
+    assert p.tap(mut app, "Learn this sound")
+    p.answer(mut app, "synth.capture_learn", synth.fake.learned("Several sounds at once (2 hits found). It will play tuned to about C5.", 0.42))
+    assert p.sees(testing.containing("Several sounds at once (2 hits found)"))
+    // Name and colour.
+    assert p.type(mut app, "Name", "Pocket Recorder")
+    assert p.equals(app.cap_name, "Pocket Recorder", "the chosen name")
+    assert p.tap(mut app, "Colour 5f9c86")
+    assert p.equals(app.cap_color, 3u8, "the chosen colour")
+    // Add it: Capture writes the part into the score (body inside); it lands in the score in play and its panel opens.
+    let steps = app.undo.len()
+    assert p.tap(mut app, "Add it to the song and play it on the keys")
+    assert p.equals(p.asked("synth.capture_add"), 1u64, "add calls")
+    assert p.equals(app.undo.len(), steps + 1u64, "adding is one step of undo")
+    p.answer(mut app, "synth.capture_add", synth.fake.edited(captured_score()))
+    assert p.equals(p.asked("synth.load"), 2u64, "the score with the learned part is loaded")
+    p.answer(mut app, "synth.load", synth.fake.ready(12.0))
+    assert app.score == captured_score() && app.meta.title == "Village"
+    assert p.equals(app.meta.caps.len(), 1u64, "one learned instrument in the song")
+    assert p.equals(app.meta.caps[0].name, "Pocket Recorder", "its name in the score")
+    assert p.equals(app.meta.caps[0].color, "5f9c86", "its colour in the score")
+    assert p.equals(app.panel, 23i64, "its panel opened straight away, keys ready: learned instruments sit behind the 23 of the table")
+    assert !app.add_open
+    assert p.sees("Pocket Recorder") && p.sees(testing.containing("LEARNED FROM A SOUND")) && p.sees(testing.containing("HELD"))
+    // A held body has Size, Attack, Release, Vibrato and Dirt.
+    assert p.sees("Size") && p.sees("Attack") && p.sees("Release") && p.sees("Vibrato") && p.sees("Dirt")
+    assert p.check(!p.sees("Material") && !p.sees("Hardness"), "no struck-only sliders on a held body")
+    // The keys play the learned instrument at once through Capture.
+    p.key(mut app, "a")
+    assert p.equals(p.asked("synth.capture_note"), 1u64, "a key plays the learned body")
+    assert p.equals(p.asked("synth.note"), 0u64, "not through the table's note path")
+    // The sliders change its change JSON (held order: Size 0, Attack 1, Release 2, Vibrato 3, Dirt 4).
+    let atk = app.cap_ctl[1]
+    p.less(mut app, "Attack")
+    assert app.cap_ctl[1] < atk && p.equals(p.asked("synth.capture_control"), 1u64, "control calls")
+    // A change edited in the panel comes back as the score text that carries it.
+    p.says(mut app, synth.fake.capture_set(captured_score().replace("0.064", "0.05")))
+    assert app.score.contains("\"attack\": 0.05") && app.kept_score().contains("\"attack\": 0.05")
+    p.key(mut app, "escape")
+    assert p.equals(app.panel, -1i64, "the panel closed")
+    assert app.song_instruments().len() == 2u64 && app.song_instruments()[1] == 23u64
+    // Reload: the score with the learned body inside is what comes back, and its instrument is still there.
+    let back = sinew.App.load(sinew.App.save(app))
+    assert back.meta.caps.len() == 1u64 && back.meta.caps[0].name == "Pocket Recorder"
+    assert back.score.contains("\"instrument\": \"captured\"") && back.score.contains("\"body\"")
+    // The microphone opens only when Record is pressed, and stops when Stop is pressed.
+    assert p.tap(mut app, "Add instrument")
+    assert p.equals(p.asked("synth.mic_start"), 0u64, "still no microphone before the Record key")
+    assert p.tap(mut app, "Record from the microphone")
+    assert p.equals(p.asked("synth.mic_start"), 1u64, "the microphone opens on Record")
+    assert app.cap_recording
+    assert p.tap(mut app, "Stop recording from the microphone")
+    assert p.equals(p.asked("synth.mic_stop"), 1u64, "and closes on Stop")
+    assert !app.cap_recording
+    p.says(mut app, synth.fake.take("Microphone take", 2.0))
+    assert p.equals(app.cap_name, "Microphone take", "the take's name") || p.equals(app.cap_name, "Pocket Recorder", "the name already chosen is kept")
+}

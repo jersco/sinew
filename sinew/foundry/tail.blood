@@ -1,0 +1,356 @@
+/// The spell tail: a hall that is physically impossible but built from ordinary pieces:
+/// a pre-delay, four drifting delay lines (walls that move), damping so it darkens as it fades,
+/// a high-pass at 180 Hz (nothing low in it), an octave-up grain shifter in the feedback (echoes climb),
+/// and a bank of resonators tuned to notes of the key (the tail sings). With `sour` every note is a pair
+/// a few cents apart, so the tail beats as it fades.
+namespace foundry
+
+const TL1: u64 = 1499
+const TL2: u64 = 1801
+const TL3: u64 = 2053
+const TL4: u64 = 2371
+const SHIM_BUF: u64 = 6144
+const SHIM_G: u64 = 3072
+
+const TAIL_HP_B0: f32 = 0.983477
+const TAIL_HP_B1: f32 = -1.966954
+const TAIL_HP_B2: f32 = 0.983477
+const TAIL_HP_A1: f32 = -1.966681
+const TAIL_HP_A2: f32 = 0.967227
+
+struct TailLine {
+    buf: Vec<f32>
+    len: u64
+    c: u64
+    lp: f32
+    hx1: f32
+    hx2: f32
+    hy1: f32
+    hy2: f32
+    depth: f32
+    lfo_hz: f32
+    lfo_ph: f32
+}
+
+priv fn tail_line(len: u64, depth: f32, lfo_hz: f32, lfo_ph: f32) -> TailLine {
+    TailLine { buf: Vec.filled(len, 0.0), len, c: 0, lp: 0.0, hx1: 0.0, hx2: 0.0, hy1: 0.0, hy2: 0.0, depth, lfo_hz, lfo_ph }
+}
+
+/// Read a line at delay l with drift (linearly interpolated): the wall's own echo, four lengths
+/// 1499..2371 samples (31..49 ms) drifting by up to `depth` samples, wrapped into `l`.
+priv fn tail_read(buf: [f32], l: u64, c: u64, depth: f32, lfo_hz: f32, lfo_ph: f32, t: f32) -> f32 {
+    let lfo = 0.5 + 0.5 * (TAU * lfo_hz * t + lfo_ph).sin()
+    let d = depth * lfo
+    let di = d.floor()
+    let fr = d - di
+    let k = di.to_u64()
+    let i0 = (c + l - k) % l
+    let i1 = (c + l - k - 1) % l
+    let a = buf[i0]
+    let b = buf[i1]
+    a + (b - a) * fr
+}
+
+/// Write v at the line's cursor and advance it.
+priv fn tail_write(mut ln: TailLine, v: f32) {
+    ln.buf[ln.c] = v
+    ln.c += 1
+    if ln.c >= ln.len { ln.c = 0 }
+}
+
+/// Default resonance notes: the dark key, D minor with a flat second (D4 F4 A4 Bb4 D5).
+pub fn default_notes() -> Vec<f32> {
+    let v: Vec<f32> = []
+    v.push(293.66)
+    v.push(349.23)
+    v.push(440.0)
+    v.push(466.16)
+    v.push(587.33)
+    v
+}
+
+pub fn space_tail(move st: Stereo, sp: Space, seconds: f32) -> Stereo {
+    let n = st.left.len()
+    if n == 0 || sp.decay.max() <= 0.05 { return st }
+    let dryl = st.left
+    let dryr = st.right
+    let outl: Vec<f32> = Vec.filled(n, 0.0)
+    let outr: Vec<f32> = Vec.filled(n, 0.0)
+    // pre-delay: the tail starts 30..60 ms after the hit
+    let pd = clampf(sp.predelay.at(0.1), 0.0, 0.25)
+    let dly = (pd * SRF).to_u64()
+    // FDN walls with slow drift
+    let dr0 = clampf(sp.drift.at(0.0), 0.0, 1.0)
+    let depth = dr0 * 0.0045 * SRF
+    // `sour`: each note in the resonator bank is a pair a few cents apart, so the singing tail beats
+    let sour = clampf(sp.sour.at(0.0), 0.0, 1.0)
+    let l1 = tail_line(TL1, depth, 0.31, 0.0)
+    let l2 = tail_line(TL2, depth * 0.8, 0.47, 1.7)
+    let l3 = tail_line(TL3, depth * 1.1, 0.59, 3.1)
+    let l4 = tail_line(TL4, depth * 0.7, 0.83, 4.4)
+    // octave shifter memory
+    let shbuf: Vec<f32> = Vec.filled(SHIM_BUF, 0.0)
+    let sh_wp: u64 = 0
+    let sh_phase: u64 = 0
+    // resonators tuned to notes (two channels)
+    let notes = if sp.notes.len() > 0 { sp.notes.clone() } else { default_notes() }
+    let nn = notes.len()
+    // each note is a pair of resonators a few cents apart, so the tail beats as it sours
+    let nb = nn * 2
+    let r_f1: Vec<f32> = Vec.filled(nb, 0.0)
+    let r_f2: Vec<f32> = Vec.filled(nb, 0.0)
+    let r_g: Vec<f32> = Vec.filled(nb, 0.0)
+    let eps = 0.0032 * sour
+    for k in 0..nn {
+        let f = clampf(notes[k], 20.0, 9000.0)
+        for j in 0..2 {
+            let ff = if j == 0 { f * (1.0 - eps) } else { f * (1.0 + eps) }
+            let t60n = 4.8 * (300.0 / ff).pow(0.25)
+            let sg = 6.908 / t60n
+            let r = (-sg / SRF).exp()
+            let th = TAU * ff / SRF
+            r_f1[k * 2 + j] = 2.0 * r * th.cos()
+            r_f2[k * 2 + j] = r * r
+            r_g[k * 2 + j] = 2.0 * (1.0 - r)
+        }
+    }
+    let bl_y1: Vec<f32> = Vec.filled(nb, 0.0)
+    let bl_y2: Vec<f32> = Vec.filled(nb, 0.0)
+    let br_y1: Vec<f32> = Vec.filled(nb, 0.0)
+    let br_y2: Vec<f32> = Vec.filled(nb, 0.0)
+    let bl: f32 = 0.0
+    let br: f32 = 0.0
+    let decay = clampf(sp.decay.at(0.1), 0.05, 12.0)
+    let mix = clampf(sp.mix.at(0.1), 0.0, 3.0)
+    // loop gain so the tail falls 60 dB in `decay` seconds (mean loop 0.040 s)
+    let shim = clampf(sp.shimmer.at(0.0), 0.0, 1.0)
+    // the octave path adds gain inside the loop, so the loop gain is trimmed to keep it stable
+    let g = minf(1.04 * 10.0f32.pow(-0.12 / decay) * (1.0 - 0.07 * shim), 0.991)
+    let reso = clampf(sp.resonance.at(0.0), 0.0, 1.0)
+    let a_lp = 1.0 - (-TAU * 3200.0 / SRF).exp()
+    // 4th-order output high-pass at 250 Hz: the tail itself has nothing under 180 Hz
+    let o_b0: f32 = 0.964626
+    let o_b1: f32 = -1.929253
+    let o_b2: f32 = 0.964626
+    let o_a1: f32 = -1.928509
+    let o_a2: f32 = 0.929997
+    let p_b0: f32 = 0.984819
+    let p_b1: f32 = -1.969638
+    let p_b2: f32 = 0.984819
+    let p_a1: f32 = -1.968878
+    let p_a2: f32 = 0.970397
+    let lx1: f32 = 0.0
+    let lx2: f32 = 0.0
+    let ly1: f32 = 0.0
+    let ly2: f32 = 0.0
+    let l2x1: f32 = 0.0
+    let l2x2: f32 = 0.0
+    let l2y1: f32 = 0.0
+    let l2y2: f32 = 0.0
+    let rx1: f32 = 0.0
+    let rx2: f32 = 0.0
+    let ry1: f32 = 0.0
+    let ry2: f32 = 0.0
+    let r2x1: f32 = 0.0
+    let r2x2: f32 = 0.0
+    let r2y1: f32 = 0.0
+    let r2y2: f32 = 0.0
+    for i in 0..n {
+        let t = i.to_f32() / SRF
+        // tail input: pre-delayed mono sum
+        let xm: f32 = 0.0
+        if i >= dly {
+            xm = 0.5 * (dryl[i - dly] + dryr[i - dly])
+        }
+        // read the four drifting walls
+        let o1 = tail_read(l1.buf, TL1, l1.c, l1.depth, l1.lfo_hz, l1.lfo_ph, t)
+        let o2 = tail_read(l2.buf, TL2, l2.c, l2.depth, l2.lfo_hz, l2.lfo_ph, t)
+        let o3 = tail_read(l3.buf, TL3, l3.c, l3.depth, l3.lfo_hz, l3.lfo_ph, t)
+        let o4 = tail_read(l4.buf, TL4, l4.c, l4.depth, l4.lfo_hz, l4.lfo_ph, t)
+        // damping (darkens as it fades) then high-pass 180 Hz on each line
+        let d1 = l1.lp + a_lp * (o1 - l1.lp)
+        l1.lp = d1
+        let d2 = l2.lp + a_lp * (o2 - l2.lp)
+        l2.lp = d2
+        let d3 = l3.lp + a_lp * (o3 - l3.lp)
+        l3.lp = d3
+        let d4 = l4.lp + a_lp * (o4 - l4.lp)
+        l4.lp = d4
+        let h1 = TAIL_HP_B0 * d1 + TAIL_HP_B1 * l1.hx1 + TAIL_HP_B2 * l1.hx2 - TAIL_HP_A1 * l1.hy1 - TAIL_HP_A2 * l1.hy2
+        l1.hx2 = l1.hx1
+        l1.hx1 = d1
+        l1.hy2 = l1.hy1
+        l1.hy1 = h1
+        let h2 = TAIL_HP_B0 * d2 + TAIL_HP_B1 * l2.hx1 + TAIL_HP_B2 * l2.hx2 - TAIL_HP_A1 * l2.hy1 - TAIL_HP_A2 * l2.hy2
+        l2.hx2 = l2.hx1
+        l2.hx1 = d2
+        l2.hy2 = l2.hy1
+        l2.hy1 = h2
+        let h3 = TAIL_HP_B0 * d3 + TAIL_HP_B1 * l3.hx1 + TAIL_HP_B2 * l3.hx2 - TAIL_HP_A1 * l3.hy1 - TAIL_HP_A2 * l3.hy2
+        l3.hx2 = l3.hx1
+        l3.hx1 = d3
+        l3.hy2 = l3.hy1
+        l3.hy1 = h3
+        let h4 = TAIL_HP_B0 * d4 + TAIL_HP_B1 * l4.hx1 + TAIL_HP_B2 * l4.hx2 - TAIL_HP_A1 * l4.hy1 - TAIL_HP_A2 * l4.hy2
+        l4.hx2 = l4.hx1
+        l4.hx1 = d4
+        l4.hy2 = l4.hy1
+        l4.hy1 = h4
+        // octave-up grain shifter fed by the input and the wet signal
+        let wet_mono = 0.25 * (h1 + h2 + h3 + h4)
+        let sh_in = clampf(0.45 * xm + 0.9 * wet_mono, -40.0, 40.0)
+        shbuf[sh_wp] = sh_in
+        let age0 = sh_phase
+        let age1 = if sh_phase + SHIM_G / 2 >= SHIM_G { sh_phase + SHIM_G / 2 - SHIM_G } else { sh_phase + SHIM_G / 2 }
+        let w0 = 0.5 - 0.5 * (TAU * age0.to_f32() / SHIM_G.to_f32()).cos()
+        let r0 = (sh_wp + SHIM_BUF - SHIM_G + age0) % SHIM_BUF
+        let r1 = (sh_wp + SHIM_BUF - SHIM_G + age1) % SHIM_BUF
+        let sh_out = w0 * shbuf[r0] + (1.0 - w0) * shbuf[r1]
+        sh_wp += 1
+        if sh_wp >= SHIM_BUF { sh_wp = 0 }
+        sh_phase += 1
+        if sh_phase >= SHIM_G { sh_phase = 0 }
+        // Hadamard feedback, the octave shifter folded into lines 1 and 3
+        let shg = 0.4 * shim
+        let fb1 = 0.5 * (h1 + h2 + h3 + h4)
+        let fb2 = 0.5 * (h1 - h2 + h3 - h4)
+        let fb3 = 0.5 * (h1 + h2 - h3 - h4)
+        let fb4 = 0.5 * (h1 - h2 - h3 + h4)
+        tail_write(mut l1, xm + shg * sh_out + g * fb1)
+        tail_write(mut l2, g * fb2)
+        tail_write(mut l3, shg * sh_out + g * fb3)
+        tail_write(mut l4, g * fb4)
+        // stereo wet: different mixes of the four walls, then the 250 Hz 4th-order high-pass
+        let wl0 = 0.5 * (h1 + 0.8 * h2 - 0.6 * h3 + 0.5 * h4)
+        let wr0 = 0.5 * (h1 - 0.7 * h2 + 0.8 * h3 + 0.4 * h4)
+        let wl1 = o_b0 * wl0 + o_b1 * lx1 + o_b2 * lx2 - o_a1 * ly1 - o_a2 * ly2
+        lx2 = lx1
+        lx1 = wl0
+        ly2 = ly1
+        ly1 = wl1
+        let wl = p_b0 * wl1 + p_b1 * l2x1 + p_b2 * l2x2 - p_a1 * l2y1 - p_a2 * l2y2
+        l2x2 = l2x1
+        l2x1 = wl1
+        l2y2 = l2y1
+        l2y1 = wl
+        let wr1 = o_b0 * wr0 + o_b1 * rx1 + o_b2 * rx2 - o_a1 * ry1 - o_a2 * ry2
+        rx2 = rx1
+        rx1 = wr0
+        ry2 = ry1
+        ry1 = wr1
+        let wr = p_b0 * wr1 + p_b1 * r2x1 + p_b2 * r2x2 - p_a1 * r2y1 - p_a2 * r2y2
+        r2x2 = r2x1
+        r2x1 = wr1
+        r2y2 = r2y1
+        r2y1 = wr
+        // resonators tuned to the notes, on both channels (right slightly detuned for width)
+        let bankl: f32 = 0.0
+        let bankr: f32 = 0.0
+        for k in 0..nb {
+            let y = r_f1[k] * bl_y1[k] - r_f2[k] * bl_y2[k] + r_g[k] * wl
+            bl_y2[k] = bl_y1[k]
+            bl_y1[k] = y
+            bankl += y
+            let yr = r_f1[k] * br_y1[k] - r_f2[k] * br_y2[k] + r_g[k] * wr
+            br_y2[k] = br_y1[k]
+            br_y1[k] = yr
+            bankr += yr
+        }
+        let scale = 1.0 / maxf(nb.to_f32(), 1.0)
+        bl = bankl * scale
+        br = bankr * scale
+        let rl = wl + reso * 9.0 * bl
+        let rr = wr + reso * 9.0 * br
+        outl[i] = dryl[i] + mix * rl
+        outr[i] = dryr[i] + mix * rr
+        // keep the wet signal finite whatever the settings
+        if !outl[i].is_finite() { outl[i] = dryl[i] }
+        if !outr[i].is_finite() { outr[i] = dryr[i] }
+    }
+    let _ = seconds
+    Stereo { left: outl, right: outr }
+}
+
+/// Make a seamless loop from a render that is `n + xf` samples long: the first `xf` samples are blended
+/// with the continuation after `n`, so the end flows into the start with no seam.
+pub fn loopify(move st: Stereo, n: u64) -> Stereo {
+    // The patch was rendered for n + xfade samples: the audio past n is what the layers that ring over
+    // the loop point leave behind. Folding it back onto the start makes the head the steady-state
+    // continuation of the tail, so the end flows into the start with no seam and nothing fades in.
+    let len = st.left.len()
+    if len <= n { return st }
+    let xf = len - n
+    let outl: Vec<f32> = Vec.filled(n, 0.0)
+    let outr: Vec<f32> = Vec.filled(n, 0.0)
+    for i in 0..n {
+        outl[i] = st.left[i]
+        outr[i] = st.right[i]
+    }
+    for i in 0..xf {
+        if i < n {
+            outl[i] += st.left[n + i]
+            outr[i] += st.right[n + i]
+        }
+    }
+    Stereo { left: outl, right: outr }
+}
+
+test "tail: loopify makes the end flow into the start" {
+    let n: u64 = 4800
+    let xf: u64 = 480
+    let l: Vec<f32> = Vec.filled(n + xf, 0.0)
+    for i in 0..n + xf {
+        l[i] = (TAU * 100.0 * i.to_f32() / SRF).sin()
+    }
+    let st = Stereo { left: l.clone(), right: l }
+    let lp = loopify(st, n)
+    assert lp.left.len() == n
+    // at the wrap the step is no bigger than an ordinary sample step
+    let step = (lp.left[0] - lp.left[n - 1]).abs()
+    assert step < 0.05
+}
+
+/// A crossfaded loop from a render that is `n + xf` samples long: the first `xf` samples of the continuation
+/// (what rings past n) fade out while the head fades in, equal power, so nothing is doubled and nothing dips
+/// at the seam. For beds of noise and weather the head is steady from sample zero.
+pub fn loopify_xfade(move st: Stereo, n: u64) -> Stereo {
+    let len = st.left.len()
+    if len <= n { return st }
+    let xf = len - n
+    let outl: Vec<f32> = Vec.filled(n, 0.0)
+    let outr: Vec<f32> = Vec.filled(n, 0.0)
+    for i in 0..n {
+        outl[i] = st.left[i]
+        outr[i] = st.right[i]
+    }
+    for i in 0..xf {
+        if i < n {
+            let u = i.to_f32() / xf.to_f32()
+            let a = (u * PI * 0.5).sin()
+            let b = (u * PI * 0.5).cos()
+            outl[i] = a * st.left[i] + b * st.left[n + i]
+            outr[i] = a * st.right[i] + b * st.right[n + i]
+        }
+    }
+    Stereo { left: outl, right: outr }
+}
+
+test "tail: crossfaded loop starts on the continuation and wraps without a step" {
+    let n = 48000u64
+    let xf = 4800u64
+    let l: Vec<f32> = Vec.filled(n + xf, 0.0)
+    for i in 0..n + xf {
+        let t = i.to_f32() / SRF
+        l[i] = 0.4 * (TAU * 173.0 * t).sin() + 0.3 * (TAU * 311.0 * t + 0.7).sin()
+    }
+    let st = Stereo { left: l.clone(), right: l.clone() }
+    let lp = loopify_xfade(st, n)
+    assert lp.left.len() == n
+    // the first sample is the continuation at the loop point, not the head doubled
+    assert (lp.left[0] - l[n]).abs() < 0.0001
+    // and the end flows into that start with an ordinary sample step
+    let step = (lp.left[0] - lp.left[n - 1]).abs()
+    assert step < 0.02
+    // after the crossfade the head continues untouched
+    assert (lp.left[n - 1] - l[n - 1]).abs() < 0.0001
+}

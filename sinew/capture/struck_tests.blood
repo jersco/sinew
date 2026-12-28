@@ -1,0 +1,766 @@
+/// Tests for struck learning, playing, mixing and tuning against CAPTURE.md.
+namespace capture
+
+/// 2 ms RMS envelope, as ears/like.py measures it: ms until it first passes 70.7% of the top of the first 0.6 s.
+priv fn measured_rise_ms(x: [f32]) -> f64 {
+    let n = x.len()
+    let top_n = if n < 28800 { n } else { 28800 }
+    let half = 48u64
+    let env: Vec<f64> = Vec.with_capacity(top_n)
+    for i in 0..top_n {
+        let a = if i > half { i - half } else { 0 }
+        let b = if i + half < n { i + half } else { n }
+        let s: f64 = 0.0
+        for j in a..b {
+            let v = x[j].to_f64()
+            s += v * v
+        }
+        env.push((s / (b - a).to_f64()).sqrt())
+    }
+    let top: f64 = 0.0
+    for v in env { if v > top { top = v } }
+    if top <= 0.0 { return 0.0 }
+    for i in 0..top_n {
+        if env[i] > top * 0.70710678 { return i.to_f64() * 1000.0 / 48000.0 }
+    }
+    0.0
+}
+
+priv fn synth(ms: [Mode], secs: f64, noise_rms: f64, seed: u64) -> Vec<f32> {
+    let n = (secs * 48000.0).round().to_u64()
+    let x: Vec<f64> = Vec.filled(n, 0.0)
+    let rng = Rng.from(seed)
+    for i in 0..n {
+        let t = i.to_f64() / 48000.0
+        let s0: f64 = if noise_rms > 0.0 { noise_rms * rng.gauss() } else { 0.0 }
+        x[i] = s0
+        for m in ms {
+            let g = if m.rise > 0.0 { rise_ramp(t, m.rise) } else { 1.0 }
+            x[i] += g * m.gain * (-T60_TO_SIGMA * t / m.t60).exp() * (TAU * m.hz * t + m.phase).cos()
+        }
+    }
+    let out: Vec<f32> = Vec.with_capacity(n)
+    for v in x { out.push(v.to_f32()) }
+    out
+}
+
+priv fn nearest(ms: [Mode], hz: f64) -> Mode {
+    let best: f64 = 1e18
+    let bm = Mode { hz: 1.0, t60: 1.0, gain: 0.0, phase: 0.0 }
+    for m in ms {
+        let d = (m.hz - hz).abs()
+        if d < best {
+            best = d
+            bm = m
+        }
+    }
+    bm
+}
+
+priv fn cents_between(a: f64, b: f64) -> f64 { 1200.0 * (a / b).ln() / LN2 }
+
+priv fn mono_of(st: Stereo) -> Vec<f32> {
+    let n = if st.left.len() < st.right.len() { st.left.len() } else { st.right.len() }
+    let out: Vec<f32> = Vec.with_capacity(n)
+    for i in 0..n { out.push((st.left[i] + st.right[i]) * 0.5) }
+    out
+}
+
+priv fn rms_db(x: [f32], t0: f64, t1: f64) -> f64 {
+    let a = (t0 * 48000.0).round().to_u64()
+    let b0 = (t1 * 48000.0).round().to_u64()
+    let b = if b0 > x.len() { x.len() } else { b0 }
+    if b <= a { return -200.0 }
+    let s: f64 = 0.0
+    for i in a..b {
+        let v = x[i].to_f64()
+        s += v * v
+    }
+    10.0 * (s / (b - a).to_f64() + 1e-24).log10()
+}
+
+priv fn brightness(x: [f32], t0: f64, t1: f64) -> f64 {
+    let a = (t0 * 48000.0).round().to_u64()
+    let b0 = (t1 * 48000.0).round().to_u64()
+    let b = if b0 > x.len() { x.len() } else { b0 }
+    if b <= a + 1 { return 0.0 }
+    let e: f64 = 0.0
+    let d: f64 = 0.0
+    for i in a..b - 1 {
+        let v = x[i].to_f64()
+        let w = x[i + 1].to_f64() - v
+        e += v * v
+        d += w * w
+    }
+    if e <= 1e-20 { return 0.0 }
+    (d / e).sqrt()
+}
+
+priv fn toy_body() -> Body {
+    let modes: Vec<Mode> = []
+    let hs: [f64; 6] = [200.0, 400.0, 800.0, 1600.0, 3200.0, 6400.0]
+    let ts: [f64; 6] = [2.0, 1.5, 1.2, 0.9, 0.7, 0.5]
+    let gs: [f64; 6] = [0.40, 0.25, 0.15, 0.08, 0.04, 0.02]
+    for i in 0..6 {
+        modes.push(Mode { hz: hs[i], t60: ts[i], gain: gs[i], phase: 0.3 * i.to_f64() })
+    }
+    Body { name: "toy", kind: "struck", root: midi_of(200.0), source: "made up", licence: "none", sure: 1.0f32, modes, noise: [], noise_dt: 0.005 }
+}
+
+// ---- learning: known modes ----
+
+test "known modes come back within 2 cents, 10 percent decay and 1 dB gain down to -40 dB with noise" {
+    let truth: [Mode; 5] = [
+        Mode { hz: 196.0, t60: 4.0, gain: 0.40, phase: 0.2 },
+        Mode { hz: 329.63, t60: 2.2, gain: 0.20, phase: -0.7 },
+        Mode { hz: 587.33, t60: 1.2, gain: 0.08, phase: 1.9 },
+        Mode { hz: 1318.51, t60: 0.7, gain: 0.024, phase: -2.2 },
+        Mode { hz: 2637.02, t60: 0.35, gain: 0.004, phase: 1.0 },
+    ]
+    // noise at about -38 dB under the signal
+    let x = synth(truth, 3.5, 0.002, 5)
+    let b = learn_struck(x, "known", "test", "test", 1.0f32)?
+    for t in truth {
+        let m = nearest(b.modes, t.hz)
+        let c = cents_between(m.hz, t.hz).abs()
+        let dr = m.t60 / t.t60
+        let dg = (20.0 * (m.gain / t.gain).log10()).abs()
+        assert c < 2.0
+        assert dr > 0.9 && dr < 1.1
+        assert dg < 1.0
+    }
+    let diff = rebuilt_difference(b, x)
+    assert diff < 5.0
+}
+
+test "a pair 1 Hz apart is found as a pair when the sound is long enough" {
+    let truth: [Mode; 2] = [
+        Mode { hz: 440.0, t60: 3.0, gain: 0.36, phase: 0.0 },
+        Mode { hz: 441.0, t60: 3.0, gain: 0.25, phase: 0.0 },
+    ]
+    let x = synth(truth, 4.0, 0.0, 1)
+    let b = learn_struck(x, "pair", "test", "test", 1.0f32)?
+    assert b.modes.len() >= 2
+    let m1 = nearest(b.modes, 440.0)
+    let m2 = nearest(b.modes, 441.0)
+    assert cents_between(m1.hz, 440.0).abs() < 2.0
+    assert cents_between(m2.hz, 441.0).abs() < 2.0
+    assert m1.t60 > 2.7 && m1.t60 < 3.3 && m2.t60 > 2.7 && m2.t60 < 3.3
+    assert (20.0 * (m1.gain / 0.36).log10()).abs() < 1.0
+    assert (20.0 * (m2.gain / 0.25).log10()).abs() < 1.0
+    assert rebuilt_difference(b, x) < 5.0
+}
+
+test "silent and very short recordings fail in words" {
+    let msgs: Vec<str> = []
+    let z: Vec<f32> = Vec.filled(4000, 0.0)
+    let _b1: Body = learn_struck(z, "z", "t", "t", 1.0f32) catch { CaptureError.Fail { text } => {
+        msgs.push(text)
+        toy_body()
+    } }
+    let sh: Vec<f32> = Vec.filled(300, 0.3)
+    let _b2: Body = learn_struck(sh, "s", "t", "t", 1.0f32) catch { CaptureError.Fail { text } => {
+        msgs.push(text)
+        toy_body()
+    } }
+    assert msgs.len() == 2
+    assert msgs[0].contains("silent")
+    assert msgs[1].contains("short")
+}
+
+test "learning is deterministic: same input gives the same bytes" {
+    let truth: [Mode; 3] = [
+        Mode { hz: 300.0, t60: 1.5, gain: 0.3, phase: 0.1 },
+        Mode { hz: 710.0, t60: 0.8, gain: 0.1, phase: -1.0 },
+        Mode { hz: 1730.0, t60: 0.4, gain: 0.03, phase: 2.0 },
+    ]
+    let x = synth(truth, 2.0, 0.001, 9)
+    let a = learn_struck(x, "det", "t", "t", 1.0f32)?
+    let b = learn_struck(x, "det", "t", "t", 1.0f32)?
+    assert a.to_json() == b.to_json()
+    let pl = Change.plain()
+    let s1 = note(a, 62.0, 0.8, 0.7, pl)
+    let s2 = note(a, 62.0, 0.8, 0.7, pl)
+    assert s1.left.len() == s2.left.len()
+    for i in 0..s1.left.len() { assert s1.left[i] == s2.left[i] && s1.right[i] == s2.right[i] }
+}
+
+test "learning 5 seconds takes under 5 seconds" {
+    let truth: [Mode; 6] = [
+        Mode { hz: 130.81, t60: 3.5, gain: 0.35, phase: 0.0 },
+        Mode { hz: 261.63, t60: 2.5, gain: 0.2, phase: 0.5 },
+        Mode { hz: 523.25, t60: 1.6, gain: 0.1, phase: 1.0 },
+        Mode { hz: 1046.5, t60: 1.0, gain: 0.05, phase: 1.5 },
+        Mode { hz: 2093.0, t60: 0.6, gain: 0.02, phase: 2.0 },
+        Mode { hz: 4186.0, t60: 0.3, gain: 0.008, phase: 2.5 },
+    ]
+    let x = synth(truth, 5.0, 0.001, 3)
+    let t0 = std.perf.now_ns()
+    let b = learn_struck(x, "five", "t", "t", 1.0f32)?
+    let dt = (std.perf.now_ns() - t0).to_f64() / 1e9
+    assert b.modes.len() >= 5
+    assert dt < 5.0
+}
+
+// ---- kinds ----
+
+test "kind guess: a decaying hit is struck; a steady harmonic tone is held" {
+    let hit: [Mode; 3] = [
+        Mode { hz: 523.25, t60: 1.2, gain: 0.3, phase: 0.0 },
+        Mode { hz: 1046.5, t60: 0.6, gain: 0.1, phase: 0.0 },
+        Mode { hz: 2093.0, t60: 0.2, gain: 0.03, phase: 0.0 },
+    ]
+    let g1 = guess_kind(synth(hit, 2.0, 0.0, 1))
+    assert g1.kind == "struck" && g1.sure > 0.8
+    // steady harmonic tone at 110 Hz with 1.5 s of sustain
+    let n = 72000u64
+    let tone: Vec<f32> = Vec.with_capacity(n)
+    for i in 0..n {
+        let t = i.to_f64() / 48000.0
+        let env = clamp01(t / 0.03) * clamp01((1.5 - t) / 0.05)
+        let s: f64 = 0.1 * env * ((TAU * 110.0 * t).sin() + 0.5 * (TAU * 220.0 * t).sin()
+            + 0.45 * (TAU * 330.0 * t).sin() + 0.3 * (TAU * 440.0 * t).sin()
+            + 0.2 * (TAU * 550.0 * t).sin() + 0.12 * (TAU * 660.0 * t).sin())
+        tone.push(s.to_f32())
+    }
+    let g2 = guess_kind(tone)
+    assert g2.kind == "held" && g2.sure > 0.8
+}
+
+test "a whole song of many attacks is marked unsure" {
+    // twelve hits a second for three seconds, each a short decaying note
+    let n = 144000u64
+    let x: Vec<f32> = Vec.with_capacity(n)
+    for i in 0..n {
+        let t = i.to_f64() / 48000.0
+        let ph = (t * 3.0) - (t * 3.0).floor()
+        let s = 0.3 * (-T60_TO_SIGMA * ph / 0.6).exp() * (TAU * 330.0 * t).cos()
+        x.push(s.to_f32())
+    }
+    let g = guess_kind(x)
+    // several attacks at once: confidence is cut to "unsure" or it is not taken as a clean held tone
+    assert g.reason.contains("several attacks") && g.sure < 0.55
+}
+
+test "coincident sounds: one harmonic, bar or bell family passes; two families are unsure" {
+    // one harmonic family: 220 Hz and its partials
+    let harm: [Mode; 4] = [
+        Mode { hz: 220.0, t60: 1.6, gain: 0.3, phase: 0.0 },
+        Mode { hz: 440.0, t60: 1.2, gain: 0.15, phase: 0.0 },
+        Mode { hz: 660.0, t60: 0.9, gain: 0.08, phase: 0.0 },
+        Mode { hz: 880.0, t60: 0.7, gain: 0.04, phase: 0.0 },
+    ]
+    let xh = synth(harm, 3.0, 0.0, 11)
+    let fh = partial_family_verdict(xh)
+    assert fh.verdict == "one"
+    let gh = guess_kind(xh)
+    assert gh.kind == "struck" && gh.sure > 0.6 && !gh.reason.contains("unsure")
+    // a tuned bar (1 : 4 : 10) is one family
+    let bar: [Mode; 3] = [
+        Mode { hz: 262.0, t60: 1.6, gain: 0.3, phase: 0.0 },
+        Mode { hz: 1048.0, t60: 0.8, gain: 0.1, phase: 0.0 },
+        Mode { hz: 2620.0, t60: 0.35, gain: 0.03, phase: 0.0 },
+    ]
+    assert partial_family_verdict(synth(bar, 3.0, 0.0, 12)).verdict == "one"
+    // a free-free bar (1 : 2.756 : 5.404 : 8.933) is one family
+    let ffbar: [Mode; 4] = [
+        Mode { hz: 300.0, t60: 1.8, gain: 0.3, phase: 0.0 },
+        Mode { hz: 826.8, t60: 1.2, gain: 0.12, phase: 0.0 },
+        Mode { hz: 1621.2, t60: 0.7, gain: 0.05, phase: 0.0 },
+        Mode { hz: 2679.9, t60: 0.4, gain: 0.02, phase: 0.0 },
+    ]
+    assert partial_family_verdict(synth(ffbar, 3.0, 0.0, 13)).verdict == "one"
+    // a small bell (hum 0.5, prime 1, tierce 1.2, quint 1.5, nominal 2) is one family
+    let bel: [Mode; 5] = [
+        Mode { hz: 262.0, t60: 2.5, gain: 0.16, phase: 0.0 },
+        Mode { hz: 524.0, t60: 2.2, gain: 0.25, phase: 0.0 },
+        Mode { hz: 628.8, t60: 1.5, gain: 0.1, phase: 0.0 },
+        Mode { hz: 786.0, t60: 1.0, gain: 0.07, phase: 0.0 },
+        Mode { hz: 1048.0, t60: 0.8, gain: 0.06, phase: 0.0 },
+    ]
+    assert partial_family_verdict(synth(bel, 3.0, 0.0, 14)).verdict == "one"
+    // a harmonic hit starting together with a bright separate source: two families, marked unsure
+    let both: [Mode; 7] = [
+        Mode { hz: 200.0, t60: 1.6, gain: 0.3, phase: 0.0 },
+        Mode { hz: 400.0, t60: 1.2, gain: 0.16, phase: 0.0 },
+        Mode { hz: 600.0, t60: 1.0, gain: 0.1, phase: 0.0 },
+        Mode { hz: 800.0, t60: 0.8, gain: 0.05, phase: 0.0 },
+        Mode { hz: 3700.0, t60: 0.9, gain: 0.12, phase: 0.0 },
+        Mode { hz: 7400.0, t60: 0.6, gain: 0.08, phase: 0.0 },
+        Mode { hz: 11100.0, t60: 0.4, gain: 0.05, phase: 0.0 },
+    ]
+    let xb = synth(both, 3.0, 0.0, 15)
+    let fb = partial_family_verdict(xb)
+    assert fb.verdict == "two"
+    assert fb.note.contains("two sounds starting together") && fb.note.contains("unsure")
+    let gb = guess_kind(xb)
+    assert gb.reason.contains("two sounds starting together") && gb.sure < 0.6
+    // two families low in the range (200 and 350 Hz): still not one family, marked unsure
+    let two: [Mode; 6] = [
+        Mode { hz: 200.0, t60: 1.6, gain: 0.25, phase: 0.0 },
+        Mode { hz: 400.0, t60: 1.2, gain: 0.12, phase: 0.0 },
+        Mode { hz: 600.0, t60: 1.0, gain: 0.07, phase: 0.0 },
+        Mode { hz: 350.0, t60: 1.5, gain: 0.22, phase: 0.4 },
+        Mode { hz: 700.0, t60: 1.1, gain: 0.11, phase: 0.4 },
+        Mode { hz: 1050.0, t60: 0.9, gain: 0.06, phase: 0.4 },
+    ]
+    let xt = synth(two, 3.0, 0.0, 16)
+    let ft = partial_family_verdict(xt)
+    assert ft.verdict != "one"
+    let gt = guess_kind(xt)
+    assert gt.reason.contains("unsure") && gt.sure < 0.6
+}
+
+test "pre-roll rumble is skipped and several hits in one recording are refused" {
+    // 2.2 s of low rumble (about a third of the hit's level) then one decaying harmonic hit
+    let n: u64 = (5.2f64 * 48000.0).round().to_u64()
+    let x: Vec<f32> = Vec.with_capacity(n)
+    for i in 0..n {
+        let t = i.to_f64() / 48000.0
+        let rum = if t < 2.2 { 0.13 * (1.0 + 0.6 * (TAU * 2.3 * t).sin()) * (TAU * 50.0 * t).sin() } else { 0.0 }
+        let th = if t >= 2.2 { t - 2.2 } else { 0.0 }
+        let hit = if t >= 2.2 { 0.5 * (-T60_TO_SIGMA * th / 1.6).exp() * ((TAU * 220.0 * th).sin() + 0.5 * (TAU * 440.0 * th).sin() + 0.25 * (TAU * 660.0 * th).sin()) } else { 0.0 }
+        x.push((rum + hit).to_f32())
+    }
+    let on_s = onset_sample(x).to_f64() / 48000.0
+    assert on_s > 2.1 && on_s < 2.25
+    assert count_attacks(x) == 1
+    let g = guess_kind(x)
+    assert !g.reason.contains("several attacks")
+    // two hits a second apart: refused in words
+    let n2: u64 = (2.6f64 * 48000.0).round().to_u64()
+    let y: Vec<f32> = Vec.with_capacity(n2)
+    for i in 0..n2 {
+        let t = i.to_f64() / 48000.0
+        let t2 = t - 1.0
+        let s1 = 0.5 * (-T60_TO_SIGMA * t / 0.6).exp() * (TAU * 330.0 * t).cos()
+        let s2 = if t2 >= 0.0 { 0.5 * (-T60_TO_SIGMA * t2 / 0.6).exp() * (TAU * 330.0 * t2).cos() } else { 0.0 }
+        y.push((s1 + s2).to_f32())
+    }
+    assert count_attacks(y) == 2
+    let msgs: Vec<str> = []
+    let _b: Body = learn(y, LearnRequest { name: "two", source: "t", licence: "t", kind: "auto" }) catch { CaptureError.Fail { text } => {
+        msgs.push(text)
+        toy_body()
+    } }
+    assert msgs.len() == 1 && msgs[0].contains("2 separate attacks")
+}
+
+test "verdict keeps hits and pitch certainty apart: one anvil hit vs several hits" {
+    // one inharmonic hit: the strong partials do not fit one pitch family, but it is one hit
+    let truth: [Mode; 7] = [
+        Mode { hz: 493.0, t60: 0.20, gain: 0.10, phase: 0.2 },
+        Mode { hz: 1210.0, t60: 0.05, gain: 0.35, phase: 0.5 },
+        Mode { hz: 1240.0, t60: 0.04, gain: 0.25, phase: -2.0 },
+        Mode { hz: 5000.0, t60: 0.15, gain: 0.45, phase: 0.3 },
+        Mode { hz: 5260.0, t60: 0.10, gain: 0.30, phase: 1.2 },
+        Mode { hz: 5625.0, t60: 0.08, gain: 0.20, phase: -0.8 },
+        Mode { hz: 7200.0, t60: 0.20, gain: 0.10, phase: 1.7 },
+    ]
+    let x = synth(truth, 2.0, 0.0005, 7)
+    let g = guess_kind(x)
+    assert g.kind == "struck" && g.hits == 1 && g.pitch_sure < 0.55
+    let b = learn(x, LearnRequest { name: "anvil", source: "test", licence: "none", kind: "auto" })?
+    assert b.kind == "struck" && b.hits == 1 && b.pitch_sure < 0.55
+    assert b.to_json().contains("\"hits\": 1")
+    assert b.to_json().contains("\"pitch_sure\"")
+    // two separate hits: hits is two, and learning still refuses a merged body
+    let n2: u64 = (2.6f64 * 48000.0).round().to_u64()
+    let y: Vec<f32> = Vec.with_capacity(n2)
+    for i in 0..n2 {
+        let t = i.to_f64() / 48000.0
+        let t2 = t - 1.0
+        let s1 = 0.5 * (-T60_TO_SIGMA * t / 0.6).exp() * (TAU * 330.0 * t).cos()
+        let s2 = if t2 >= 0.0 { 0.5 * (-T60_TO_SIGMA * t2 / 0.6).exp() * (TAU * 330.0 * t2).cos() } else { 0.0 }
+        y.push((s1 + s2).to_f32())
+    }
+    assert guess_kind(y).hits == 2
+    let bh = learn_struck(y, "two hits", "test", "test", 1.0f32)?
+    assert bh.hits == 2
+    let msgs: Vec<str> = []
+    let _bad: Body = learn(y, LearnRequest { name: "two", source: "t", licence: "t", kind: "auto" }) catch { CaptureError.Fail { text } => {
+        msgs.push(text)
+        toy_body()
+    } }
+    assert msgs.len() == 1 && msgs[0].contains("2 separate attacks")
+}
+
+// ---- playing: laws ----
+
+test "bigger is lower and rings longer" {
+    let b = toy_body()
+    let pl = Change.plain()
+    let one = mono_of(note(b, 60.0, 0.7, 2.0, pl))
+    let big = mono_of(note(b, 60.0, 0.7, 2.0, Change { size: 2.0, ..pl }))
+    let c1 = spectral_centroid(one)
+    let c2 = spectral_centroid(big)
+    assert c2 < c1 * 0.62
+    assert rms_db(big, 0.9, 1.2) > rms_db(one, 0.9, 1.2) + 6.0
+}
+
+test "harder is brighter, not only louder; harder hits are brighter too" {
+    let b = toy_body()
+    let pl = Change.plain()
+    let soft = mono_of(note(b, 60.0, 0.6, 1.0, Change { hardness: 0.1, ..pl }))
+    let hard = mono_of(note(b, 60.0, 0.6, 1.0, Change { hardness: 0.9, ..pl }))
+    assert spectral_centroid(hard) > spectral_centroid(soft) * 1.15
+    assert rms_db(hard, 0.0, 0.2) > rms_db(soft, 0.0, 0.2)
+    let low = mono_of(note(b, 60.0, 0.3, 1.0, pl))
+    let high = mono_of(note(b, 60.0, 0.9, 1.0, pl))
+    assert spectral_centroid(high) > spectral_centroid(low) * 1.08
+    assert rms_db(high, 0.0, 0.2) > rms_db(low, 0.0, 0.2) + 6.0
+}
+
+test "material sets how fast the highs die: steel keeps them, flesh does not" {
+    let b = toy_body()
+    let pl = Change.plain()
+    let flesh = mono_of(note(b, 60.0, 0.7, 1.5, Change { material: 0.0, ..pl }))
+    let steel = mono_of(note(b, 60.0, 0.7, 1.5, Change { material: 1.0, ..pl }))
+    // steel still has its highs after the first tenth of a second, flesh has lost them
+    let cf = brightness(flesh, 0.08, 0.4)
+    let cs = brightness(steel, 0.08, 0.4)
+    assert cs > cf * 1.6
+    assert material_tilt(0.0) > material_tilt(1.0)
+}
+
+test "tension spreads the modes upward while the root stays" {
+    let b = toy_body()
+    let pl = Change.plain()
+    let calm = mono_of(note(b, 60.0, 0.7, 1.5, pl))
+    let tight = mono_of(note(b, 60.0, 0.7, 1.5, Change { tension: 0.4, ..pl }))
+    assert spectral_centroid(tight) > spectral_centroid(calm) * 1.12
+}
+
+priv fn first_n_rms_db(x: [f32], n: u64) -> f64 {
+    let m = if n < x.len() { n } else { x.len() }
+    if m == 0 { return -200.0 }
+    let s: f64 = 0.0
+    for i in 0..m { s += x[i].to_f64() * x[i].to_f64() }
+    10.0 * (s / m.to_f64() + 1e-24).log10()
+}
+
+priv fn crest_db(x: [f32], n: u64) -> f64 {
+    let m = if n < x.len() { n } else { x.len() }
+    if m == 0 { return 0.0 }
+    let mut_pk: f64 = 1e-12
+    let mut_e: f64 = 0.0
+    for i in 0..m {
+        let v = x[i].to_f64().abs()
+        if v > mut_pk { mut_pk = v }
+        mut_e += v * v
+    }
+    let rms = (mut_e / m.to_f64()).sqrt()
+    20.0 * (mut_pk / if rms > 1e-12 { rms } else { 1e-12 }).log10()
+}
+
+/// Power above 2 kHz relative to the whole note (linear fraction, in dB).
+priv fn high_share_db(x: [f32]) -> f64 {
+    let n = x.len()
+    let e_hi: f64 = 0.0
+    let e_all: f64 = 0.0
+    // DFT on a decimated-to-8k probe would blur the split; use an exact Goertzel-free FFT on 16384.
+    let m = if n < 16384 { n } else { 16384 }
+    let re: Vec<f64> = Vec.filled(16384, 0.0)
+    let im: Vec<f64> = Vec.filled(16384, 0.0)
+    for i in 0..m {
+        let w = 0.5 - 0.5 * (TAU * i.to_f64() / (m - 1).to_f64()).cos()
+        re[i] = x[i].to_f64() * w
+    }
+    fft(mut re, mut im, false)
+    for k in 1..8192 {
+        let f = k.to_f64() * 48000.0 / 16384.0
+        let p = re[k] * re[k] + im[k] * im[k]
+        e_all += p
+        if f >= 2000.0 { e_hi += p }
+    }
+    10.0 * (e_hi / if e_all > 1e-30 { e_all } else { 1e-30 }).log10()
+}
+
+/// A small inharmonic struck body with a sharp, loud transient at the strike.
+priv fn anvil_test_body() -> Body {
+    let modes: Vec<Mode> = [
+        Mode { hz: 493.0, t60: 0.18, gain: 0.05, phase: 0.2 },
+        Mode { hz: 1200.0, t60: 0.03, gain: 0.55, phase: 0.5 },
+        Mode { hz: 1214.0, t60: 0.03, gain: 0.45, phase: -2.5 },
+        Mode { hz: 5000.0, t60: 0.15, gain: 0.45, phase: 0.3 },
+        Mode { hz: 5100.0, t60: 0.14, gain: 0.35, phase: -1.0 },
+        Mode { hz: 5260.0, t60: 0.08, gain: 0.30, phase: 1.5 },
+        Mode { hz: 5625.0, t60: 0.40, gain: 0.10, phase: 0.7 },
+        Mode { hz: 7200.0, t60: 0.25, gain: 0.05, phase: -0.4 },
+        Mode { hz: 8200.0, t60: 0.30, gain: 0.03, phase: 1.9 },
+    ]
+    Body { name: "test anvil", kind: "struck", root: 45.0, source: "made up", licence: "none", sure: 0.4f32, modes, noise: [], noise_dt: 0.005 }
+}
+
+test "drive is a real dirt control on struck bodies: crest falls, highs rise, level held, zero exact" {
+    let b = anvil_test_body()
+    let pl = Change.plain()
+    let dry = mono_of(note(b, 45.0, 0.8, 1.0, pl))
+    let half = mono_of(note(b, 45.0, 0.8, 1.0, Change { drive: 0.5, ..pl }))
+    let full = mono_of(note(b, 45.0, 0.8, 1.0, Change { drive: 1.0, ..pl }))
+    // drive 0 (and a tiny negative value) is the clean note, sample for sample.
+    let zero = mono_of(note(b, 45.0, 0.8, 1.0, Change { drive: 0.0, ..pl }))
+    for i in 0..dry.len() { assert dry[i] == zero[i] }
+    let n: u64 = (0.19f64 * 48000.0).round().to_u64()
+    let c0 = crest_db(dry, n)
+    let c5 = crest_db(half, n)
+    let c1 = crest_db(full, n)
+    assert c0 - c5 >= 3.0
+    assert c0 - c1 >= 6.0
+    // Energy above 2 kHz rises with the control.
+    let h0 = high_share_db(dry)
+    let h5 = high_share_db(half)
+    let h1 = high_share_db(full)
+    assert h5 > h0 && h1 > h5
+    // Whole-note loudness stays within 1.5 dB.
+    for i in 0..2u64 {
+        let y = if i == 0 { half } else { full }
+        let l0 = first_n_rms_db(dry, dry.len())
+        let l1 = first_n_rms_db(y, y.len())
+        assert (l1 - l0).abs() <= 1.5
+    }
+    // No DC offset, and the strike still reaches its top inside 10 ms.
+    let mean: f64 = 0.0
+    let mut_pk = 0.0f64
+    let mut_at = 0u64
+    for i in 0..full.len() {
+        let v = full[i].to_f64()
+        mean += v
+        if i < 480 {
+            if v.abs() > mut_pk { mut_pk = v.abs(); mut_at = i }
+        }
+    }
+    mean = mean / full.len().to_f64()
+    assert mean.abs() < 0.001
+    assert mut_at < 480
+    for v in full { assert finite32(v) && v.abs() <= 1.0 }
+}
+
+priv fn tone_power_db(x: [f32], hz: f64) -> f64 {
+    let n = if x.len() < 24000 { x.len() } else { 24000 }
+    if n < 64 { return -200.0 }
+    let re: f64 = 0.0
+    let im: f64 = 0.0
+    for i in 0..n {
+        let w = 0.5 - 0.5 * (TAU * i.to_f64() / (n - 1).to_f64()).cos()
+        let v = x[i].to_f64() * w
+        let a = TAU * hz * i.to_f64() / 48000.0
+        re += v * a.cos()
+        im += v * a.sin()
+    }
+    10.0 * ((re * re + im * im) + 1e-30).log10()
+}
+
+test "drive does not alias a high note (16x oversampled soft clip)" {
+    let hz0 = 7000.0
+    let b = Body { name: "high sine", kind: "struck", root: midi_of(hz0), source: "t", licence: "t", sure: 1.0f32,
+        modes: [Mode { hz: hz0, t60: 50.0, gain: 0.5, phase: 0.0 }], noise: [], noise_dt: 0.005 }
+    let y = mono_of(note(b, midi_of(hz0).to_f32(), 0.7, 0.3, Change { drive: 1.0, ..Change.plain() }))
+    let p0 = tone_power_db(y, hz0)
+    // Folded harmonics of 7 kHz would land near 3 kHz and 11 kHz; none should be audible.
+    assert tone_power_db(y, 3000.0) < p0 - 50.0
+    assert tone_power_db(y, 11000.0) < p0 - 50.0
+    assert tone_power_db(y, 17000.0) < p0 - 50.0
+}
+
+test "drive on a held body changes the band spectrum at each step from 0 to 0.5 to 1" {
+    let hd = HeldData { h0: 220.0f32, duration: 1.0f32, pitch: [], harmonics: [1.0f32, 0.5, 0.3, 0.2, 0.1, 0.05], lpc: [0.0f32, 0.0, 0.0, 0.0], vibrato_hz: 0.0f32, vibrato_cents: 0.0f32, roughness: 0.0f32, attack: 0.02f32, release: 0.06f32, level: 0.2f32, noise_dt: 0.02f32 }
+    let b = Body { name: "held drive", kind: "held", root: 57.0, source: "test", licence: "none", sure: 1.0f32, modes: [], noise: [], noise_dt: 0.02, held: .Some(hd) }
+    let pl = Change.plain()
+    let a = mono_of(note(b, 57.0, 0.7, 0.8, pl))
+    let m = mono_of(note(b, 57.0, 0.7, 0.8, Change { drive: 0.5, ..pl }))
+    let z = mono_of(note(b, 57.0, 0.7, 0.8, Change { drive: 1.0, ..pl }))
+    let sa = log_spectrogram_db(a, 1.0)
+    let sm = log_spectrogram_db(m, 1.0)
+    let sz = log_spectrogram_db(z, 1.0)
+    let n = if sa.len() < sm.len() { sa.len() } else { sm.len() }
+    let n2 = if n < sz.len() { n } else { sz.len() }
+    let bands = SPEC_BANDS
+    // mean band log-spectrum, then the largest change over all bands (in dB)
+    let mut_d1 = 0.0f64
+    let mut_d2 = 0.0f64
+    for bnd in 0..bands {
+        let v0: f64 = 0.0
+        let v1: f64 = 0.0
+        let v2: f64 = 0.0
+        let frames = n / bands
+        let frames2 = n2 / bands
+        for f in 0..frames {
+            v0 += sa[f * bands + bnd]
+            v1 += sm[f * bands + bnd]
+        }
+        for f in 0..frames2 { v2 += sz[f * bands + bnd] }
+        let d1 = (v1 / frames.to_f64() - v0 / frames.to_f64()).abs()
+        let d2 = (v2 / frames2.to_f64() - v1 / frames.to_f64()).abs()
+        if d1 > mut_d1 { mut_d1 = d1 }
+        if d2 > mut_d2 { mut_d2 = d2 }
+    }
+    assert mut_d1 >= 3.0
+    assert mut_d2 >= 3.0
+}
+
+test "dense noise bed follows a slow swell, lasts the whole note and is deterministic" {
+    let bands: Vec<NoiseBand> = Vec.with_capacity(24)
+    let pts = 200u64
+    for b in 0..24u64 {
+        let hz = noise_center(b)
+        let env: Vec<f32> = Vec.with_capacity(pts)
+        for i in 0..pts {
+            let t = i.to_f64() * 0.01
+            // slow 0.4 s rise, hold, then decay; only the 1 kHz region sounds
+            let mut_v = 0.0f64
+            if b == 12 {
+                if t < 0.4 { mut_v = 0.05 * (t / 0.4) } else { mut_v = 0.05 * (1.0 - 0.25 * (t - 0.4)) }
+            }
+            env.push(mut_v.to_f32())
+        }
+        bands.push(NoiseBand { hz, env })
+    }
+    let b = Body { name: "bed", kind: "struck", root: 60.0, source: "t", licence: "t", sure: 1.0f32, modes: [], noise: bands, noise_dt: 0.01, dense: true }
+    let st = note(b, 60.0, 0.7, 2.0, Change.plain())
+    let m = mono_of(st)
+    let early = rms_db(m, 0.03, 0.10)
+    let late = rms_db(m, 0.8, 1.2)
+    assert late > early + 3.0
+    let tail = rms_db(m, 1.4, 1.7)
+    assert tail > -80.0
+    let c = spectral_centroid(m)
+    assert c > 500.0 && c < 2200.0
+    let st2 = note(b, 60.0, 0.7, 2.0, Change.plain())
+    for i in 0..st.left.len() { assert st.left[i] == st2.left[i] && st.right[i] == st2.right[i] }
+}
+
+test "pitch moves the modes and leaves the attack noise where it is" {
+    // a body with only attack noise: its spectrum does not move with the note played
+    let band = NoiseBand { hz: 1000.0, env: Vec.filled(40, 0.08f32) }
+    let nb = Body { name: "hiss", kind: "struck", root: 60.0, source: "t", licence: "t", sure: 1.0f32, modes: [], noise: [band], noise_dt: 0.005 }
+    let pl = Change.plain()
+    let low = mono_of(note(nb, 40.0, 0.7, 0.5, pl))
+    let high = mono_of(note(nb, 88.0, 0.7, 0.5, pl))
+    let c1 = spectral_centroid(low)
+    let c2 = spectral_centroid(high)
+    assert c1 > 400.0 && (c1 - c2).abs() / c1 < 0.03
+    // modes do move with pitch: an octave up puts the modes an octave up
+    let b = toy_body()
+    let a = mono_of(note(b, 60.0, 0.7, 1.0, pl))
+    let up = mono_of(note(b, 72.0, 0.7, 1.0, pl))
+    assert spectral_centroid(up) > spectral_centroid(a) * 1.6
+}
+
+test "notes stay finite and bounded for every extreme change and velocity" {
+    let b = toy_body()
+    for i in 0..8u64 {
+        let pl = Change.plain()
+        let c = if i == 0 { Change { size: 0.05, ..pl } }
+            else if i == 1 { Change { size: 50.0, ..pl } }
+            else if i == 2 { Change { material: 0.0, hardness: 0.0, place: 0.0, ..pl } }
+            else if i == 3 { Change { material: 1.0, hardness: 1.0, place: 1.0, ..pl } }
+            else if i == 4 { Change { tension: -0.6, drive: 1.0, ..pl } }
+            else if i == 5 { Change { tension: 0.8, drive: 1.0,..pl } }
+            else if i == 6 { Change { place: 0.13, hardness: 1.0, drive: 1.0, ..pl } }
+            else { pl }
+        let midi: f32 = if i == 0 { 0.0 } else if i == 1 { 127.0 } else { 60.0 }
+        let vel: f32 = if i == 0 { 0.0 } else if i == 1 { 1.0 } else { 0.9 }
+        let st = note(b, midi, vel, 0.4, c)
+        assert st.left.len() == st.right.len() && st.left.len() > 0
+        for v in st.left { assert finite32(v) && v.abs() <= 1.0 }
+        for v in st.right { assert finite32(v) && v.abs() <= 1.0 }
+    }
+}
+
+// ---- rise of the attack ----
+
+test "known rises come back and the rebuilt sound rises as the real one does" {
+    let truth: [Mode; 3] = [
+        Mode { hz: 220.0, t60: 1.5, gain: 0.35, phase: 0.2, rise: 0.003 },
+        Mode { hz: 660.0, t60: 0.9, gain: 0.2, phase: -0.4, rise: 0.012 },
+        Mode { hz: 1760.0, t60: 0.5, gain: 0.1, phase: 1.0, rise: 0.025 },
+    ]
+    let x = synth(truth, 1.5, 0.0, 4)
+    let b = learn_struck(x, "rise", "test", "test", 1.0f32)?
+    for t in truth {
+        let m = nearest(b.modes, t.hz)
+        // within 30% or 2 ms, whichever is more
+        let tol = if t.rise * 0.3 > 0.002 { t.rise * 0.3 } else { 0.002 }
+        assert (m.rise - t.rise).abs() < tol
+    }
+    let st = note(b, b.root.to_f32(), 0.7f32, 1.5f32, Change.plain())
+    let rb = mono_of(st)
+    let real_rise = measured_rise_ms(x)
+    let ours = measured_rise_ms(rb)
+    let tol2 = if real_rise * 0.3 > 2.0 { real_rise * 0.3 } else { 2.0 }
+    assert (ours - real_rise).abs() < tol2
+}
+
+test "bigger rises slower, harder strikes faster, pitch keeps the rise" {
+    
+    let pl = Change.plain()
+    let b = Body { name: "r", kind: "struck", root: 60.0, source: "t", licence: "t", sure: 1.0f32,
+        modes: [Mode { hz: 262.0, t60: 1.2, gain: 0.35, phase: 0.0, rise: 0.01 },
+                Mode { hz: 786.0, t60: 0.8, gain: 0.18, phase: 0.5, rise: 0.01 },
+                Mode { hz: 2093.0, t60: 0.4, gain: 0.08, phase: 1.0, rise: 0.01 }],
+        noise: [], noise_dt: 0.005 }
+    let base = measured_rise_ms(mono_of(note(b, 60.0, 0.7, 1.0, pl)))
+    let big = measured_rise_ms(mono_of(note(b, 60.0, 0.7, 1.0, Change { size: 2.0, ..pl })))
+    let soft = measured_rise_ms(mono_of(note(b, 60.0, 0.7, 1.0, Change { hardness: 0.0, ..pl })))
+    let hard = measured_rise_ms(mono_of(note(b, 60.0, 0.7, 1.0, Change { hardness: 1.0, ..pl })))
+    let upper = measured_rise_ms(mono_of(note(b, 72.0, 0.7, 1.0, pl)))
+    assert big > base * 1.15
+    assert hard < soft * 0.95
+    assert (upper - base).abs() < 0.6
+}
+
+// ---- mixing and tuning ----
+
+test "mix at 0 is a, at 1 is b, and halfway pairs modes in log frequency and log decay" {
+    let a = toy_body()
+    let modes: Vec<Mode> = []
+    for m in a.modes {
+        modes.push(Mode { hz: m.hz * 2.0, t60: m.t60 * 2.0, gain: m.gain, phase: m.phase })
+    }
+    let b = Body { name: "toy2", kind: "struck", root: a.root + 12.0, source: "made up", licence: "none", sure: 1.0f32, modes, noise: [], noise_dt: 0.005 }
+    let m0 = mix(a, b, 0.0)
+    let m1 = mix(a, b, 1.0)
+    assert m0.to_json() == a.to_json()
+    assert m1.to_json() == b.to_json()
+    let h = mix(a, b, 0.5)
+    assert h.modes.len() == 6
+    assert (h.root - (a.root + 6.0)).abs() < 0.001
+    let f = nearest(h.modes, 200.0 * 1.41421356237)
+    assert (f.hz - 200.0 * (2.0f64).sqrt()).abs() < 0.01
+    assert (f.t60 - 2.0 * (2.0f64).sqrt()).abs() < 0.01
+    let pl = Change.plain()
+    let st = note(h, 57.0, 0.8, 0.8, pl)
+    for v in st.left { assert finite32(v) }
+}
+
+test "tune plays a melody of notes that ring on past their length" {
+    let b = toy_body()
+    let notes: [NoteEv; 3] = [
+        NoteEv { at: 0.0, dur: 0.4, midi: 60.0, vel: 0.8 },
+        NoteEv { at: 0.5, dur: 0.4, midi: 64.0, vel: 0.7 },
+        NoteEv { at: 1.0, dur: 0.6, midi: 67.0, vel: 0.85 },
+    ]
+    let st = tune(b, notes, Change.plain())
+    assert st.left.len() == st.right.len()
+    let secs = st.left.len().to_f64() / 48000.0
+    assert secs > 1.8 && secs < 8.0
+    for v in st.left { assert finite32(v) }
+    let m = mono_of(st)
+    assert rms_db(m, 0.02, 0.12) > -40.0
+    assert rms_db(m, 0.52, 0.6) > -40.0
+    assert rms_db(m, 1.02, 1.15) > -40.0
+}
+
+test "tuning far from the root keeps the attack noise in place" {
+    // compare the narrow-band early noise of two pitches on a body with noise only at 3 kHz
+    let band = NoiseBand { hz: 3000.0, env: Vec.filled(40, 0.08f32) }
+    let nb = Body { name: "hiss", kind: "struck", root: 60.0, source: "t", licence: "t", sure: 1.0f32, modes: [], noise: [band], noise_dt: 0.005 }
+    let pl = Change.plain()
+    let a = mono_of(note(nb, 48.0, 0.7, 0.3, pl))
+    let b = mono_of(note(nb, 84.0, 0.7, 0.3, pl))
+    let ca = spectral_centroid(a)
+    let cb = spectral_centroid(b)
+    assert ca > 1500.0
+    assert (ca - cb).abs() / ca < 0.02
+}

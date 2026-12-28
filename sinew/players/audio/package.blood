@@ -1,0 +1,13 @@
+/// `audio`: pure-Blood zero-allocation studio DSP, hybrid drum/synth racks, score DSL, and
+/// objective audio QA (zero C FFI).
+Package {
+    name: "audio"
+    caps: []
+    batches: [
+        Batch { name: "core", include: ["players/audio/core/*.blood"] }
+        Batch { name: "dsp", include: ["players/audio/dsp/*.blood"] }
+        Batch { name: "sample", include: ["players/audio/sample/*.blood"] }
+        Batch { name: "score", include: ["players/audio/score/*.blood"] }
+        Batch { name: "verify", include: ["players/audio/verify/*.blood"] }
+    ]
+}

@@ -1,0 +1,20 @@
+# built
+build/
+.vein/
+.blood/
+*.xcodeproj/
+__pycache__/
+.DS_Store
+*.f32
+# made again by the tools: `foundry_cli pack`, compose/*.py
+sinew/assets/sounds/*.wav
+music/**/*.wav
+progress/*
+!progress/foundry/
+progress/foundry/*
+!progress/foundry/tools/
+# recordings we only measure against (free, but not ours to ship): reference/README.md and SOURCES.json say where to get them
+reference/iowa-*/
+reference/real/**/*.wav
+reference/opus_*.png
+/foundry_cli

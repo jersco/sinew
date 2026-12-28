@@ -1,0 +1,5 @@
+Package {
+    name: "sinew_wasm"
+    deps: [Dep { name: "engine", source: .Path { path: "../engine" }, caps: [] }]
+    ffi: Ffi { symbols: ["sinew_check", "sinew_frames", "sinew_part", "sinew_note", "sinew_loop", "sinew_loop_raw"] }
+}

@@ -1,0 +1,194 @@
+/// The six stock medieval instruments (12..17) in the engine: sound, pitch, clicks, levels,
+/// determinism, moving controls and loops.
+namespace engine.stock_tests
+
+priv fn score_text(instrument: str, notes: str, controls: str, wet: str) -> str {
+    "{\"title\":\"Stock test\",\"seed\":7,\"room\":{\"size\":0.5,\"damp\":0.5,\"wet\":$wet},\"scenes\":[{\"name\":\"s\",\"bpm\":120,\"beats_per_bar\":4,\"bars\":4,\"parts\":[{\"instrument\":\"$instrument\",\"controls\":$controls,\"notes\":$notes}]}]}"
+}
+
+priv fn line() -> str { "[[0,1,60,0.6],[1,1,62,0.6],[2,1,64,0.6],[3,1,65,0.6],[4,1,64,0.6],[5,1,62,0.6]]" }
+
+priv fn names() -> [str; 6] { ["lute", "recorder", "dulcimer", "hurdygurdy", "shawm", "bells"] }
+
+priv fn mono_of(st: engine.Stereo) -> Vec<f32> {
+    let m: Vec<f32> = Vec.filled(st.left.len(), 0.0)
+    for i in 0..st.left.len() { m[i] = 0.5 * (st.left[i] + st.right[i]) }
+    m
+}
+
+priv fn same_bytes(a: engine.Stereo, b: engine.Stereo) -> bool {
+    if a.left.len() != b.left.len() || a.right.len() != b.right.len() { return false }
+    for i in 0..a.left.len() {
+        if a.left[i] != b.left[i] || a.right[i] != b.right[i] { return false }
+    }
+    true
+}
+
+/// 10 ms blocks whose second difference jumps well past the block's own rms: a click detector.
+priv fn click_blocks(st: engine.Stereo) -> u64 {
+    let n = st.left.len()
+    let bad: u64 = 0
+    let blk: u64 = 480
+    let i0: u64 = 0
+    while i0 + blk + 1 < n {
+        let m: f32 = 0.0
+        let e: f64 = 0.0
+        for j in 0..blk {
+            let i = i0 + j + 1
+            let dl = (st.left[i + 1] - 2.0 * st.left[i] + st.left[i - 1]).abs()
+            let dr = (st.right[i + 1] - 2.0 * st.right[i] + st.right[i - 1]).abs()
+            let d = if dl > dr { dl } else { dr }
+            if d > m { m = d }
+            e += (d * d).to_f64()
+        }
+        let rms = (e / blk.to_f64()).sqrt().to_f32()
+        if rms > 1e-5 && m > rms * 14.0 { bad += 1 }
+        i0 += blk
+    }
+    bad
+}
+
+test "stock instruments 12..17 sound in a score, in tune and without clicks" {
+    let ns = "[[0,1,60,0.6]]"
+    for i in 0..6u64 {
+        let s = engine.read(score_text(names()[i], ns, "{}", "0"))?
+        let st = engine.render_part(s, 0, 12 + i)
+        assert st.left.len() == st.right.len() && st.left.len() > 0
+        let pk = st.peak()
+        assert pk > 0.005
+        let m = mono_of(st)
+        let got = engine.measure.pitch_hz(m, 0.10, 4096, engine.mathx.hz(60.0))
+        let off = engine.measure.cents_off(got, 60.0)
+        assert off.abs() <= 10.0
+        assert click_blocks(st) == 0
+    }
+}
+
+test "stock instruments give the same bytes twice for the same score" {
+    let ns = "[[0,1,60,0.6],[1,1,62,0.6],[4,1,64,0.6]]"
+    for i in 0..6u64 {
+        let a = engine.read(score_text(names()[i], ns, "{}", "0.2"))?
+        let b = engine.read(score_text(names()[i], ns, "{}", "0.2"))?
+        let sa = engine.render_part(a, 0, 12 + i)
+        let sb = engine.render_part(b, 0, 12 + i)
+        assert same_bytes(sa, sb)
+    }
+}
+
+test "stock instruments are within 2 dB of the choir on the same line at velocity 0.6" {
+    let sc = engine.read(score_text("choir", line(), "{}", "0"))?
+    let ct = engine.render_part(sc, 0, 18)
+    let lc = engine.measure.k_rms_db(ct.left, ct.right)
+    for i in 0..6u64 {
+        let s = engine.read(score_text(names()[i], line(), "{}", "0"))?
+        let st = engine.render_part(s, 0, 12 + i)
+        let l = engine.measure.k_rms_db(st.left, st.right)
+        assert (l - lc).abs() <= 2.0
+    }
+}
+
+test "stock instruments keep the loop at the scene's exact length" {
+    let s = engine.read(score_text("recorder", "[[0,1,60,0.6],[1,1,62,0.6],[3,1,64,0.6]]", "{}", "0"))?
+    let lp = engine.r#loop(s, 0, -1)
+    assert lp.left.len() == s.scenes[0].frames() && lp.right.len() == s.scenes[0].frames()
+    assert lp.peak() > 0.001
+    let st = engine.r#loop(s, 0, 13)
+    assert st.left.len() == s.scenes[0].frames() && st.right.len() == s.scenes[0].frames()
+    assert st.peak() > 0.001
+}
+
+test "a moving stock control splits at the rest and keeps gain, pan and dirt working" {
+    // Two recorder phrases with a rest; c0 moves 0.1 -> 0.9 between them.
+    let ns = "[[0,1,72,0.6],[1,1,74,0.6],[4,1,76,0.6],[5,1,74,0.6]]"
+    let moving = "{\"air\":[[0,0.1],[4,0.9]]}"
+    let flat = "{\"air\":[[0,0.1]]}"
+    let s1 = engine.read(score_text("recorder", ns, moving, "0"))?
+    let s2 = engine.read(score_text("recorder", ns, flat, "0"))?
+    let a = engine.render_part(s1, 0, 13)
+    let b = engine.render_part(s2, 0, 13)
+    assert a.peak() > 0.001 && click_blocks(a) == 0
+    // The second phrase differs because its control was read at its start.
+    let i0: u64 = 4 * 24000 + 4800
+    let i1: u64 = 4 * 24000 + 14400
+    let d: f64 = 0.0
+    for i in i0..i1 {
+        let x = (a.left[i] - b.left[i]).to_f64()
+        d += x * x
+    }
+    assert d > 1e-6
+    // Pan and gain go through the same path as other parts.
+    let panned = score_text("recorder", ns, flat, "0").replace("\"notes\"", "\"pan\":-1,\"gain\":0.5,\"notes\"")
+    let sp = engine.read(panned)?
+    let pp = engine.render_part(sp, 0, 13)
+    assert pp.peak() > 0.001 && pp.left.len() == b.left.len()
+}
+
+test "cello, greatbell and growl stay within 2 dB of the choir inside their ranges" {
+    // One six-note line for each, well inside the instrument's range.
+    let names: [str; 3] = ["cello", "greatbell", "growl"]
+    let bases: [u64; 3] = [48, 46, 36]
+    for i in 0..3u64 {
+        let b = bases[i].to_i64()
+        let ln = "[[0,1,$b,0.6],[1,1,${b + 2},0.6],[2,1,${b + 4},0.6],[3,1,${b + 5},0.6],[4,1,${b + 4},0.6],[5,1,${b + 2},0.6]]"
+        let sc = engine.read(score_text("choir", ln, "{}", "0"))?
+        let ct = engine.render_part(sc, 0, 18)
+        let lc = engine.measure.k_rms_db(ct.left, ct.right)
+        let s = engine.read(score_text(names[i], ln, "{}", "0"))?
+        let st = engine.render_part(s, 0, 20 + i)
+        assert st.peak() > 0.001
+        let l = engine.measure.k_rms_db(st.left, st.right)
+        assert (l - lc).abs() <= 2.0
+    }
+}
+
+test "sinew_note's stock path matches capture.stock_render for every stock instrument" {
+    // One second of the fast single-note path (engine/stock_fast.blood) against Capture's own
+    // stock_render: same seed and samples, three pitches in range, neutral and off-centre controls.
+    // A mismatch means engine/stock_fast.blood has drifted from capture/stock.blood:
+    let msg = "sinew_note's stock path diverged from capture.stock_render: check engine/stock_fast.blood against capture/stock.blood"
+    let insts: [u64; 9] = [12, 13, 14, 15, 16, 17, 20, 21, 22]
+    let pitches: [[f32; 3]; 9] = [
+        [45.0, 60.0, 72.0],
+        [65.0, 72.0, 80.0],
+        [55.0, 66.0, 78.0],
+        [48.0, 58.0, 70.0],
+        [55.0, 65.0, 78.0],
+        [55.0, 68.0, 80.0],
+        [40.0, 52.0, 64.0],
+        [42.0, 50.0, 58.0],
+        [30.0, 38.0, 46.0],
+    ]
+    let ctls: [[f32; 2]; 2] = [[0.5, 0.5], [0.8, 0.2]]
+    let n = 48000u64
+    for ii in 0..9u64 {
+        let inst = insts[ii]
+        for pi in 0..3u64 {
+            let midi = pitches[ii][pi]
+            for ci in 0..2u64 {
+                let c0 = ctls[ci][0]
+                let c1 = ctls[ci][1]
+                let seed = engine.mathx.mix64(inst * 0x1000 + pi * 37 + ci * 7 + 0x51ed)
+                let ns: [capture.StockNote] = [capture.StockNote { at: 0.0, dur: 1.0, midi, vel: 0.6 }]
+                let ctl = capture.StockControls { c0, c1 }
+                let al: Vec<f32> = Vec.filled(n, 0.0)
+                let ar: Vec<f32> = Vec.filled(n, 0.0)
+                let got = capture.stock_render(inst, ns, ctl, seed, mut al.view_of_mut(), mut ar.view_of_mut())
+                let bl: Vec<f32> = Vec.filled(n, 0.0)
+                let br: Vec<f32> = Vec.filled(n, 0.0)
+                engine.stock_fast.render_note(inst, midi, 0.6, 1.0, c0, c1, seed, mut bl.view_of_mut(), mut br.view_of_mut())
+                let same = got == n
+                if same {
+                    for k in 0..n {
+                        if al[k] != bl[k] || ar[k] != br[k] {
+                            same = false
+                            break
+                        }
+                    }
+                }
+                if !same {
+                    std.test.assert_msg(false, "$msg (mismatch: ${engine.instruments.name(inst)} midi $midi c0 $c0 c1 $c1)")
+                }
+            }
+        }
+    }
+}

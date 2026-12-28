@@ -1,0 +1,312 @@
+/// The stock instruments (engine numbers 12..17 and 20..22): lute, recorder, dulcimer,
+/// hurdy-gurdy, shawm, bells, cello, greatbell and growl, played from Capture's learned bodies.
+/// A whole part is rendered
+/// with one `capture.stock_render` call when its controls do not move; when a control moves the
+/// part is split into groups at its phrases/notes and each group is rendered with the controls read
+/// at its start. Times come from the scene's tempo, so tempo curves and loops agree with every other
+/// instrument. Each instrument has one constant gain bringing its line level with the choir.
+namespace engine.stock
+
+pub const FIRST: u64 = 12
+pub const LAST: u64 = 22
+
+/// Stock instruments are 12..17 and 20..22 (18 and 19 are choir and horns).
+pub fn active(instrument: u64) -> bool {
+    (instrument >= 12 && instrument <= 17) || (instrument >= 20 && instrument <= 22)
+}
+
+/// Constant gain per instrument: the same line at velocity 0.6 sits within 2 dB of the choir.
+pub fn gain(instrument: u64) -> f32 {
+    if instrument == 12 { 5.480731 }
+    else if instrument == 13 { 3.848295 }
+    else if instrument == 14 { 4.348725 }
+    else if instrument == 15 { 3.765857 }
+    else if instrument == 16 { 3.442741 }
+    else if instrument == 17 { 3.127293 }
+    else if instrument == 20 { 3.597979 }
+    else if instrument == 21 { 3.251053 }
+    else if instrument == 22 { 2.582525 }
+    else { 1.0 }
+}
+
+@derive(Copy)
+priv struct Step {
+    beat: f32
+    at: f64
+    dur: f64
+    midi: f32
+    vel: f32
+}
+
+priv struct Unit {
+    start: f64
+    first: u64
+    c0: f32
+    c1: f32
+    steps: Vec<u64>
+}
+
+priv struct Group {
+    c0: f32
+    c1: f32
+    origin_at: f64
+    origin_f: u64
+    notes: Vec<capture.StockNote>
+    frames: u64
+}
+
+priv fn eff_dur(d: f64) -> f64 { if d > 0.02 { d } else { 0.02 } }
+
+/// Controls read at `beat`: the part's line (or the instrument's default), in 0..1.
+priv fn controls_at(part: engine.Part, beat: f32) -> (f32, f32) {
+    let c0 = engine.mathx.clamp(part.control_at(0, beat), 0.0, 1.0)
+    let c1 = engine.mathx.clamp(part.control_at(1, beat), 0.0, 1.0)
+    (c0, c1)
+}
+
+priv fn steps_of(part: engine.Part, tempo: engine.Tempo) -> Vec<Step> {
+    let steps: Vec<Step> = []
+    for n in part.notes {
+        let b = n.beat.to_f64()
+        let at0 = tempo.seconds_at(b)
+        let at = if at0 > 0.0 { at0 } else { 0.0 }
+        let dur = eff_dur(tempo.length_seconds(b, n.len.to_f64()))
+        steps.push(Step { beat: n.beat, at, dur, midi: n.midi, vel: n.vel })
+    }
+    // Stable sort by start time, as capture's stock player does.
+    for i in 1..steps.len() {
+        let v = steps[i]
+        let j = i
+        while j > 0 && steps[j - 1].at > v.at {
+            steps[j] = steps[j - 1]
+            j -= 1
+        }
+        steps[j] = v
+    }
+    steps
+}
+
+/// The held player's monophonic voices and phrases: a note joins a voice when it starts after that
+/// voice's last note, and notes within 60 ms of the previous end join into one phrase. Each unit
+/// is one phrase with the controls read at its first note.
+priv fn held_units(steps: Vec<Step>, part: engine.Part) -> Vec<Unit> {
+    let n = steps.len()
+    let voices: Vec<Vec<u64>> = []
+    for i in 0..n {
+        let at = steps[i].at
+        let placed = false
+        for vi in 0..voices.len() {
+            let last = voices[vi][voices[vi].len() - 1]
+            if !placed && steps[last].at < at - 0.000001 {
+                voices[vi].push(i)
+                placed = true
+            }
+        }
+        if !placed {
+            let nv: Vec<u64> = []
+            nv.push(i)
+            voices.push(nv)
+        }
+    }
+    let units: Vec<Unit> = []
+    for vi in 0..voices.len() {
+        let ids = voices[vi]
+        let a = 0
+        while a < ids.len() {
+            let first_i = ids[a]
+            let prev_at = steps[first_i].at
+            let prev_end = prev_at + steps[first_i].dur
+            let b = a
+            while b + 1 < ids.len() {
+                let j = ids[b + 1]
+                let nat = steps[j].at
+                let nd = steps[j].dur
+                if nat >= prev_at + 0.000001 && nat <= prev_end + 0.06 {
+                    b += 1
+                    if nat + nd > prev_end { prev_end = nat + nd }
+                    prev_at = nat
+                } else {
+                    break
+                }
+            }
+            let (c0, c1) = controls_at(part, steps[first_i].beat)
+            let us: Vec<u64> = []
+            for k in a..=b { us.push(ids[k]) }
+            units.push(Unit { start: steps[first_i].at, first: first_i, c0, c1, steps: us })
+            a = b + 1
+        }
+    }
+    // Stable sort units by start time, then by their first note's place in the part.
+    for i in 1..units.len() {
+        let v = units[i].clone()
+        let j = i
+        while j > 0 && (units[j - 1].start > v.start || (units[j - 1].start == v.start && units[j - 1].first > v.first)) {
+            units[j] = units[j - 1].clone()
+            j -= 1
+        }
+        units[j] = v
+    }
+    units
+}
+
+/// Struck instruments ring freely: every note is its own unit, controls read at its start.
+priv fn struck_units(steps: Vec<Step>, part: engine.Part) -> Vec<Unit> {
+    let units: Vec<Unit> = []
+    for i in 0..steps.len() {
+        let (c0, c1) = controls_at(part, steps[i].beat)
+        let us: Vec<u64> = []
+        us.push(i)
+        units.push(Unit { start: steps[i].at, first: i, c0, c1, steps: us })
+    }
+    units
+}
+
+/// Split a part into groups of constant controls. Consecutive phrases/notes with the same controls
+/// (and a part whose controls never move) become one group, rendered by one stock_render call.
+priv fn groups_of(part: engine.Part, tempo: engine.Tempo) -> Vec<Group> {
+    let steps = steps_of(part, tempo)
+    if steps.len() == 0 { return [] }
+    let held = part.instrument == 13 || part.instrument == 15 || part.instrument == 16
+    let units = if held { held_units(steps, part) } else { struck_units(steps, part) }
+    let groups: Vec<Group> = []
+    let step_group: Vec<u64> = Vec.filled(steps.len(), 0)
+    for u in units {
+        if groups.len() > 0 && groups[groups.len() - 1].c0 == u.c0 && groups[groups.len() - 1].c1 == u.c1 {
+            let gid = groups.len() - 1
+            for si in u.steps { step_group[si] = gid }
+        } else {
+            let gid = groups.len()
+            groups.push(Group { c0: u.c0, c1: u.c1, origin_at: 1.0e30, origin_f: 0, notes: [], frames: 0 })
+            for si in u.steps { step_group[si] = gid }
+        }
+    }
+    // Origin is the earliest note in each group (through the tempo's seconds).
+    for i in 0..steps.len() {
+        let gid = step_group[i]
+        if steps[i].at < groups[gid].origin_at { groups[gid].origin_at = steps[i].at }
+    }
+    for gi in 0..groups.len() {
+        if groups[gi].origin_at < 0.0 { groups[gi].origin_at = 0.0 }
+        groups[gi].origin_f = (groups[gi].origin_at * 48000.0).round().to_u64()
+    }
+    // Build each group's notes in the part's stable time order, relative to the group's first note.
+    for i in 0..steps.len() {
+        let gid = step_group[i]
+        let gf = (steps[i].at * 48000.0).round().to_i64()
+        let rel = (gf - groups[gid].origin_f.to_i64()).to_f64() / 48000.0
+        let n = capture.StockNote {
+            at: if rel > 0.0 { rel } else { 0.0 },
+            dur: steps[i].dur,
+            midi: steps[i].midi,
+            vel: steps[i].vel,
+        }
+        groups[gid].notes.push(n)
+    }
+    for gi in 0..groups.len() {
+        groups[gi].frames = frames_for(part.instrument, groups[gi].notes)
+    }
+    groups
+}
+
+/// Frames a stock part needs from the scene start: its last group's end (ring or release
+/// included) through the tempo.
+pub fn part_end(part: engine.Part, tempo: engine.Tempo) -> u64 {
+    if !active(part.instrument) || part.notes.len() == 0 { return 0 }
+    let groups = groups_of(part, tempo)
+    let latest: u64 = 0
+    for gi in 0..groups.len() {
+        let e = groups[gi].origin_f + groups[gi].frames
+        if e > latest { latest = e }
+    }
+    latest
+}
+
+const HELD_RELEASE: f64 = 0.08
+/// Every struck stock body's slowest strong mode rings longer than 11 s, where Capture clamps its ring.
+const STRUCK_RING: f64 = 11.0
+
+pub fn is_held(instrument: u64) -> bool {
+    instrument == 13 || instrument == 15 || instrument == 16 || instrument == 20 || instrument == 22
+}
+
+/// Frames Capture's stock player needs for these notes, without re-parsing its bodies.
+pub fn frames_for(instrument: u64, notes: [capture.StockNote]) -> u64 {
+    if !active(instrument) { return 0 }
+    if notes.len() == 0 { return 1 }
+    let last: f64 = 0.0
+    for n in notes {
+        let at = if n.at > 0.0 { n.at } else { 0.0 }
+        let d = eff_dur(n.dur)
+        let end = at + d + (if is_held(instrument) { 0.0 } else { STRUCK_RING })
+        if end > last { last = end }
+    }
+    ((last + (if is_held(instrument) { HELD_RELEASE + 0.05 } else { 0.05 })) * 48000.0).ceil().to_u64()
+}
+
+/// Frames a single stock note needs, with controls a and b.
+pub fn note_frames(instrument: u64, midi: f32, vel: f32, len_frames: u64, a: f32, b: f32) -> u64 {
+    let _ = a
+    let _ = b
+    if !active(instrument) { return 0 }
+    let dur = eff_dur(len_frames.to_f64() / 48000.0)
+    let _ = midi
+    let _ = vel
+    frames_for(instrument, [capture.StockNote { at: 0.0, dur, midi, vel }])
+}
+
+/// Render one part's dry signal into the scene's stereo buffers with gain and pan. Controls that
+/// move inside the part split it into groups; a part whose controls stay put is one call.
+pub fn render_part(mut out_l: [f32], mut out_r: [f32], part: engine.Part, tempo: engine.Tempo, seed: u64, gain: f32, pan: f32) {
+    if !active(part.instrument) || part.notes.len() == 0 { return }
+    let g = gain * engine.stock.gain(part.instrument)
+    let (gl, gr) = engine.pan_gains(pan, g)
+    let groups = groups_of(part, tempo)
+    for gi in 0..groups.len() {
+        let ctl = capture.StockControls { c0: groups[gi].c0, c1: groups[gi].c1 }
+        let frames = groups[gi].frames
+        let off = groups[gi].origin_f
+        if frames == 0 || off >= out_l.len() || off >= out_r.len() { continue }
+        let tl: Vec<f32> = Vec.filled(frames, 0.0)
+        let tr: Vec<f32> = Vec.filled(frames, 0.0)
+        let gseed = if gi == 0 { seed } else { engine.mathx.mix64(seed ^ (gi * 0x9e3779b97f4a7c15)) }
+        let got = capture.stock_render(part.instrument, groups[gi].notes, ctl, gseed, mut tl.view_of_mut(), mut tr.view_of_mut())
+        let n = if got < frames { got } else { frames }
+        let room_l = out_l.len() - off
+        let room_r = out_r.len() - off
+        let mut_count = if n < room_l { n } else { room_l }
+        if room_r < mut_count { mut_count = room_r }
+        for i in 0..mut_count {
+            out_l[off + i] += tl[i] * gl
+            out_r[off + i] += tr[i] * gr
+        }
+    }
+}
+
+/// Add one stock note at `start` (from the keyboard or the CLI). Returns frames written.
+pub fn add_note(mut out_l: [f32], mut out_r: [f32], start: u64, midi: f32, vel: f32, len_frames: u64, tempo: engine.Tempo, part: engine.Part, seed: u64, gain: f32, pan: f32) -> u64 {
+    let inst = part.instrument
+    if !active(inst) || start >= out_l.len() || start >= out_r.len() { return 0 }
+    let room_l = out_l.len() - start
+    let room_r = out_r.len() - start
+    let avail = if room_l < room_r { room_l } else { room_r }
+    if avail == 0 { return 0 }
+    let beat = tempo.beat_at_frame(start.to_f64()).to_f32()
+    let (c0, c1) = controls_at(part, beat)
+    let dur = len_frames.to_f64() / 48000.0
+    let ns: [capture.StockNote] = [capture.StockNote { at: 0.0, dur, midi, vel }]
+    let ctl = capture.StockControls { c0, c1 }
+    let needed = frames_for(inst, ns)
+    let want = if needed < avail { needed } else { avail }
+    if want == 0 { return 0 }
+    let tl: Vec<f32> = Vec.filled(want, 0.0)
+    let tr: Vec<f32> = Vec.filled(want, 0.0)
+    let _ = ctl
+    engine.stock_fast.render_note(inst, midi, vel, dur, c0, c1, seed, mut tl.view_of_mut(), mut tr.view_of_mut())
+    let g = gain * engine.stock.gain(inst)
+    let (gl, gr) = engine.pan_gains(pan, g)
+    for i in 0..want {
+        out_l[start + i] += tl[i] * gl
+        out_r[start + i] += tr[i] * gr
+    }
+    want
+}

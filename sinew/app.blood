@@ -1,0 +1,1486 @@
+/// Sinew: a web studio that makes music for games out of simulated instruments. A score goes in; a mix, stems and
+/// seamless loops come out. This file is the app's state and what each message does; the screens are in
+/// `screen_main.blood`, `part_*.blood` and `over_*.blood`.
+namespace sinew
+
+/// What is kept between launches: the score in play, and the text being written in the editor if it is unsaved, so
+/// a reload loses nothing.
+@derive(std.Json)
+pub struct Kept {
+    pub score: str = "",
+    pub draft: str = "",
+}
+
+/// One step of undo: what the studio held before a score edit, a control, a level, mute, solo or a recording take.
+pub struct Snap {
+    pub score: str = "",
+    pub draft: str = "",
+    pub controls: [f32; 3] = [0.5f32; 3],
+    pub levels: Vec<f32> = [],
+    pub muted: u64 = 0u64,
+    pub soloed: u64 = 0u64,
+    pub editor_open: bool = false,
+    pub panel: i64 = -1,
+}
+
+/// What happens: the synth's events, and what the person presses.
+pub enum Msg {
+    /// The app opened, or its code was replaced.
+    Booted
+    /// What the synth said.
+    Heard(synth.Event)
+    /// Space, or the play key.
+    TogglePlay
+    /// Go to this second of the piece.
+    Seek(f64)
+    /// Go this many seconds from where the playhead is.
+    Nudge(f64)
+    /// Loop the scene under the playhead, or stop looping.
+    ToggleLoop
+    /// A stem card or its key was pressed: open its instrument.
+    OpenInstrument(i64)
+    /// The instrument panel was closed.
+    ClosePanel
+    /// Mute or unmute the open instrument.
+    PanelMute
+    /// Solo or unsolo the open instrument.
+    PanelSolo
+    /// Loop the open instrument's scene, or stop looping.
+    PanelLoop
+    /// Control `k` of the open instrument was set to `v`.
+    PanelControl(u64, f32)
+    /// The open instrument's level was set to `v`.
+    PanelLevel(f32)
+    /// Play one note on the open instrument, at this MIDI pitch.
+    PlayNote(i64)
+    /// Shift the open instrument's keys by this many octaves (Z down, X up), within its range.
+    PanelOctave(i64)
+    /// Open the score editor.
+    OpenEditor
+    /// The editor's text changed.
+    EditorChange(str)
+    /// Check and play the editor's text.
+    EditorApply
+    /// Leave the editor without applying.
+    EditorClose
+    /// Ask for a score file from the device.
+    OpenFile
+    /// Save the score in play as a file, named after its title.
+    SaveFile
+    /// Load a starter score: 0 Village Morning, 1 Under the Wall, 2 Riders at the Gate.
+    OpenStarter(u64)
+    /// Open the export menu: the Export key.
+    Export
+    /// Close the export menu.
+    CloseExport
+    /// Export `what` ("mix", "stems", "loop", "loop_stems") for `scene` (ignored for mix and stems).
+    ExportWhat(str, i64)
+    /// A lit key in the instrument panel has rested (after the press that made token `u64`).
+    NoteDimmed(u64)
+    /// Undo the last change (score text, controls, level, mute, solo, a recording take).
+    Undo
+    /// Redo what was undone.
+    Redo
+    /// Leave the edited score and go back to the calm starter.
+    ResetStarter
+    /// Start or stop recording what is played on the panel's keys into the current scene.
+    ToggleRecord
+    /// Choose the recording grid: 0 off, 1 an eighth, 2 a sixteenth.
+    RecordGrid(u8)
+    /// Choose the scene the export menu loops: an index, or -1 for the scene under the playhead.
+    ExportScene(i64)
+    /// Play sound `i` wet (false) or dry (true) — only sounds with a dry version have the switch.
+    SoundDry(u64, bool)
+    /// Open a folder with a Foundry pack (`manifest.json` and its WAV files) and remember it in this browser.
+    ImportSounds
+    /// Forget the imported pack and hear the sounds shipped with the build again.
+    ForgetSounds
+    /// The editor shows the song (piano roll) or the JSON text: 0 song, 1 JSON.
+    EditorView(u8)
+    /// The song view shows another scene (by this many, wrapped).
+    RollScene(i64)
+    /// The song view shows another instrument (by this many, wrapped over the instruments the song uses).
+    RollInst(i64)
+    /// Open or close the Add instrument window, which lists the instruments the song does not use yet.
+    OpenAddInstrument
+    CloseAddInstrument
+    /// Add instrument `i` of the table to the scene being worked on (an empty part a note can then be drawn into).
+    AddInstrument(i64)
+    /// New instrument from a sound: pick a wav, mp3 or ogg file; start or stop recording from the microphone; learn
+    /// what was cut; name it, colour it, add it to the song and play it on the keys.
+    CapPick
+    CapMic
+    CapLearn
+    /// Hear the cut of the recording being learned, and the learned body rebuilt from it.
+    CapHearCut
+    CapHearRebuilt
+    CapName(str)
+    CapColour(u8)
+    CapAdd
+    /// Go to a page: 0 the score, 1 the sounds.
+    GoPage(u8)
+    /// Play sound `i` of the manifest (a random variation of it).
+    PlaySound(u64)
+    /// Save sound `i`'s base file.
+    SaveSound(u64)
+    /// Save every sound as one zip.
+    SaveAllSounds
+}
+
+/// Everything the studio holds.
+pub struct App {
+    kept: Kept = Kept {}
+    dirty: bool = false
+    /// The score in play (valid), as text.
+    pub score: str = ""
+    /// What the page shows of it.
+    pub meta: Meta = Meta {}
+    /// "idle", "loading", "ready" or "failed".
+    pub status: str = "idle"
+    /// Why the last load failed, as words for people.
+    pub error: str = ""
+    /// Where playback is, in seconds.
+    pub pos: f64 = 0.0
+    /// How long the rendered piece is, tail included.
+    pub total: f64 = 0.0
+    pub playing: bool = false
+    /// The scene looping, or -1.
+    pub loop_scene: i64 = -1
+    pub render_done: i64 = 0
+    pub render_total: i64 = 0
+    /// A line shown to the person about the last thing done.
+    pub notice: str = ""
+    /// Play was asked for before the score was ready: start as soon as it is.
+    pub want_play: bool = false
+    /// Which instruments are muted or soloed, one bit each of the table.
+    pub muted: u64 = 0u64
+    pub soloed: u64 = 0u64
+    /// Each instrument's level, 0 to 1, one for each instrument in the table.
+    pub levels: Vec<f32> = []
+    /// The instrument panel's instrument, or -1.
+    pub panel: i64 = -1
+    /// The C note (a multiple of 12) the open panel's keyboard starts on: an octave shift within the instrument's range.
+    pub key_base: i64 = 60i64
+    /// The panel's controls a, b, c, as the engine takes them in order.
+    pub controls: [f32; 3] = [0.5f32, 0.5f32, 0.5f32]
+    /// The score editor: open, its text, its error, and whether a new score is being checked by the synth.
+    pub editor_open: bool = false
+    pub draft: str = ""
+    pub draft_error: str = ""
+    pub applying: bool = false
+    /// What will play if the check passes, and the file it came from (for the notice).
+    pending_score: str = ""
+    opened_name: str = ""
+    /// The panel's lit key: the MIDI note last played there, a counter so each press starts its own rest, and the export menu.
+    pub lit_note: i64 = -1
+    lit_gen: u64 = 0u64
+    pub export_open: bool = false
+    /// The page on screen: 0 the score desk, 1 the sounds.
+    pub page: u8 = 0u8
+    /// The sounds manifest, once the synth has read it; which sounds are heard dry (one bit each); where it came from.
+    pub sounds: Vec<SoundEntry> = []
+    pub sound_sets: Vec<SoundSetInfo> = []
+    pub sounds_error: str = ""
+    pub sounds_loaded: bool = false
+    pub dry_on: u64 = 0u64
+    pub sounds_source: str = ""
+    /// Recording: a take running, its grid (0 off, 1 an eighth, 2 a sixteenth), and the notes put in so far.
+    pub recording: bool = false
+    pub rec_grid: u8 = 0u8
+    pub rec_count: u64 = 0u64
+    /// What the notice should say once the next `Ready` arrives ("Recorded 3 notes", "Back to Village Morning").
+    pending_notice: str = ""
+    /// The steps of undo and redo, and which kind of change is running (1 typing, 2 control, 3 level, 4 mute,
+    /// 5 solo) so a stream of small changes is one step.
+    undo: Vec<Snap> = []
+    redo: Vec<Snap> = []
+    run: u8 = 0u8
+    /// The scene chosen in the export menu for the loop exports, or -1 for the scene under the playhead.
+    pub export_scene: i64 = -1
+    /// Where the last recorded note was put (for "no note is lost": the scene, its beat and its length).
+    pub last_rec_scene: i64 = -1
+    pub last_rec_beat: f64 = 0.0
+    pub last_rec_dur: f64 = 0.0
+    /// When undo or redo loads another score: the panel, playhead and play state to come back to once it is ready,
+    /// so undo neither closes the panel nor stops the music.
+    resume_play: bool = false
+    resume_panel: i64 = -1
+    resume_editor: bool = false
+    resume_pos: f64 = 0.0
+    resume_controls: [f32; 3] = [0.5f32, 0.5f32, 0.5f32]
+    /// The editor's view (0 the song with its piano roll, 1 the JSON text) and what it shows.
+    pub editor_view: u8 = 0u8
+    pub roll_scene: u64 = 0u64
+    pub roll_inst: u64 = 0u64
+    /// What the last song-view edit did, for the notice under the roll.
+    roll_said: str = ""
+    /// The Add instrument window is open, and an add is on its way to the score text.
+    pub add_open: bool = false
+    add_pending: bool = false
+    /// New instrument from a sound (Capture): the take, its cut in seconds, what was learned of it, the name and
+    /// colour chosen, the four controls (attack, release, vibrato, dirt) and whether the microphone is recording.
+    pub cap_take: str = ""
+    pub cap_secs: f64 = 0.0
+    pub cap_start: f64 = 0.0
+    pub cap_end: f64 = 0.0
+    pub cap_recording: bool = false
+    pub cap_busy: str = ""
+    pub cap_summary: str = ""
+    pub cap_sure: f64 = -1.0
+    pub cap_learned: bool = false
+    pub cap_name: str = ""
+    pub cap_color: u8 = 0u8
+    /// The open learned instrument's body kind ("struck" or "held") and its slider stops, in that kind's panel order.
+    pub cap_kind: str = "struck"
+    pub cap_ctl: Vec<f32> = []
+    pending_cap_panel: bool = false
+    /// How an added instrument and an applied score come back: whether the music keeps going, from where, and in
+    /// which loop, once the synth is ready.
+    resume_loop: i64 = -1
+    /// Dark mode, text size, the time and more, kept up to date for you.
+    system: vein.System = vein.System {}
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) { s.update(msg, mut cmds) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+    /// The phone's answers, on a device and in tests.
+    fn reply(s: Self, id: u64, bytes: [u8]) -> Option<Msg> {
+        let r = native.Reply.read(id, bytes)
+        s.heard(mut r)
+    }
+}
+
+/// The scene on screen now: the looped one, or the one the playhead is in.
+pub fn App.scene_now(s: App) -> SceneInfo {
+    let n = s.meta.scenes.len()
+    if n == 0u64 { return SceneInfo {} }
+    if s.loop_scene >= 0 && s.loop_scene.to_u64() < n { return s.meta.scenes[s.loop_scene.to_u64()].clone() }
+    s.meta.scenes[scene_at(s.meta, s.pos)].clone()
+}
+
+/// The scene under the playhead, 0 when there are none.
+pub fn App.scene_index(s: App) -> u64 {
+    if s.meta.scenes.len() == 0u64 { 0u64 } else { scene_at(s.meta, s.pos) }
+}
+
+/// What is kept: the score in play.
+pub fn App.save(s: App) -> str { std.json.encode(s.kept) }
+
+/// The score text last kept (what a reload would come back to).
+pub fn App.kept_score(s: App) -> str { s.kept.score.clone() }
+
+/// The most instruments that can sound at once: the table's and up to that many more learned from sounds.
+pub const MAX_SLOTS: u64 = 64u64
+
+/// The sliders a learned instrument has. A struck body has Size, Material, Hardness, Strike place and Dirt; a held
+/// body has Size, Attack, Release, Vibrato and Dirt. Attack, Vibrato and Release do nothing to a struck body
+/// (measured 0.0 dB), so they are not offered there; Tension is not offered either.
+pub const CAP_SIZE: u64 = 0u64
+pub const CAP_MATERIAL: u64 = 1u64
+pub const CAP_HARDNESS: u64 = 2u64
+pub const CAP_PLACE: u64 = 3u64
+pub const CAP_RELEASE: u64 = 4u64
+pub const CAP_DIRT: u64 = 5u64
+pub const CAP_ATTACK: u64 = 6u64
+pub const CAP_VIBRATO: u64 = 7u64
+pub const CAP_N: u64 = 5u64
+
+/// The control id of slider `k` of a learned instrument of this kind.
+pub fn cap_control_at(kind: str, k: u64) -> u64 {
+    if kind == "held" {
+        if k == 0u64 { CAP_SIZE } else if k == 1u64 { CAP_ATTACK } else if k == 2u64 { CAP_RELEASE } else if k == 3u64 { CAP_VIBRATO } else { CAP_DIRT }
+    } else {
+        if k == 0u64 { CAP_SIZE } else if k == 1u64 { CAP_MATERIAL } else if k == 2u64 { CAP_HARDNESS } else if k == 3u64 { CAP_PLACE } else { CAP_DIRT }
+    }
+}
+
+/// A slider's name in the panel.
+pub fn cap_control_name(id: u64) -> str {
+    if id == CAP_SIZE { "Size" } else if id == CAP_MATERIAL { "Material" } else if id == CAP_HARDNESS { "Hardness" } else if id == CAP_PLACE { "Strike place" } else if id == CAP_DIRT { "Dirt" } else if id == CAP_ATTACK { "Attack" } else if id == CAP_RELEASE { "Release" } else if id == CAP_VIBRATO { "Vibrato" } else { "" }
+}
+
+/// The words at a slider's two ends (low, high).
+pub fn cap_control_ends(id: u64) -> (str, str) {
+    if id == CAP_SIZE { ("Small", "Giant") }
+    else if id == CAP_MATERIAL { ("Metal, long", "Wood, short") }
+    else if id == CAP_HARDNESS { ("Soft mallet", "Hard steel") }
+    else if id == CAP_PLACE { ("Near centre", "Edge") }
+    else if id == CAP_DIRT { ("Clean", "Filthy") }
+    else if id == CAP_ATTACK { ("Instant", "Slow") }
+    else if id == CAP_RELEASE { ("Cut", "Long tail") }
+    else if id == CAP_VIBRATO { ("Straight", "Wide") }
+    else { ("", "") }
+}
+
+pub fn cap_clamp01(x: f64) -> f64 { std.num.clamp<f64>(x, 0.0, 1.0) }
+
+/// Size: 0.25 at Small, 1 at the middle (as recorded), 4 at Giant; the change's size is a multiplier.
+pub fn cap_size_val(p: f64) -> f64 { 0.25 * std.f64.pow(16.0, cap_clamp01(p)) }
+pub fn cap_size_pos(v: f64) -> f64 { cap_clamp01((v / 0.25).ln() / 16.0f64.ln()) }
+pub fn cap_place_val(p: f64) -> f64 { 0.15 + 0.7 * cap_clamp01(p) }
+pub fn cap_place_pos(v: f64) -> f64 { cap_clamp01((v - 0.15) / 0.7) }
+/// Attack: 3 ms at Instant to 2 s at Slow; the neutral stop is the held body's own learned attack.
+pub fn cap_attack_pos(body: f64) -> f64 { std.num.clamp<f64>((body - 0.003) / 2.0, 0.0, 1.0).sqrt() }
+pub fn cap_release_pos(body: f64) -> f64 { std.num.clamp<f64>((body - 0.005) / 0.8, 0.0, 1.0).sqrt() }
+pub fn cap_vibrato_pos(body: f64) -> f64 { cap_clamp01(body / 50.0) }
+
+/// How near a slider's neutral stop its knob must be to snap to "as recorded" (the change's negative / omitted value).
+pub const CAP_SNAP: f64 = 0.012
+
+/// The change value of slider `id` at position `p`, snapping to "as recorded" at its neutral stop.
+pub fn cap_slider_change(c: CapInfo, id: u64, p: f64) -> f64 {
+    let q = cap_clamp01(p)
+    if id == CAP_SIZE { cap_size_val(q) }
+    else if id == CAP_MATERIAL { if (q - c.mat_pos).abs() < CAP_SNAP { -1.0 } else { q } }
+    else if id == CAP_HARDNESS { q }
+    else if id == CAP_PLACE { cap_place_val(q) }
+    else if id == CAP_DIRT { q }
+    else if id == CAP_ATTACK { let n = cap_attack_pos(c.body_attack); if (q - n).abs() < CAP_SNAP { -1.0 } else { 0.003 + q * q * 2.0 } }
+    else if id == CAP_RELEASE { let n = cap_release_pos(c.body_release); if (q - n).abs() < CAP_SNAP { -1.0 } else { 0.005 + q * q * 0.8 } }
+    else if id == CAP_VIBRATO { let n = cap_vibrato_pos(c.body_vibrato); if (q - n).abs() < CAP_SNAP { -1.0 } else { q * 50.0 } }
+    else { 0.0 }
+}
+
+/// Where a slider's knob starts for the change stored in the score (its neutral stop when that field is absent).
+pub fn cap_slider_pos(c: CapInfo, id: u64) -> f32 {
+    if id == CAP_SIZE { cap_size_pos(c.size).to_f32() }
+    else if id == CAP_MATERIAL { (if c.material < 0.0 { c.mat_pos } else { cap_clamp01(c.material) }).to_f32() }
+    else if id == CAP_HARDNESS { cap_clamp01(c.hardness).to_f32() }
+    else if id == CAP_PLACE { cap_place_pos(c.place).to_f32() }
+    else if id == CAP_DIRT { cap_clamp01(c.dirt).to_f32() }
+    else if id == CAP_ATTACK { (if c.attack <= 0.0 { cap_attack_pos(c.body_attack) } else { std.num.clamp<f64>((c.attack - 0.003) / 2.0, 0.0, 1.0).sqrt() }).to_f32() }
+    else if id == CAP_RELEASE { (if c.release <= 0.0 { cap_release_pos(c.body_release) } else { std.num.clamp<f64>((c.release - 0.005) / 0.8, 0.0, 1.0).sqrt() }).to_f32() }
+    else if id == CAP_VIBRATO { (if c.vibrato < 0.0 { cap_vibrato_pos(c.body_vibrato) } else { cap_clamp01(c.vibrato / 50.0) }).to_f32() }
+    else { 0.5f32 }
+}
+
+/// A number as JSON text: up to four decimals, trailing zeros trimmed, never in exponent form.
+pub fn fmt_json_num(x: f64) -> str {
+    if !(x == x) || !(x.abs() < 1e12) { return "0" }
+    let neg = x < 0.0
+    let ax = if neg { 0.0 - x } else { x }
+    let n = (ax * 10000.0 + 0.5).floor().to_u64()
+    let whole = n / 10000u64
+    let frac = n % 10000u64
+    let sign = if neg && n > 0u64 { "-" } else { "" }
+    if frac == 0u64 { return "${sign}${whole}" }
+    let f4 = if frac < 10u64 { "000$frac" } else if frac < 100u64 { "00$frac" } else if frac < 1000u64 { "0$frac" } else { "$frac" }
+    let cut = 4u64
+    while cut > 0u64 && f4.byte(cut - 1u64) == 48u8 { cut -= 1u64 }
+    "${sign}${whole}.${f4[0..cut].clone()}"
+}
+
+/// The change JSON of a learned instrument: only the fields that move away from the neutral Change are written, so a
+/// new instrument's change is `{}` and it sounds exactly as recorded.
+pub fn cap_change_json(c: CapInfo) -> str {
+    let parts: Vec<str> = []
+    if (c.size - 1.0).abs() > 0.00005 { parts.push("\"size\": ${fmt_json_num(c.size)}") }
+    if c.material >= 0.0 { parts.push("\"material\": ${fmt_json_num(c.material)}") }
+    if (c.hardness - 0.5).abs() > 0.00005 { parts.push("\"hardness\": ${fmt_json_num(c.hardness)}") }
+    if (c.place - 0.5).abs() > 0.00005 { parts.push("\"place\": ${fmt_json_num(c.place)}") }
+    if c.tension.abs() > 0.00005 { parts.push("\"tension\": ${fmt_json_num(c.tension)}") }
+    if c.dirt.abs() > 0.00005 { parts.push("\"drive\": ${fmt_json_num(c.dirt)}") }
+    if c.attack >= 0.0 { parts.push("\"attack\": ${fmt_json_num(c.attack)}") }
+    if c.release >= 0.0 { parts.push("\"release\": ${fmt_json_num(c.release)}") }
+    if c.vibrato >= 0.0 { parts.push("\"vibrato\": ${fmt_json_num(c.vibrato)}") }
+    if c.vibrato_hz > 0.0 { parts.push("\"vibrato_hz\": ${fmt_json_num(c.vibrato_hz)}") }
+    if !c.legato { parts.push("\"legato\": false") }
+    let out = "{"
+    for i in 0..parts.len() { if i > 0u64 { out.push(",") }; out.push(parts[i].clone()) }
+    out.push("}")
+    out
+}
+
+/// The change JSON of the learned instrument at `slot`, or `{}` when it is not in the score.
+pub fn App.cap_change_of(s: App, slot: u64) -> str {
+    if slot < COUNT { return "{}" }
+    let idx = slot - COUNT
+    if idx < s.meta.caps.len() { cap_change_json(s.meta.caps[idx].clone()) } else { "{}" }
+}
+
+/// Moves slider `k` of the learned instrument at `slot` to `raw` (0..1), writes the change into the score's picture
+/// of it and returns the change JSON to send to the synth.
+pub fn App.cap_move_slider(mut s: App, slot: u64, k: u64, raw: f32) -> str {
+    if slot < COUNT || k >= CAP_N { return "{}" }
+    let idx = slot - COUNT
+    if idx >= s.meta.caps.len() { return "{}" }
+    while s.cap_ctl.len() < CAP_N { s.cap_ctl.push(0.5f32) }
+    let p = ui.clamp01(raw)
+    s.cap_ctl[k] = p
+    let c = s.meta.caps[idx].clone()
+    let id = cap_control_at(c.kind.clone(), k)
+    let v = cap_slider_change(c.clone(), id, p.to_f64())
+    if id == CAP_SIZE { s.meta.caps[idx].size = v }
+    else if id == CAP_MATERIAL { s.meta.caps[idx].material = v }
+    else if id == CAP_HARDNESS { s.meta.caps[idx].hardness = v }
+    else if id == CAP_PLACE { s.meta.caps[idx].place = v }
+    else if id == CAP_DIRT { s.meta.caps[idx].dirt = v }
+    else if id == CAP_ATTACK { s.meta.caps[idx].attack = v }
+    else if id == CAP_RELEASE { s.meta.caps[idx].release = v }
+    else if id == CAP_VIBRATO { s.meta.caps[idx].vibrato = v }
+    cap_change_json(s.meta.caps[idx].clone())
+}
+
+/// The MIDI key range the open panel's keyboard may play and the octave bases it may shift between.
+pub struct KeyBounds { pub lo: i64 = 0i64, pub hi: i64 = 127i64, pub min_base: i64 = 0i64, pub max_base: i64 = 108i64 }
+
+/// The open panel's keyboard bounds: the instrument's own range (from the table), or all 0..127 for a learned body.
+pub fn App.key_bounds(s: App) -> KeyBounds {
+    if s.panel >= 0 && s.panel.to_u64() < COUNT {
+        let i = s.panel.to_u64()
+        return KeyBounds { lo: inst_lo(i), hi: inst_hi(i), min_base: inst_min_base(i), max_base: inst_max_base(i) }
+    }
+    KeyBounds { lo: 0i64, hi: 127i64, min_base: 0i64, max_base: 108i64 }
+}
+
+/// The octave (a C, multiple of 12) a learned instrument's keys open on: C4 when its pitch is unclear (or an old score
+/// has no home key), otherwise the octave that contains its home key.
+pub fn App.panel_base_for(s: App, slot: u64) -> i64 {
+    if slot < COUNT { return inst_mid_base(slot) }
+    let k = slot - COUNT
+    if k < s.meta.caps.len() {
+        let c = s.meta.caps[k].clone()
+        if c.home > 0.0 && c.pitch_sure >= 0.5 {
+            let h = (c.home + 0.5).floor().to_i64()
+            return std.num.clamp<i64>((h / 12i64) * 12i64, 0i64, 108i64)
+        }
+    }
+    60i64
+}
+
+/// "HOME C4": the home key of a learned instrument, for its panel's octave row.
+pub fn App.cap_home_text(s: App, slot: u64) -> str {
+    if slot < COUNT { return "" }
+    let k = slot - COUNT
+    if k < s.meta.caps.len() {
+        let c = s.meta.caps[k].clone()
+        let h = if c.home > 0.0 { (c.home + 0.5).floor().to_i64() } else { (c.root + 0.5).floor().to_i64() }
+        return "HOME ${midi_name(h)}"
+    }
+    ""
+}
+
+/// Whether MIDI key `m` is inside the open panel's instrument range.
+pub fn App.key_in_range(s: App, m: i64) -> bool {
+    let b = s.key_bounds()
+    m >= b.lo && m <= b.hi
+}
+
+/// The colour of a new instrument: one of the twelve glass colours, by index.
+pub fn cap_colour_hex(i: u8) -> str { PALETTE_HEX[std.num.min<u64>(i.to_u64(), 11u64)] }
+
+/// Clears the New instrument part of the Add instrument window.
+pub fn App.cap_reset(mut s: App) {
+    s.cap_take = ""
+    s.cap_secs = 0.0
+    s.cap_start = 0.0
+    s.cap_end = 0.0
+    s.cap_recording = false
+    s.cap_busy = ""
+    s.cap_summary = ""
+    s.cap_sure = -1.0
+    s.cap_learned = false
+    s.cap_name = ""
+}
+
+/// The sliders of a learned instrument, read back from its body kind and its change in the score, at their neutral
+/// stops when the score has no change yet.
+pub fn App.cap_init_ctl(mut s: App, slot: u64) {
+    let k = slot - COUNT
+    s.cap_ctl = []
+    s.cap_kind = "struck"
+    if k < s.meta.caps.len() {
+        let c = s.meta.caps[k].clone()
+        if c.kind == "held" { s.cap_kind = "held" } else { s.cap_kind = "struck" }
+        for j in 0..CAP_N { s.cap_ctl.push(cap_slider_pos(c.clone(), cap_control_at(s.cap_kind.clone(), j))) }
+    } else {
+        for _ in 0..CAP_N { s.cap_ctl.push(0.5f32) }
+    }
+}
+
+/// The name shown for a slot: an instrument of the table, or a learned one.
+pub fn App.slot_name(s: App, slot: u64) -> str {
+    if slot < COUNT { return inst_name(slot) }
+    let k = slot - COUNT
+    if k < s.meta.caps.len() { return s.meta.caps[k].name.clone() }
+    "Instrument"
+}
+
+/// The glass hex of a slot: an instrument of the table, or a learned one.
+pub fn App.slot_hex(s: App, slot: u64) -> str {
+    if slot < COUNT { return inst_hex(slot) }
+    let k = slot - COUNT
+    if k < s.meta.caps.len() { return s.meta.caps[k].color.clone() }
+    "b87a4a"
+}
+
+/// One level for each instrument in the table (the kept ones where there were some).
+pub fn App.ensure_levels(mut s: App) {
+    if s.levels.len() != MAX_SLOTS {
+        let old = s.levels.clone()
+        s.levels = []
+        for i in 0..MAX_SLOTS {
+            if i < old.len() { s.levels.push(old[i]) } else { s.levels.push(1.0f32) }
+        }
+    }
+}
+
+/// Reads what `save` wrote; a first start gets the first starter score (Ash and Candle).
+pub fn App.load(data: str) -> App {
+    let kept = std.json.decode<Kept>(data) catch { _ => Kept {} }
+    let draft = kept.draft.clone()
+    let a = App { kept: kept }
+    a.ensure_levels()
+    let first = a.kept.score.trim() == ""
+    if first { a.kept.score = starter_default() }
+    a.use_score(a.kept.score.clone())
+    if first { a.dirty = true }
+    // Unsaved text in the editor comes back as it was, with the editor open on it.
+    if !first && draft.trim() != "" && draft != a.kept.score {
+        a.draft = draft
+        a.editor_open = true
+    }
+    a
+}
+
+/// A fresh studio with the calm starter score, without stored state: for tests and previews.
+pub fn App.fresh() -> App {
+    let a = App {}
+    a.ensure_levels()
+    a.use_score(starter_default())
+    a
+}
+
+/// Puts `text` in play: the score and what the page reads from it.
+pub fn App.use_score(mut s: App, text: str) {
+    s.score = text.clone()
+    s.meta = parse_meta(text) ?? Meta {}
+}
+
+/// The synth's words and the app's start, as messages.
+pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
+    if native.life(mut r) is .Some(.Started) { return .Some(.Booted) }
+    if synth.heard(mut r) is .Some(e) { return .Some(.Heard(e)) }
+    .None
+}
+
+/// The score in play is loaded anew by the synth; the old sound stops.
+pub fn App.boot(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    s.status = "loading"
+    s.playing = false
+    s.loop_scene = -1
+    s.render_done = 0
+    s.render_total = 0
+    s.error = ""
+    s.notice = ""
+    s.panel = -1
+    // The editor stays open if a reload came back to unsaved text (App.load opened it on the kept draft).
+    s.applying = false
+    s.pending_score = ""
+    s.pending_notice = ""
+    s.recording = false
+    s.rec_count = 0u64
+    s.lit_note = -1
+    s.run = 0u8
+    s.resume_play = false
+    s.resume_panel = -1
+    s.resume_editor = false
+    s.resume_loop = -1
+    // The look first: every colour, hairline and type face the canvases draw with comes from look.blood.
+    let _ = native.send(mut cmds, synth.Call.Look { palette: palette() })
+    let _ = native.send(mut cmds, synth.Call.LoadSounds)
+    let _ = native.send(mut cmds, synth.Call.Load { score: s.score.clone() })
+}
+
+/// Play becomes pause and pause becomes play. Asked for before the score is ready, it is remembered until it is.
+pub fn App.toggle_play(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    if s.status != "ready" {
+        s.want_play = !s.want_play
+        s.notice = if s.want_play { "Will start when the score is ready" } else { "" }
+        return
+    }
+    if s.playing {
+        s.playing = false
+        let _ = native.send(mut cmds, synth.Call.Pause)
+    } else {
+        let from = if s.loop_scene < 0 && s.pos >= s.total - 0.02 { 0.0 } else { s.pos }
+        s.pos = from
+        s.playing = true
+        let _ = native.send(mut cmds, synth.Call.Play { from })
+    }
+}
+
+/// Goes to `at` seconds. Leaving the looped scene stops the loop; seeking inside it keeps looping.
+pub fn App.seek_to(mut s: App, at: f64, mut cmds: ui.Cmds<Msg>) {
+    let p = std.num.min<f64>(std.num.max<f64>(at, 0.0), s.total)
+    if s.loop_scene >= 0 {
+        let looped = s.loop_scene.to_u64()
+        let sc = if s.meta.scenes.len() > looped { s.meta.scenes[looped].clone() } else { SceneInfo {} }
+        if p < sc.start - 0.01 || p >= sc.start + sc.dur - 0.01 {
+            s.loop_scene = -1
+            let _ = native.send(mut cmds, synth.Call.Loop { scene: -1 })
+        }
+    }
+    s.pos = p
+    let _ = native.send(mut cmds, synth.Call.Seek { at: p })
+}
+
+/// Loops the scene under the playhead, or stops looping.
+pub fn App.toggle_loop(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    if s.loop_scene >= 0 {
+        s.loop_scene = -1
+        s.notice = "Loop off"
+        let _ = native.send(mut cmds, synth.Call.Loop { scene: -1 })
+        return
+    }
+    if s.meta.scenes.len() == 0u64 { return }
+    let scene = s.scene_index()
+    s.loop_scene = scene.to_i64()
+    s.notice = "Looping ${s.meta.scenes[scene].name}"
+    let _ = native.send(mut cmds, synth.Call.Loop { scene: scene.to_i64() })
+}
+
+/// Opens the instrument panel on `p`, taking its controls from where they stand in the scene on screen.
+pub fn App.open_panel(mut s: App, p: i64) {
+    if p < 0 || p >= COUNT.to_i64() + s.meta.caps.len().to_i64() { return }
+    s.panel = p
+    s.editor_open = false
+    s.export_open = false
+    s.lit_note = -1
+    s.run = 0u8
+    if s.recording { s.recording = false; s.rec_count = 0u64 }
+    let i = p.to_u64()
+    if i >= COUNT {
+        // A learned instrument: its controls come from the change saved in the score; its keys open on the octave of
+        // its home key (C4 when the pitch is unclear).
+        s.cap_init_ctl(i)
+        s.key_base = s.panel_base_for(i)
+        return
+    }
+    s.key_base = inst_mid_base(i)
+    let sc = s.scene_now()
+    let st = stem_of(sc, i)
+    if st.on {
+        s.controls[0] = ui.clamp01(st.c0.to_f32())
+        s.controls[1] = ui.clamp01(st.c1.to_f32())
+        s.controls[2] = ui.clamp01(st.c2.to_f32())
+    } else {
+        s.controls = [0.5f32, 0.5f32, 0.5f32]
+    }
+}
+
+/// Opens the score editor on the score in play.
+pub fn App.open_editor(mut s: App) {
+    s.panel = -1
+    s.run = 0u8
+    s.recording = false
+    s.rec_count = 0u64
+    s.draft = s.score.clone()
+    s.draft_error = ""
+    s.editor_open = true
+    s.editor_view = 0u8
+    s.roll_said = ""
+    // The song view opens on the scene under the playhead and the first instrument that sounds there.
+    s.roll_scene = s.scene_index()
+    s.roll_inst = 0u64
+    let used = s.roll_instruments()
+    if used.len() > 0u64 { s.roll_inst = used[0] }
+    s.notice = ""
+}
+
+/// Asks the synth to check and play the editor's text. The score in play stays until it passes.
+pub fn App.apply_draft(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    if s.applying { return }
+    // Applying is a step of undo of its own, after the typing that came before it.
+    s.run = 0u8
+    s.remember(0u8)
+    s.draft_error = ""
+    s.pending_score = s.draft.clone()
+    s.opened_name = ""
+    s.pending_notice = ""
+    s.recording = false
+    s.applying = true
+    // If the music plays, it goes on from the same place when the new score is ready; a looped scene stays looped.
+    s.resume_play = s.playing
+    s.resume_pos = s.pos
+    s.resume_loop = s.loop_scene
+    s.resume_panel = -1
+    s.resume_editor = false
+    s.notice = "Checking the score…"
+    let _ = native.send(mut cmds, synth.Call.Load { score: s.draft.clone() })
+}
+
+/// Loads one of the three starter scores.
+pub fn App.open_starter(mut s: App, k: u64, mut cmds: ui.Cmds<Msg>) {
+    if s.applying { return }
+    let all = starters()
+    if k >= all.len() { return }
+    let song = all[k].clone()
+    let text = song.text.clone()
+    s.pending_score = text.clone()
+    s.pending_notice = ""
+    s.opened_name = song.title.clone()
+    s.applying = true
+    s.resume_play = false
+    s.resume_panel = -1
+    s.resume_editor = false
+    s.resume_loop = -1
+    s.recording = false
+    s.editor_open = false
+    s.panel = -1
+    s.notice = "Opening ${song.title}…"
+    s.draft = text.clone()
+    let _ = native.send(mut cmds, synth.Call.Load { score: text })
+}
+
+/// What the synth said.
+pub fn App.heard_from(mut s: App, e: synth.Event, mut cmds: ui.Cmds<Msg>) {
+    match e {
+        .Rendering { done, total } => { s.render_done = done; s.render_total = total }
+        .Ready { seconds } => {
+            if s.applying {
+                s.applying = false
+                let text = s.pending_score.clone()
+                s.pending_score = ""
+                let rplay = s.resume_play
+                let rpanel = s.resume_panel
+                let redit = s.resume_editor
+                let rpos = s.resume_pos
+                let rctl = s.resume_controls
+                let rloop = s.resume_loop
+                let opcap = s.pending_cap_panel
+                s.pending_cap_panel = false
+                s.resume_play = false
+                s.resume_panel = -1
+                s.resume_editor = false
+                s.resume_loop = -1
+                s.use_score(text)
+                s.kept.score = s.score.clone()
+                s.dirty = true
+                s.editor_open = redit
+                s.panel = -1
+                s.recording = false
+                s.rec_count = 0u64
+                s.lit_note = -1
+                s.loop_scene = -1
+                s.playing = false
+                s.pos = 0.0
+                s.controls = [0.5f32, 0.5f32, 0.5f32]
+                s.notice = if s.pending_notice != "" { s.pending_notice.clone() } else if s.opened_name != "" { "Opened ${s.opened_name}" } else { "Score applied" }
+                s.pending_notice = ""
+                s.opened_name = ""
+                s.kept.draft = if redit { s.draft.clone() } else { "" }
+                s.dirty = true
+                s.run = 0u8
+                s.render_done = 0
+                s.render_total = 0
+                // An undo or redo that reloaded the score comes back to the panel and the music it was in.
+                if opcap && s.meta.caps.len() > 0u64 {
+                    // A newly learned instrument goes straight to the keys of its instrument panel.
+                    let sl = COUNT + s.meta.caps.len() - 1u64
+                    s.panel = sl.to_i64()
+                    s.cap_init_ctl(sl)
+                    s.key_base = s.panel_base_for(sl)
+                    s.add_open = false
+                    s.cap_reset()
+                } else if rpanel >= 0 && rpanel < (COUNT + s.meta.caps.len()).to_i64() {
+                    s.panel = rpanel
+                    if rpanel < COUNT.to_i64() { s.controls = rctl; s.key_base = inst_mid_base(rpanel.to_u64()) } else { s.cap_init_ctl(rpanel.to_u64()); s.key_base = s.panel_base_for(rpanel.to_u64()) }
+                }
+                // A scene that was looping is still looping (if the new score still has it).
+                if rloop >= 0 && rloop < s.meta.scenes.len().to_i64() {
+                    s.loop_scene = rloop
+                    let _ = native.send(mut cmds, synth.Call.Loop { scene: rloop })
+                }
+                if rplay {
+                    let at = std.num.min<f64>(std.num.max<f64>(rpos, 0.0), seconds)
+                    s.pos = at
+                    s.playing = true
+                    s.notice = if s.pending_notice != "" { s.pending_notice.clone() } else { s.notice.clone() }
+                    let _ = native.send(mut cmds, synth.Call.Play { from: at })
+                }
+            }
+            s.status = "ready"
+            s.error = ""
+            s.total = seconds
+            if s.pos > seconds { s.pos = seconds }
+            if s.kept.score != s.score { s.kept.score = s.score.clone(); s.dirty = true }
+            if s.want_play {
+                s.want_play = false
+                s.notice = ""
+                s.toggle_play(mut cmds)
+            }
+        }
+        .At { seconds } => if s.playing { s.pos = seconds }
+        .Ended => { s.playing = false }
+        .Exported { name } => { s.notice = "Saved $name" }
+        .Picked { instrument } => s.open_panel(instrument)
+        .Scrubbed { seconds } => s.seek_to(seconds, mut cmds)
+        .Sounds { json } => s.hear_sounds(json)
+        .Recorded { score } => s.heard_recorded(score.clone())
+        .Edited { score } => s.heard_edited(score.clone(), mut cmds)
+        .Chord { name } => {
+            if name == "close" { s.update(Msg.EditorClose, mut cmds) }
+            else if name == "play" { s.toggle_play(mut cmds) }
+            else if name == "redo" { s.redo(mut cmds) } else { s.undo(mut cmds) }
+        }
+        .RollEdit { kind, index, beat, beats, midi, velocity } => s.roll_edit(kind.clone(), index, beat, beats, midi, velocity, mut cmds)
+        .RollMany { kind, data } => s.roll_many(kind.clone(), data.clone(), mut cmds)
+        .Reading => { s.cap_busy = "reading" }
+        .Take { name, seconds } => {
+            s.cap_take = name.clone()
+            s.cap_secs = seconds
+            s.cap_start = 0.0
+            s.cap_end = seconds
+            s.cap_learned = false
+            s.cap_summary = ""
+            s.cap_sure = -1.0
+            s.cap_busy = ""
+            s.cap_recording = false
+            if s.cap_name == "" {
+                // The file's name without .wav/.mp3/.ogg, underscores as spaces.
+                let lower = std.text.lower(name.clone())
+                let base = if lower.ends_with(".wav") { name[0..name.len() - 4u64].clone() } else if lower.ends_with(".mp3") { name[0..name.len() - 4u64].clone() } else if lower.ends_with(".ogg") { name[0..name.len() - 4u64].clone() } else { name.clone() }
+                s.cap_name = base.replace("_", " ")
+            }
+        }
+        .WaveRange { start, end } => {
+            s.cap_start = std.num.clamp<f64>(start, 0.0, std.num.max<f64>(0.0, s.cap_secs))
+            s.cap_end = std.num.clamp<f64>(end, s.cap_start, std.num.max<f64>(0.0, s.cap_secs))
+            // A different cut is a different sound: learn it again.
+            if s.cap_learned { s.cap_learned = false; s.cap_summary = ""; s.cap_sure = -1.0 }
+            s.cap_busy = ""
+        }
+        .Learned { summary, sure } => {
+            s.cap_summary = summary.clone()
+            s.cap_sure = sure
+            s.cap_learned = true
+            s.cap_busy = ""
+        }
+        .CaptureSet { score } => {
+            s.score = score.clone()
+            s.meta = parse_meta(score.clone()) ?? s.meta
+            s.kept.score = score.clone()
+            if s.editor_open { s.draft = score.clone(); s.kept.draft = score.clone() }
+            s.dirty = true
+        }
+        .Played { name } => s.play_named_sound(name, mut cmds)
+        .Opened { name, score } => {
+            s.opened_name = name.clone()
+            s.pending_notice = ""
+            s.pending_score = score.clone()
+            s.applying = true
+            s.resume_play = false
+            s.resume_panel = -1
+            s.resume_editor = false
+            s.resume_loop = -1
+            s.recording = false
+            s.editor_open = false
+            s.panel = -1
+            s.notice = "Opening $name…"
+            s.draft = s.pending_score.clone()
+            let _ = native.send(mut cmds, synth.Call.Load { score: s.pending_score.clone() })
+        }
+        .Failed(err) => {
+            if err.cancelled() {
+                // The file picker was closed with nothing chosen: back to the start text.
+                if s.cap_busy == "reading" { s.cap_busy = "" }
+            } else {
+                if s.applying {
+                    s.applying = false
+                    s.pending_score = ""
+                    s.opened_name = ""
+                    s.resume_play = false
+                    s.resume_panel = -1
+                    s.resume_editor = false
+                    s.resume_loop = -1
+                    // A score that was refused is no step of undo: take back the snapshot Apply pushed.
+                    if s.editor_open {
+                        s.draft_error = err.words.clone()
+                        let _snap = s.undo.pop() catch { NotFound {} => Snap {} }
+                        let _ = _snap
+                    } else { s.notice = err.words.clone() }
+                } else if s.cap_busy != "" || s.cap_recording {
+                    // A microphone or a take that could not be read: say so in the window, leave the song alone.
+                    s.cap_busy = ""
+                    s.cap_recording = false
+                    s.notice = err.words.clone()
+                } else {
+                    s.error = err.words.clone()
+                    s.notice = err.words.clone()
+                    s.status = if s.total > 0.0 { "ready" } else { "failed" }
+                    s.want_play = false
+                }
+            }
+        }
+    }
+}
+
+/// How long a key stays lit in the panel after it was played, in milliseconds (long enough to see it sound).
+pub fn lit_ms(inst: u64) -> i64 {
+    if inst <= 1u64 || inst == 5u64 || inst == 11u64 { 2600 } else if inst >= 8u64 && inst <= 10u64 { 900 } else { 2000 }
+}
+
+/// The recording grid as words: "off", "1/8" or "1/16".
+pub fn grid_name(grid: u8) -> str { if grid == 1u8 { "1/8" } else if grid == 2u8 { "1/16" } else { "off" } }
+
+/// The scene the export menu exports a loop of: the chosen one, or the scene under the playhead.
+pub fn App.export_scene_now(s: App) -> i64 {
+    let n = s.meta.scenes.len()
+    if s.export_scene >= 0 && s.export_scene.to_u64() < n { return s.export_scene }
+    s.scene_index().to_i64()
+}
+
+/// What the studio holds now, for undo.
+pub fn App.snap(s: App) -> Snap {
+    Snap { score: s.score.clone(), draft: s.draft.clone(), controls: s.controls, levels: s.levels.clone(), muted: s.muted, soloed: s.soloed, editor_open: s.editor_open, panel: s.panel }
+}
+
+/// Remembers what the studio holds before a change of `kind` (0 never coalesces; 1 typing; 2 control; 3 level; 4 mute;
+/// 5 solo). A stream of changes of the same kind while it runs is one step of undo.
+pub fn App.remember(mut s: App, kind: u8) {
+    if kind != 0u8 && s.run == kind { return }
+    s.undo.push(s.snap())
+    if s.undo.len() > 64u64 { s.undo = s.undo.slice(s.undo.len() - 64u64, s.undo.len()) }
+    s.redo.clear()
+    s.run = kind
+}
+
+/// Puts the studio back as `snap` held it: controls, levels, mute and solo (sent to the synth when they differ), the
+/// editor's text, and the score in play (loaded again if it changed).
+pub fn App.restore_snap(mut s: App, snap: Snap, mut cmds: ui.Cmds<Msg>) {
+    let old_levels = s.levels.clone()
+    let old_muted = s.muted
+    let old_soloed = s.soloed
+    let old_controls = s.controls
+    let old_panel = s.panel
+    let old_playing = s.playing
+    let old_pos = s.pos
+    s.controls = snap.controls
+    s.levels = snap.levels.clone()
+    s.muted = snap.muted
+    s.soloed = snap.soloed
+    for i in 0..MAX_SLOTS {
+        if i < snap.levels.len() && i < old_levels.len() && snap.levels[i] != old_levels[i] {
+            let _ = native.send(mut cmds, synth.Call.Level { instrument: i.to_i64(), gain: snap.levels[i].to_f64() })
+        }
+        let bit = 1u64 << i.to_u16()
+        if (snap.muted & bit) != (old_muted & bit) {
+            let _ = native.send(mut cmds, synth.Call.Mute { instrument: i.to_i64(), on: (snap.muted & bit) != 0u64 })
+        }
+        if (snap.soloed & bit) != (old_soloed & bit) {
+            let _ = native.send(mut cmds, synth.Call.Solo { instrument: i.to_i64(), on: (snap.soloed & bit) != 0u64 })
+        }
+    }
+    // A control put back while its panel is open: the sound follows it too.
+    if old_panel >= 0 && old_panel == snap.panel {
+        for k in 0..3u64 {
+            if snap.controls[k] != old_controls[k] {
+                let _ = native.send(mut cmds, synth.Call.Control { instrument: old_panel, k: k.to_i64(), value: snap.controls[k].to_f64() })
+            }
+        }
+    }
+    s.draft = snap.draft.clone()
+    s.draft_error = ""
+    s.recording = false
+    s.rec_count = 0u64
+    s.lit_note = -1
+    s.run = 0u8
+    if snap.editor_open { s.panel = -1; s.export_open = false }
+    s.editor_open = snap.editor_open
+    s.kept.draft = if snap.editor_open { snap.draft.clone() } else { "" }
+    s.dirty = true
+    s.pending_notice = ""
+    if snap.score != s.score {
+        // The score in play itself changed (a recording take, an applied edit): load it again, and come back to the
+        // panel and the music that were open when it is ready.
+        s.pending_score = snap.score.clone()
+        s.opened_name = ""
+        s.applying = true
+        s.resume_play = old_playing
+        s.resume_panel = if snap.editor_open { -1 } else { old_panel }
+        s.resume_editor = snap.editor_open
+        s.resume_pos = old_pos
+        s.resume_loop = s.loop_scene
+        s.resume_controls = snap.controls
+        s.playing = false
+        let _ = native.send(mut cmds, synth.Call.Load { score: snap.score.clone() })
+    }
+}
+
+/// Undoes the last step. Nothing is lost either way: the step goes to the redo stack.
+pub fn App.undo(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    if s.applying { return }
+    let snap = s.undo.pop() catch { NotFound {} => { s.notice = "Nothing to undo"; return } }
+    s.redo.push(s.snap())
+    s.restore_snap(snap, mut cmds)
+    if s.applying { s.pending_notice = "Undone"; s.notice = "Undone" } else if s.draft_error == "" { s.notice = "Undone" }
+}
+
+/// Redoes what was undone.
+pub fn App.redo(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    if s.applying { return }
+    let snap = s.redo.pop() catch { NotFound {} => { s.notice = "Nothing to redo"; return } }
+    s.undo.push(s.snap())
+    s.restore_snap(snap, mut cmds)
+    if s.applying { s.pending_notice = "Redone"; s.notice = "Redone" } else { s.notice = "Redone" }
+}
+
+/// Leaves the edited score and all its unsaved text: loads the calm starter again.
+pub fn App.reset_starter(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    if s.applying { return }
+    s.recording = false
+    s.rec_count = 0u64
+    s.draft = ""
+    s.draft_error = ""
+    s.kept.draft = ""
+    s.dirty = true
+    s.open_starter(0u64, mut cmds)
+    let first = starter_default_title()
+    s.pending_notice = "Back to $first"
+    s.notice = "Back to $first"
+}
+
+/// Starts or stops a recording take on the open instrument. Starting a take starts playback if it is stopped, and
+/// remembers one step of undo for the whole take. Stopping puts the notes into the score in play.
+pub fn App.toggle_record(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    if s.panel < 0 || s.panel >= COUNT.to_i64() || s.applying { return }
+    if s.recording {
+        s.recording = false
+        let n = s.rec_count
+        s.rec_count = 0u64
+        if n == 0u64 { s.notice = "No notes recorded"; return }
+        s.pending_score = s.draft.clone()
+        s.pending_notice = if n == 1u64 { "Recorded 1 note" } else { "Recorded $n notes" }
+        s.opened_name = ""
+        s.applying = true
+        s.notice = "Saving $n recorded notes…"
+        let _ = native.send(mut cmds, synth.Call.Load { score: s.draft.clone() })
+        return
+    }
+    if s.status != "ready" { s.notice = "The score is not ready to record yet"; return }
+    s.run = 0u8
+    s.remember(0u8)
+    s.draft = s.score.clone()
+    s.draft_error = ""
+    s.editor_open = false
+    s.export_open = false
+    s.kept.draft = ""
+    s.recording = true
+    s.rec_count = 0u64
+    s.notice = "Recording · ${grid_name(s.rec_grid)} grid · play the keys"
+    if !s.playing { s.toggle_play(mut cmds) }
+}
+
+/// A note played on the panel's keys while recording: put into the current scene in time with the music (on the grid),
+/// as a note in the score text. The synth edits the JSON and answers `Recorded` with the new text.
+pub fn App.record_note(mut s: App, midi: i64, mut cmds: ui.Cmds<Msg>) {
+    if !s.recording || s.panel < 0 || s.status != "ready" || s.meta.scenes.len() == 0u64 { return }
+    let scn = if s.loop_scene >= 0 && s.loop_scene.to_u64() < s.meta.scenes.len() { s.loop_scene.to_u64() } else { s.scene_index() }
+    let sc = s.meta.scenes[scn].clone()
+    let bpm = if sc.bpm > 1.0 { sc.bpm } else { 100.0 }
+    let total_beats = sc.bars * sc.beats_per_bar
+    if total_beats <= 0.0 { return }
+    let rel = std.num.max<f64>(0.0, s.pos - sc.start)
+    let raw = rel * bpm / 60.0
+    let step = if s.rec_grid == 1u8 { 0.5 } else if s.rec_grid == 2u8 { 0.25 } else { 1.0 / 24.0 }
+    let beat = std.num.max<f64>(0.0, (raw / step + 0.5).floor() * step)
+    let want = if s.rec_grid == 2u8 { 0.5 } else { 1.0 }
+    let target_scene = scn
+    let target_beat = beat
+    let dur = std.num.min<f64>(want, total_beats - beat)
+    if beat >= total_beats - 0.09 || dur < 0.09 {
+        // Snapped to or past the end of the scene: the note belongs to the start of the next scene, or in the last
+        // scene to its last step on the grid. No played note is ever dropped.
+        if scn + 1u64 < s.meta.scenes.len() {
+            target_scene = scn + 1u64
+            target_beat = 0.0
+            dur = want
+        } else {
+            let last_step = std.num.max<f64>(step, 0.25)
+            target_scene = scn
+            target_beat = std.num.max<f64>(0.0, total_beats - last_step)
+            dur = std.num.min<f64>(last_step, total_beats - target_beat)
+        }
+    }
+    s.last_rec_scene = target_scene.to_i64()
+    s.last_rec_beat = target_beat
+    s.last_rec_dur = dur
+    let _ = native.send(mut cmds, synth.Call.Record { score: s.draft.clone(), scene: target_scene.to_i64(), instrument: s.panel, beat: target_beat, beats: dur, midi: midi.to_f64(), velocity: 0.8, a: s.controls[0].to_f64(), b: s.controls[1].to_f64(), c: s.controls[2].to_f64() })
+}
+
+/// A note in the song view is heard through the instrument's note path, with the controls the song gives it in this
+/// scene (or the middle of each control when the instrument has no part there yet).
+pub fn App.roll_play(s: App, midi: i64, velocity: f64, mut cmds: ui.Cmds<Msg>) {
+    if s.meta.scenes.len() == 0u64 { return }
+    if s.roll_inst >= COUNT {
+        // A learned instrument's note in the song view: played through Capture with the same key-to-body transposition.
+        let json = s.cap_change_of(s.roll_inst)
+        let _ = native.send(mut cmds, synth.Call.CaptureNote { slot: s.roll_inst.to_i64(), midi: midi.to_f64(), velocity, seconds: 1.6, change: json })
+        return
+    }
+    let sc = if s.roll_scene < s.meta.scenes.len() { s.meta.scenes[s.roll_scene].clone() } else { SceneInfo {} }
+    let st = stem_of(sc, s.roll_inst)
+    let _ = native.send(mut cmds, synth.Call.Note { instrument: s.roll_inst.to_i64(), midi: midi.to_f64(), velocity, a: st.c0, b: st.c1, c: st.c2 })
+}
+
+/// The song view changed a note: the synth writes it into the score text and answers `Edited` with the new text.
+/// Each gesture is one step of undo. Kind "play" only sounds a note (a click on it); "add" adds it and sounds it.
+pub fn App.roll_edit(mut s: App, kind: str, index: i64, beat: f64, beats: f64, midi: i64, velocity: f64, mut cmds: ui.Cmds<Msg>) {
+    if !s.editor_open || s.meta.scenes.len() == 0u64 { return }
+    if kind == "play" { s.roll_play(midi, velocity, mut cmds); return }
+    s.run = 0u8
+    s.remember(0u8)
+    s.roll_said = if kind == "add" { "Note added" } else if kind == "delete" { "Note deleted" } else { "Note changed" }
+    let _ = native.send(mut cmds, synth.Call.EditNote { score: s.draft.clone(), scene: s.roll_scene.to_i64(), instrument: s.roll_inst.to_i64(), action: kind.clone(), index, beat, beats, midi: midi.to_f64(), velocity, a: s.controls[0].to_f64(), b: s.controls[1].to_f64(), c: s.controls[2].to_f64() })
+    if kind == "add" { s.roll_play(midi, velocity, mut cmds) }
+}
+
+/// Several notes at once in the song view (a group moved, lengthened, made louder or quieter, deleted or pasted):
+/// one call to the synth, one answer, one step of undo.
+pub fn App.roll_many(mut s: App, kind: str, data: str, mut cmds: ui.Cmds<Msg>) {
+    if !s.editor_open || s.meta.scenes.len() == 0u64 { return }
+    s.run = 0u8
+    s.remember(0u8)
+    s.roll_said = if kind == "delete" { if s.editor_open { "" } else { "" } } else { "" }
+    s.roll_said = if kind == "delete" { "Notes deleted" } else if kind == "add" { "Notes pasted" } else { "Notes changed" }
+    let _ = native.send(mut cmds, synth.Call.EditMany { score: s.draft.clone(), scene: s.roll_scene.to_i64(), instrument: s.roll_inst.to_i64(), action: kind.clone(), data: data.clone() })
+}
+
+/// The song view's edit (or an added instrument) came back as the whole new score text.
+pub fn App.heard_edited(mut s: App, text: str, mut cmds: ui.Cmds<Msg>) {
+    if s.add_pending {
+        s.add_pending = false
+        if s.editor_open {
+            s.draft = text.clone()
+            s.kept.draft = text.clone()
+            s.dirty = true
+            s.notice = s.roll_said.clone()
+            return
+        }
+        // Added from the desk: the score in play takes the new part, and the music goes on where it was.
+        s.pending_score = text.clone()
+        s.opened_name = ""
+        s.pending_notice = s.roll_said.clone()
+        s.applying = true
+        s.resume_play = s.playing
+        s.resume_pos = s.pos
+        s.resume_loop = s.loop_scene
+        s.resume_panel = s.panel
+        s.resume_controls = s.controls
+        s.playing = false
+        s.notice = s.roll_said.clone()
+        let _ = native.send(mut cmds, synth.Call.Load { score: text.clone() })
+        return
+    }
+    if !s.editor_open { return }
+    s.draft = text.clone()
+    s.kept.draft = text.clone()
+    s.dirty = true
+    if s.draft_error != "" { s.draft_error = "" }
+    s.notice = s.roll_said.clone()
+}
+
+/// Adds an instrument of the table to the scene being worked on, as an empty part (its controls at the middle word);
+/// in the editor it lands in the draft, on the desk in the score in play.
+pub fn App.add_instrument(mut s: App, inst: i64, mut cmds: ui.Cmds<Msg>) {
+    let u = inst.to_u64()
+    if inst < 0 || u >= COUNT || s.applying { return }
+    s.add_open = false
+    s.run = 0u8
+    s.remember(0u8)
+    s.add_pending = true
+    s.roll_said = "${inst_name(u)} added"
+    let target = if s.editor_open { s.draft.clone() } else { s.score.clone() }
+    let scn = if s.editor_open { s.roll_scene.to_i64() } else { s.scene_index().to_i64() }
+    let _ = native.send(mut cmds, synth.Call.EditNote { score: target, scene: scn, instrument: inst, action: "addpart".clone(), index: 0, beats: 0.0, beat: 0.0, midi: 60.0, velocity: 0.5, a: 0.5, b: 0.5, c: 0.5 })
+}
+
+/// The synth put a played note into the score text: it becomes the editor's text, kept, until the take is saved.
+pub fn App.heard_recorded(mut s: App, text: str) {
+    if !s.recording { return }
+    s.draft = text.clone()
+    s.kept.draft = text.clone()
+    s.dirty = true
+    s.rec_count += 1u64
+    s.notice = "Recording · ${s.rec_count} ${if s.rec_count == 1u64 { "note" } else { "notes" }} · ${grid_name(s.rec_grid)} grid"
+}
+
+/// What each message does.
+pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Booted => s.boot(mut cmds)
+        .Heard(e) => s.heard_from(e, mut cmds)
+        .TogglePlay => s.toggle_play(mut cmds)
+        .Seek(at) => s.seek_to(at, mut cmds)
+        .Nudge(by) => s.seek_to(s.pos + by, mut cmds)
+        .ToggleLoop => s.toggle_loop(mut cmds)
+        .OpenInstrument(i) => { s.run = 0u8; s.open_panel(i) }
+        .ClosePanel => {
+            if s.recording { s.toggle_record(mut cmds) }
+            s.panel = -1
+            s.lit_note = -1
+            s.run = 0u8
+        }
+        .PanelMute => {
+            if s.panel >= 0 {
+                s.remember(4u8)
+                let i = s.panel.to_u64()
+                let on = !bit_on(s.muted, i)
+                let bit = 1u64 << i.to_u16()
+                s.muted = s.muted ^ bit
+                let _ = native.send(mut cmds, synth.Call.Mute { instrument: s.panel, on })
+            }
+        }
+        .PanelSolo => {
+            if s.panel >= 0 {
+                s.remember(5u8)
+                let i = s.panel.to_u64()
+                let on = !bit_on(s.soloed, i)
+                let bit = 1u64 << i.to_u16()
+                s.soloed = s.soloed ^ bit
+                let _ = native.send(mut cmds, synth.Call.Solo { instrument: s.panel, on })
+            }
+        }
+        .PanelLoop => s.toggle_loop(mut cmds)
+        .PanelControl(k, v) => if k < 8u64 && s.panel >= 0 {
+            s.remember(2u8)
+            if s.panel >= COUNT.to_i64() {
+                // A learned instrument: the slider writes its field of the change JSON (neutral fields are omitted) and
+                // the synth renders the part again with it.
+                let json = s.cap_move_slider(s.panel.to_u64(), k, v)
+                let _ = native.send(mut cmds, synth.Call.CaptureControl { slot: s.panel, change: json })
+            } else if k < 3u64 {
+                s.controls[k] = ui.clamp01(v)
+                // Heard within half a second while the music plays: the synth renders this one instrument again and
+                // cross-fades it in at the playhead.
+                let _ = native.send(mut cmds, synth.Call.Control { instrument: s.panel, k: k.to_i64(), value: s.controls[k].to_f64() })
+            }
+        }
+        .PanelLevel(v) => {
+            if s.panel >= 0 {
+                s.remember(3u8)
+                let i = s.panel.to_u64()
+                s.ensure_levels()
+                if i < s.levels.len() { s.levels[i] = ui.clamp01(v) }
+                let _ = native.send(mut cmds, synth.Call.Level { instrument: s.panel, gain: ui.clamp01(v).to_f64() })
+            }
+        }
+        .PanelOctave(by) => {
+            if s.panel >= 0 {
+                let b = s.key_bounds()
+                let nb = s.key_base + by * 12i64
+                if nb >= b.min_base && nb <= b.max_base {
+                    s.run = 0u8
+                    s.key_base = nb
+                    s.lit_note = -1
+                }
+            }
+        }
+        .PlayNote(midi) => {
+            if s.panel >= 0 {
+                s.run = 0u8
+                s.lit_note = midi
+                s.lit_gen += 1u64
+                let token = s.lit_gen
+                if s.panel >= COUNT.to_i64() {
+                    // A learned instrument: the keys go through Capture, with the change JSON its sliders set.
+                    let json = s.cap_change_of(s.panel.to_u64())
+                    let _ = native.send(mut cmds, synth.Call.CaptureNote { slot: s.panel, midi: midi.to_f64(), velocity: 0.8, seconds: 2.6, change: json })
+                } else {
+                    let _ = native.send(mut cmds, synth.Call.Note { instrument: s.panel, midi: midi.to_f64(), velocity: 0.8, a: s.controls[0].to_f64(), b: s.controls[1].to_f64(), c: s.controls[2].to_f64() })
+                }
+                cmds.after(std.time.millis(lit_ms(s.panel.to_u64())), Msg.NoteDimmed(token))
+                if s.recording { s.record_note(midi, mut cmds) }
+            }
+        }
+        .NoteDimmed(token) => { if token == s.lit_gen { s.lit_note = -1 } }
+        .Undo => s.undo(mut cmds)
+        .Redo => s.redo(mut cmds)
+        .ResetStarter => s.reset_starter(mut cmds)
+        .ToggleRecord => s.toggle_record(mut cmds)
+        .RecordGrid(n) => {
+            s.rec_grid = std.num.min<u8>(2u8, n)
+            let _ = s
+            if s.recording { s.notice = "Recording · ${s.rec_count} ${if s.rec_count == 1u64 { "note" } else { "notes" }} · ${grid_name(s.rec_grid)} grid" } else { s.notice = "Grid: ${grid_name(s.rec_grid)}" }
+        }
+        .ExportScene(i) => {
+            let n = s.meta.scenes.len()
+            if n > 0u64 {
+                let cur = s.export_scene_now()
+                let next = (cur + i + n.to_i64()) % n.to_i64()
+                s.export_scene = next
+            }
+        }
+        .OpenEditor => { s.export_open = false; s.open_editor() }
+        .EditorChange(text) => {
+            s.remember(1u8)
+            s.draft = text.clone()
+            if s.draft_error != "" { s.draft_error = "" }
+            // Nothing is lost: what is being written is kept as it changes and is there again after a reload.
+            s.kept.draft = text.clone()
+            s.dirty = true
+        }
+        .EditorApply => s.apply_draft(mut cmds)
+        .EditorClose => if !s.applying {
+            s.editor_open = false
+            s.draft_error = ""
+            s.draft = s.score.clone()
+            if s.kept.draft != "" { s.kept.draft = ""; s.dirty = true }
+            s.run = 0u8
+        }
+        .OpenFile => {
+            if !s.applying {
+                s.notice = "Choose a score file…"
+                let _ = native.send(mut cmds, synth.Call.OpenScore)
+            }
+        }
+        .SaveFile => {
+            if s.status == "ready" || s.status == "loading" {
+                s.notice = "Saving the score…"
+                let _ = native.send(mut cmds, synth.Call.SaveScore { text: s.score.clone(), name: s.meta.title.clone() })
+            }
+        }
+        .OpenStarter(k) => s.open_starter(k, mut cmds)
+        .Export => {
+            s.export_open = !s.export_open
+            if s.export_open {
+                s.panel = -1
+                s.editor_open = false
+                s.export_scene = s.scene_index().to_i64()
+            }
+        }
+        .CloseExport => { s.export_open = false }
+        .ExportWhat(what, scene) => {
+            s.export_open = false
+            if s.status == "ready" {
+                let sc = if scene >= 0 { scene } else { s.export_scene_now() }
+                s.notice = "Exporting…"
+                let _ = native.send(mut cmds, synth.Call.Export { what: what.clone(), scene: sc })
+            } else {
+                s.notice = "Nothing to export until the score is ready"
+            }
+        }
+        .GoPage(p) => {
+            s.page = if p == 1u8 { 1u8 } else { 0u8 }
+            s.panel = -1
+            s.editor_open = false
+            s.export_open = false
+            s.add_open = false
+        }
+        .PlaySound(i) => {
+            if i < s.sounds.len() {
+                let name = s.sounds[i].name.clone()
+                let _ = native.send(mut cmds, synth.Call.PlaySound { name, dry: s.is_dry(i) })
+            }
+        }
+        .SaveSound(i) => {
+            if i < s.sounds.len() {
+                s.notice = "Saving ${s.sounds[i].name}…"
+                let _ = native.send(mut cmds, synth.Call.ExportSound { name: s.sounds[i].name.clone(), file: 0, dry: s.is_dry(i) })
+            }
+        }
+        .SaveAllSounds => {
+            if s.sounds.len() > 0u64 {
+                s.notice = "Saving all sounds…"
+                let _ = native.send(mut cmds, synth.Call.ExportSounds)
+            }
+        }
+        .SoundDry(i, on) => {
+            let bit = 1u64 << i
+            if on { s.dry_on = s.dry_on | bit } else { s.dry_on = s.dry_on & (0xFFFFFFFFu64 ^ bit) }
+            if i < s.sounds.len() {
+                s.notice = if on { "${s.sounds[i].title} · dry" } else { "${s.sounds[i].title} · wet" }
+            }
+        }
+        .ImportSounds => {
+            s.notice = "Choose a folder with manifest.json and its WAV files…"
+            let _ = native.send(mut cmds, synth.Call.ImportPack)
+        }
+        .ForgetSounds => {
+            s.notice = "Using the sounds shipped with Sinew…"
+            let _ = native.send(mut cmds, synth.Call.ForgetPack)
+        }
+        .EditorView(v) => { s.editor_view = if v == 1u8 { 1u8 } else { 0u8 }; s.draft_error = "" }
+        .RollScene(d) => {
+            let n = s.meta.scenes.len()
+            if n > 0u64 { s.roll_scene = ((s.roll_scene.to_i64() + d + n.to_i64()) % n.to_i64()).to_u64() }
+        }
+        .RollInst(d) => {
+            let list = s.roll_instruments()
+            let n = list.len().to_i64()
+            if n > 0i64 {
+                let at = 0i64
+                for k in 0..list.len() { if list[k] == s.roll_inst { at = k.to_i64() } }
+                let next = ((at + d) % n + n) % n
+                s.roll_inst = list[next.to_u64()]
+            }
+        }
+        .OpenAddInstrument => { s.add_open = true; s.panel = -1; s.export_open = false; s.editor_open = false; s.cap_reset(); s.cap_busy = "" }
+        .CloseAddInstrument => {
+            if s.cap_recording { let _ = native.send(mut cmds, synth.Call.MicStop); s.cap_recording = false }
+            s.add_open = false
+            s.cap_busy = ""
+        }
+        .AddInstrument(i) => if i >= 0 && i.to_u64() < COUNT && !is_coming(i.to_u64()) { s.add_instrument(i, mut cmds) }
+        .CapPick => {
+            if s.cap_recording { let _ = native.send(mut cmds, synth.Call.MicStop); s.cap_recording = false }
+            // Nothing is read yet while the picker is open: READING THE SOUND… comes once a file was chosen.
+            s.cap_busy = ""
+            s.notice = ""
+            let _ = native.send(mut cmds, synth.Call.PickSound)
+        }
+        .CapMic => {
+            if s.cap_recording {
+                s.cap_recording = false
+                s.cap_busy = "reading"
+                let _ = native.send(mut cmds, synth.Call.MicStop)
+            } else {
+                // The microphone is only ever opened here, by the Record key.
+                s.cap_recording = true
+                s.cap_busy = "recording"
+                s.cap_summary = ""
+                s.cap_learned = false
+                s.notice = "Recording from the microphone…"
+                let _ = native.send(mut cmds, synth.Call.MicStart)
+            }
+        }
+        .CapLearn => {
+            if s.cap_take != "" && s.cap_end - s.cap_start > 0.02 && s.cap_busy != "learning" {
+                s.cap_busy = "learning"
+                s.cap_learned = false
+                s.cap_summary = ""
+                let _ = native.send(mut cmds, synth.Call.CaptureLearn { start: s.cap_start, end: s.cap_end })
+            }
+        }
+        .CapHearCut => {
+            if s.cap_take != "" && s.cap_end - s.cap_start > 0.02 {
+                let _ = native.send(mut cmds, synth.Call.CaptureHearCut { start: s.cap_start, end: s.cap_end })
+            }
+        }
+        .CapHearRebuilt => {
+            if s.cap_take != "" && s.cap_learned && s.cap_end - s.cap_start > 0.02 {
+                let _ = native.send(mut cmds, synth.Call.CaptureHearRebuilt { start: s.cap_start, end: s.cap_end })
+            }
+        }
+        .CapName(text) => { s.cap_name = text.clone() }
+        .CapColour(i) => { s.cap_color = std.num.min<u8>(11u8, i) }
+        .CapAdd => {
+            if s.cap_learned && !s.applying {
+                s.run = 0u8
+                s.remember(0u8)
+                s.add_pending = true
+                s.pending_cap_panel = true
+                let nm = s.cap_name.trim()
+                let name = if nm == "" { "My sound".clone() } else { nm }
+                s.roll_said = "${name} added"
+                s.cap_busy = "adding"
+                let scn = if s.editor_open { s.roll_scene.to_i64() } else { s.scene_index().to_i64() }
+                // A new instrument starts neutral: its change is empty and it sounds as recorded.
+                let _ = native.send(mut cmds, synth.Call.CaptureAdd { score: s.score.clone(), scene: scn, name, color: cap_colour_hex(s.cap_color), change: "{}" })
+            }
+        }
+    }
+}

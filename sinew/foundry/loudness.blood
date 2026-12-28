@@ -1,0 +1,324 @@
+/// Loudness (ITU-R BS.1770 integrated, K-weighted, gated) and a look-ahead peak limiter, so a sound can be
+/// brought to a loudness target with its peak held at or under -1 dBFS.
+namespace foundry
+
+// -1.5 dBFS at the sample level: leaves room for inter-sample (true) peaks so a sound that touches the
+// ceiling still measures at or under -1 dBFS true peak
+const PEAK_CEIL: f32 = 0.84
+
+struct Biquad { b0: f32, b1: f32, b2: f32, a1: f32, a2: f32, x1: f32, x2: f32, y1: f32, y2: f32 }
+
+/// K-weighting at 48 kHz: high shelf, then high-pass (the two coefficient sets from BS.1770).
+fn k_weight(x: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled(x.len(), 0.0)
+    let shelf = Biquad { b0: 1.53512485958697, b1: -2.69169618940638, b2: 1.19839281085285, a1: -1.69065929318241, a2: 0.73248077421585, x1: 0.0, x2: 0.0, y1: 0.0, y2: 0.0 }
+    let hp = Biquad { b0: 1.0, b1: -2.0, b2: 1.0, a1: -1.99004745483398, a2: 0.99007225036621, x1: 0.0, x2: 0.0, y1: 0.0, y2: 0.0 }
+    for i in 0..x.len() {
+        let v = x[i]
+        let y1 = shelf.b0 * v + shelf.b1 * shelf.x1 + shelf.b2 * shelf.x2 - shelf.a1 * shelf.y1 - shelf.a2 * shelf.y2
+        shelf.x2 = shelf.x1
+        shelf.x1 = v
+        shelf.y2 = shelf.y1
+        shelf.y1 = y1
+        let y2 = hp.b0 * y1 + hp.b1 * hp.x1 + hp.b2 * hp.x2 - hp.a1 * hp.y1 - hp.a2 * hp.y2
+        hp.x2 = hp.x1
+        hp.x1 = y1
+        hp.y2 = hp.y1
+        hp.y1 = y2
+        out[i] = y2
+    }
+    out
+}
+
+/// Integrated loudness in LUFS of a stereo buffer (BS.1770-4: 400 ms blocks, 75% overlap, -70 LUFS and -10 LU gates).
+pub fn loudness_lufs(st: Stereo) -> f32 {
+    let n = st.left.len()
+    let blk: u64 = 19200
+    let hop: u64 = 4800
+    if n < blk { return -70.0 }
+    let kl = k_weight(st.left)
+    let kr = k_weight(st.right)
+    let blocks: Vec<f32> = []
+    let start: u64 = 0
+    while start + blk <= n {
+        let s: f32 = 0.0
+        for i in start..start + blk {
+            s += kl[i] * kl[i] + kr[i] * kr[i]
+        }
+        blocks.push(s / blk.to_f32())
+        start += hop
+    }
+    // absolute gate -70 LUFS
+    let abs_thresh = (10.0f32).pow((-70.0 + 0.691) / 10.0)
+    let sum: f64 = 0.0
+    let cnt: u64 = 0
+    for k in 0..blocks.len() {
+        if blocks[k] > abs_thresh {
+            sum += blocks[k].to_f64()
+            cnt += 1
+        }
+    }
+    if cnt == 0 { return -70.0 }
+    let ungated = -0.691 + 10.0 * (sum / cnt.to_f64()).log10()
+    let rel_thresh = (10.0f64).pow((ungated - 10.0 + 0.691) / 10.0)
+    let sum2: f64 = 0.0
+    let cnt2: u64 = 0
+    for k in 0..blocks.len() {
+        let v = blocks[k].to_f64()
+        if v > abs_thresh.to_f64() && v > rel_thresh {
+            sum2 += v
+            cnt2 += 1
+        }
+    }
+    if cnt2 == 0 { return -70.0 }
+    (-0.691 + 10.0 * (sum2 / cnt2.to_f64()).log10()).to_f32()
+}
+
+/// Look-ahead peak limiter: gain = sliding minimum of the needed gain over 4 ms, smoothed over 4 ms.
+/// Guarantees |sample| <= ceiling afterwards, and leaves anything already under the ceiling untouched.
+pub fn limit_ceiling(mut st: Stereo, ceiling: f32) {
+    let n = st.left.len()
+    if n == 0 { return }
+    let w: u64 = 192
+    let r: Vec<f32> = Vec.filled(n, 1.0)
+    let need = false
+    for i in 0..n {
+        let m = maxf(st.left[i].abs(), st.right[i].abs())
+        if m > ceiling {
+            r[i] = ceiling / m
+            need = true
+        }
+    }
+    if !need { return }
+    // suffix minima inside each block of w samples
+    let suf: Vec<f32> = Vec.filled(n, 1.0)
+    let b0: u64 = 0
+    while b0 < n {
+        let bend = if b0 + w < n { b0 + w } else { n }
+        let m: f32 = 1.0
+        let j = bend
+        while j > b0 {
+            j -= 1
+            if r[j] < m { m = r[j] }
+            suf[j] = m
+        }
+        b0 = bend
+    }
+    // prefix minima inside each block
+    let pre: Vec<f32> = Vec.filled(n, 1.0)
+    let c0: u64 = 0
+    while c0 < n {
+        let cend = if c0 + w < n { c0 + w } else { n }
+        let m: f32 = 1.0
+        for j in c0..cend {
+            if r[j] < m { m = r[j] }
+            pre[j] = m
+        }
+        c0 = cend
+    }
+    // sliding min over [i, i + w - 1]: a window of w spans at most two blocks
+    let g1: Vec<f32> = Vec.filled(n, 1.0)
+    for i in 0..n {
+        let j = minf((i + w - 1).to_f32(), (n - 1).to_f32()).to_u64()
+        let bi = i / w
+        let bj = j / w
+        if bj == bi {
+            g1[i] = suf[i]
+        } else {
+            g1[i] = minf(suf[i], pre[j])
+        }
+    }
+    // smoothed gain: mean of g1 over the previous w samples
+    let run: f32 = 0.0
+    for i in 0..n {
+        run += g1[i]
+        if i >= w { run -= g1[i - w] }
+        let cnt = if i + 1 < w { (i + 1).to_f32() } else { w.to_f32() }
+        let g = run / cnt
+        st.left[i] *= g
+        st.right[i] *= g
+    }
+}
+
+/// One sample of x interpolated at fractional position `pos` (sample units): 17-tap Hann-windowed sinc.
+priv fn sinc_at(x: [f32], i: u64, frac: f32) -> f32 {
+    let n = x.len().to_i64()
+    let s: f32 = 0.0
+    let ic = i.to_i64()
+    let pos = ic.to_f32() + frac
+    for k in 0..17 {
+        let j = ic + k.to_i64() - 8
+        if j >= 0 && j < n {
+            let d = pos - j.to_f32()
+            let w = 0.5 + 0.5 * (PI * d / 8.0).cos()
+            let sd = if d.abs() < 1e-6 { 1.0 } else { (PI * d).sin() / (PI * d) }
+            s += x[j.to_u64()] * sd * w
+        }
+    }
+    s
+}
+
+priv fn true_peak_ch(x: [f32]) -> f32 {
+    let n = x.len()
+    let mx: f32 = 0.0
+    for i in 0..n {
+        mx = maxf(mx, x[i].abs())
+    }
+    if mx < 1e-6 { return 0.0 }
+    let tp: f32 = mx
+    let thr = 0.5 * mx
+    // only the neighbourhoods of waveform peaks can overshoot between samples: look one quarter
+    // sample before and after every peak's top sample
+    for i in 0..n {
+        let a = x[i].abs()
+        if a >= thr {
+            let l = if i > 0 { x[i - 1].abs() } else { 0.0 }
+            let r = if i + 1 < n { x[i + 1].abs() } else { 0.0 }
+            if a >= l && a >= r {
+                for ph in 0..6 {
+                    let frac = (ph.to_f32() - 2.5) * 0.25
+                    let v = sinc_at(x, i, frac).abs()
+                    if v > tp { tp = v }
+                }
+            }
+        }
+    }
+    tp
+}
+
+/// Inter-sample (true) peak estimate: 4x oversampling at the loudest samples of each channel.
+pub fn true_peak(st: Stereo) -> f32 {
+    maxf(true_peak_ch(st.left), true_peak_ch(st.right))
+}
+
+/// Master to a loudness target: fade ends, peak-normalize, then move the whole sound toward
+/// `target_lufs`, limiting peaks at `PEAK_CEIL` whenever the sound has to get louder than its peaks allow.
+pub fn master_loud(mut st: Stereo, target_lufs: f32) {
+    master(mut st)
+    loud_iterate(mut st, target_lufs)
+}
+
+/// The same for a seamless loop: no fades (the ends must join), only peak and loudness control.
+pub fn master_loud_loop(mut st: Stereo, target_lufs: f32) {
+    let pk: f32 = 0.0
+    for i in 0..st.left.len() {
+        pk = maxf(pk, maxf(st.left[i].abs(), st.right[i].abs()))
+    }
+    if pk > 1e-9 {
+        let g = PEAK_CEIL / pk
+        for i in 0..st.left.len() {
+            st.left[i] *= g
+            st.right[i] *= g
+        }
+    }
+    loud_iterate(mut st, target_lufs)
+}
+
+priv fn loud_iterate(mut st: Stereo, target_lufs: f32) {
+    if target_lufs >= 0.0 { return }
+    // working sample ceiling: lowered if the inter-sample (true) peak would pass -1 dBFS
+    let ceil: f32 = PEAK_CEIL
+    for pass in 0..6 {
+        if pass > 0 {
+            // the ceiling was tightened: apply it before the loudness is brought back up
+            limit_ceiling(mut st, ceil)
+        }
+        let iter: u64 = 0
+        while iter < 24 {
+            iter += 1
+            let l = loudness_lufs(st)
+            let diff = target_lufs - l
+            if diff.abs() < 0.08 { break }
+            let g = 10.0f32.pow(diff / 20.0)
+            for i in 0..st.left.len() {
+                st.left[i] *= g
+                st.right[i] *= g
+            }
+            limit_ceiling(mut st, ceil)
+        }
+        let pk: f32 = 0.0
+        for i in 0..st.left.len() {
+            pk = maxf(pk, maxf(st.left[i].abs(), st.right[i].abs()))
+        }
+        // only a sound that touches the ceiling can have clamped peaks that overshoot between samples
+        if pk < 0.99 * ceil { break }
+        let tp = true_peak(st)
+        if tp <= 0.858 { break }
+        // overshoot: tighten the ceiling by the measured ratio and converge again
+        ceil = ceil * (0.854 / tp)
+    }
+    // if we were limited (peak near the ceiling), push the sample peak up to the ceiling; the loudness
+    // moves by well under a tenth of a LU and the true peak stays under the measured overshoot
+    let pk: f32 = 0.0
+    for i in 0..st.left.len() {
+        pk = maxf(pk, maxf(st.left[i].abs(), st.right[i].abs()))
+    }
+    if pk > 0.99 * ceil && pk < ceil {
+        let g = ceil / pk
+        for i in 0..st.left.len() {
+            st.left[i] *= g
+            st.right[i] *= g
+        }
+    }
+}
+
+test "loudness: a 997 Hz stereo sine at -20 dBFS peak reads about -20 LUFS" {
+    let n: u64 = 48000
+    let v: Vec<f32> = Vec.filled(n, 0.0)
+    let a: f32 = 0.1
+    for i in 0..n {
+        v[i] = a * (TAU * 997.0 * i.to_f32() / SRF).sin()
+    }
+    let st = Stereo { left: v.clone(), right: v }
+    let l = loudness_lufs(st)
+    // peak -20 dBFS sine: each channel RMS -23 dBFS, two channels -> -20 dBFS; K-weighting at 1 kHz ~ 0 dB
+    assert l > -20.8 && l < -19.2
+}
+
+test "limiter: never lets a sample past the ceiling, and leaves quiet signals alone" {
+    let n: u64 = 9600
+    let l: Vec<f32> = Vec.filled(n, 0.0)
+    let r: Vec<f32> = Vec.filled(n, 0.0)
+    for i in 0..n {
+        let v = 2.0 * (TAU * 200.0 * i.to_f32() / SRF).sin()
+        l[i] = v
+        r[i] = v * 0.5
+    }
+    let st = Stereo { left: l, right: r }
+    limit_ceiling(mut st, 0.891251)
+    let pk: f32 = 0.0
+    for i in 0..n {
+        if st.left[i].abs() > pk { pk = st.left[i].abs() }
+    }
+    assert pk <= 0.8912511
+    assert pk > 0.85
+    let ql: Vec<f32> = Vec.filled(n, 0.1)
+    let qr: Vec<f32> = Vec.filled(n, 0.05)
+    let q = Stereo { left: ql, right: qr }
+    limit_ceiling(mut q, 0.891251)
+    assert q.left[100] == 0.1
+}
+
+test "master_loud: reaches the loudness target within a quarter LU and stays under -1 dBFS true peak" {
+    let n: u64 = 96000
+    let l: Vec<f32> = Vec.filled(n, 0.0)
+    let r: Vec<f32> = Vec.filled(n, 0.0)
+    for i in 0..n {
+        let t = i.to_f32() / SRF
+        let env = (-t / 0.25).exp()
+        let v = env * ((TAU * 220.0 * t).sin() + 0.4 * (TAU * 660.0 * t).sin())
+        l[i] = v
+        r[i] = v * 0.8
+    }
+    let st = Stereo { left: l, right: r }
+    master_loud(mut st, -20.0)
+    let lufs = loudness_lufs(st)
+    assert (lufs - (-20.0)).abs() < 0.25
+    let pk: f32 = 0.0
+    for i in 0..n {
+        if st.left[i].abs() > pk { pk = st.left[i].abs() }
+        if st.right[i].abs() > pk { pk = st.right[i].abs() }
+    }
+    assert pk <= 0.89126
+    assert true_peak(st) <= 0.89126
+}

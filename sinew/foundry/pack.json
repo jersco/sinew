@@ -1,0 +1,764 @@
+{
+ "version": 1,
+ "generator": "foundry pack.json: every sound of SOUNDS.md that has a patch; variations are seeds that pass the rules",
+ "sounds": [
+  {
+   "name": "sword_clash",
+   "title": "Sword clash",
+   "set": "fight",
+   "patch": "patches/sword_clash.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685,
+    1822,
+    2096,
+    2370
+   ]
+  },
+  {
+   "name": "sword_slide",
+   "title": "Sword slide",
+   "set": "fight",
+   "patch": "patches/sword_slide.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685,
+    1822,
+    2096,
+    2370
+   ]
+  },
+  {
+   "name": "sword_flesh",
+   "title": "Sword flesh",
+   "set": "fight",
+   "patch": "patches/sword_flesh.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685,
+    1822,
+    2096,
+    2370
+   ]
+  },
+  {
+   "name": "great_blow",
+   "title": "Great blow",
+   "set": "fight",
+   "patch": "patches/great_blow.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685,
+    1822,
+    2096,
+    2370
+   ]
+  },
+  {
+   "name": "shield_guard",
+   "title": "Shield guard",
+   "set": "fight",
+   "patch": "patches/shield_guard.json",
+   "vary": 0.6,
+   "seeds": [
+    1274,
+    1411,
+    1548,
+    1685,
+    1822
+   ]
+  },
+  {
+   "name": "knife_throw",
+   "title": "Knife throw",
+   "set": "fight",
+   "patch": "patches/knife_throw.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685
+   ]
+  },
+  {
+   "name": "arrow_volley",
+   "title": "Arrow volley",
+   "set": "fight",
+   "patch": "patches/arrow_volley.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685,
+    1822,
+    2096,
+    2370
+   ]
+  },
+  {
+   "name": "arrow_hit",
+   "title": "Arrow hit",
+   "set": "fight",
+   "patch": "patches/arrow_hit.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685,
+    1822,
+    2096,
+    2370
+   ]
+  },
+  {
+   "name": "gore",
+   "title": "Gore",
+   "set": "fight",
+   "patch": "patches/gore.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1685,
+    1959
+   ]
+  },
+  {
+   "name": "riders",
+   "title": "Riders",
+   "set": "fight",
+   "patch": "patches/riders.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685
+   ]
+  },
+  {
+   "name": "blast",
+   "title": "Blast",
+   "set": "fight",
+   "patch": "patches/blast.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685
+   ]
+  },
+  {
+   "name": "spell_fire",
+   "title": "Spell: fire",
+   "set": "magic",
+   "patch": "patches/spell_fire.json",
+   "vary": 0.6,
+   "seeds": [
+    1274,
+    1959,
+    3192,
+    3740,
+    4014
+   ],
+   "dry": true
+  },
+  {
+   "name": "spell_ice",
+   "title": "Spell: ice",
+   "set": "magic",
+   "patch": "patches/spell_ice.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685
+   ],
+   "dry": true
+  },
+  {
+   "name": "spell_lightning",
+   "title": "Spell: lightning",
+   "set": "magic",
+   "patch": "patches/spell_lightning.json",
+   "vary": 0.6,
+   "seeds": [
+    8398,
+    11686,
+    12508,
+    13878,
+    31962
+   ],
+   "dry": true
+  },
+  {
+   "name": "spell_heal",
+   "title": "Spell: heal",
+   "set": "magic",
+   "patch": "patches/spell_heal.json",
+   "vary": 0.6,
+   "seeds": [
+    1274,
+    1548,
+    1685,
+    1822,
+    2370
+   ],
+   "dry": true
+  },
+  {
+   "name": "spell_curse",
+   "title": "Spell: curse",
+   "set": "magic",
+   "patch": "patches/spell_curse.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1411,
+    1548,
+    1685,
+    1822
+   ],
+   "dry": true
+  },
+  {
+   "name": "spell_shield",
+   "title": "Spell: shield",
+   "set": "magic",
+   "patch": "patches/spell_shield.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1685,
+    2370,
+    2918,
+    3055
+   ],
+   "dry": true
+  },
+  {
+   "name": "vanish",
+   "title": "Vanish",
+   "set": "magic",
+   "patch": "patches/vanish.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685
+   ],
+   "dry": true
+  },
+  {
+   "name": "summon",
+   "title": "Summon",
+   "set": "magic",
+   "patch": "patches/summon.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685
+   ],
+   "dry": true
+  },
+  {
+   "name": "portal",
+   "title": "Portal",
+   "set": "magic",
+   "patch": "patches/portal.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411
+   ],
+   "dry": true
+  },
+  {
+   "name": "wolf",
+   "title": "Wolf",
+   "set": "creatures",
+   "patch": "patches/wolf.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685
+   ]
+  },
+  {
+   "name": "troll",
+   "title": "Troll",
+   "set": "creatures",
+   "patch": "patches/troll.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1685,
+    1822
+   ]
+  },
+  {
+   "name": "dead_rise",
+   "title": "Dead rise",
+   "set": "creatures",
+   "patch": "patches/dead_rise.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685
+   ]
+  },
+  {
+   "name": "kings_call",
+   "title": "King's call",
+   "set": "creatures",
+   "patch": "patches/kings_call.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685
+   ]
+  },
+  {
+   "name": "growl",
+   "title": "Growl",
+   "set": "creatures",
+   "patch": "patches/growl.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685
+   ]
+  },
+  {
+   "name": "crow",
+   "title": "Crow",
+   "set": "creatures",
+   "patch": "patches/crow.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685
+   ]
+  },
+  {
+   "name": "bats",
+   "title": "Bats",
+   "set": "creatures",
+   "patch": "patches/bats.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685
+   ]
+  },
+  {
+   "name": "horde",
+   "title": "Horde (far off)",
+   "set": "creatures",
+   "patch": "patches/horde.json",
+   "vary": 0.6,
+   "seeds": []
+  },
+  {
+   "name": "build_place_small",
+   "title": "Build place: small",
+   "set": "building",
+   "patch": "patches/build_place_small.json",
+   "vary": 0.6,
+   "seeds": [
+    1959,
+    3055,
+    3466,
+    3740,
+    4151,
+    4288
+   ]
+  },
+  {
+   "name": "build_place_medium",
+   "title": "Build place: medium",
+   "set": "building",
+   "patch": "patches/build_place_medium.json",
+   "vary": 0.6,
+   "seeds": [
+    1274,
+    1411,
+    1822,
+    1959,
+    2370,
+    2644
+   ]
+  },
+  {
+   "name": "build_place_large",
+   "title": "Build place: large",
+   "set": "building",
+   "patch": "patches/build_place_large.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1685,
+    1959,
+    2507,
+    2644
+   ]
+  },
+  {
+   "name": "build_done",
+   "title": "Build done",
+   "set": "building",
+   "patch": "patches/build_done.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1685,
+    1822,
+    2096
+   ]
+  },
+  {
+   "name": "build_upgrade",
+   "title": "Build upgrade",
+   "set": "building",
+   "patch": "patches/build_upgrade.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1685,
+    1959,
+    2233,
+    2370
+   ]
+  },
+  {
+   "name": "build_tick",
+   "title": "Build tick",
+   "set": "building",
+   "patch": "patches/build_tick.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685
+   ]
+  },
+  {
+   "name": "smith",
+   "title": "Smith",
+   "set": "city",
+   "patch": "patches/smith.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685
+   ]
+  },
+  {
+   "name": "market",
+   "title": "Market",
+   "set": "city",
+   "patch": "patches/market.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685
+   ]
+  },
+  {
+   "name": "church_bell",
+   "title": "Church bell",
+   "set": "city",
+   "patch": "patches/church_bell.json",
+   "vary": 0.6,
+   "seeds": [
+    1411,
+    1685,
+    5247,
+    5658,
+    5795
+   ]
+  },
+  {
+   "name": "crowd_cheer",
+   "title": "Crowd cheer",
+   "set": "city",
+   "patch": "patches/crowd_cheer.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685
+   ]
+  },
+  {
+   "name": "gate",
+   "title": "Gate",
+   "set": "city",
+   "patch": "patches/gate.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685
+   ]
+  },
+  {
+   "name": "chains",
+   "title": "Chains",
+   "set": "city",
+   "patch": "patches/chains.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685
+   ]
+  },
+  {
+   "name": "gallows",
+   "title": "Gallows",
+   "set": "city",
+   "patch": "patches/gallows.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1822,
+    2096
+   ]
+  },
+  {
+   "name": "well",
+   "title": "Well",
+   "set": "city",
+   "patch": "patches/well.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685
+   ]
+  },
+  {
+   "name": "city_day",
+   "title": "City: day",
+   "set": "city",
+   "patch": "patches/city_day.json",
+   "vary": 0.6,
+   "seeds": []
+  },
+  {
+   "name": "city_night",
+   "title": "City: night",
+   "set": "city",
+   "patch": "patches/city_night.json",
+   "vary": 0.6,
+   "seeds": []
+  },
+  {
+   "name": "forest_day",
+   "title": "Forest: day",
+   "set": "nature",
+   "patch": "patches/forest_day.json",
+   "vary": 0.6,
+   "seeds": []
+  },
+  {
+   "name": "forest_night",
+   "title": "Forest: night",
+   "set": "nature",
+   "patch": "patches/forest_night.json",
+   "vary": 0.6,
+   "seeds": []
+  },
+  {
+   "name": "river",
+   "title": "River",
+   "set": "nature",
+   "patch": "patches/river.json",
+   "vary": 0.6,
+   "seeds": []
+  },
+  {
+   "name": "wind_hill",
+   "title": "Wind on the hill",
+   "set": "nature",
+   "patch": "patches/wind_hill.json",
+   "vary": 0.6,
+   "seeds": []
+  },
+  {
+   "name": "rain",
+   "title": "Rain",
+   "set": "nature",
+   "patch": "patches/rain.json",
+   "vary": 0.6,
+   "seeds": []
+  },
+  {
+   "name": "storm",
+   "title": "Storm",
+   "set": "nature",
+   "patch": "patches/storm.json",
+   "vary": 0.6,
+   "seeds": []
+  },
+  {
+   "name": "swamp",
+   "title": "Swamp",
+   "set": "nature",
+   "patch": "patches/swamp.json",
+   "vary": 0.6,
+   "seeds": []
+  },
+  {
+   "name": "fire",
+   "title": "Fire",
+   "set": "nature",
+   "patch": "patches/fire.json",
+   "vary": 0.6,
+   "seeds": []
+  },
+  {
+   "name": "sword_flesh_heavy",
+   "title": "Sword flesh (heavy)",
+   "set": "fight",
+   "patch": "patches/sword_flesh_heavy.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685,
+    1822,
+    2096,
+    2370
+   ]
+  },
+  {
+   "name": "bow_shot",
+   "title": "Bow shot",
+   "set": "fight",
+   "patch": "patches/bow_shot.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685,
+    1822,
+    2096,
+    2370
+   ]
+  },
+  {
+   "name": "arrow_fly",
+   "title": "Arrow fly",
+   "set": "fight",
+   "patch": "patches/arrow_fly.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685,
+    1822,
+    2096,
+    2370
+   ]
+  },
+  {
+   "name": "arrow_flesh",
+   "title": "Arrow flesh",
+   "set": "fight",
+   "patch": "patches/arrow_flesh.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685,
+    1822,
+    2096,
+    2370
+   ]
+  }
+ ]
+}

@@ -1,0 +1,4 @@
+Package {
+    name: "spike"
+    ffi: Ffi { symbols: ["render"] }
+}

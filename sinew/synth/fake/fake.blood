@@ -1,0 +1,73 @@
+/// What the synth answers in a test: `p.fake("synth.load", synth.fake.ready(40.5))`, `p.says(mut app, synth.fake.ended())`.
+/// An app that tests with it adds `Dep { name: "synth.fake", allow_ffi: true }` to its package.blood, beside `testing`.
+namespace synth.fake
+
+/// The answer to `Load`: every part is rendered and the piece lasts `seconds`.
+pub fn ready(seconds: f64 = 40.5) -> synth.Event { .Ready { seconds } }
+
+/// A rendering progress report.
+pub fn rendering(done: i64, total: i64) -> synth.Event { .Rendering { done, total } }
+
+/// Where playback is.
+pub fn at(seconds: f64) -> synth.Event { .At { seconds } }
+
+/// Playback reached the end.
+pub fn ended() -> synth.Event { .Ended }
+
+/// The answer to `Export`.
+pub fn exported(name: str = "night_watch_mix.wav") -> synth.Event { .Exported { name: name.clone() } }
+
+/// The answer to `OpenScore`: a file with this name was chosen.
+pub fn opened(name: str = "village.json", score: str = "") -> synth.Event { .Opened { name: name.clone(), score: score.clone() } }
+
+/// The sounds manifest.
+pub fn sounds(json: str = "{\"sets\":[],\"sounds\":[]}") -> synth.Event { .Sounds { json: json.clone() } }
+
+/// A sounds window was clicked in the browser.
+pub fn played(name: str = "sword_clash") -> synth.Event { .Played { name: name.clone() } }
+
+/// A recorded note was put into the score; answers with the new score text.
+pub fn recorded(score: str = "") -> synth.Event { .Recorded { score: score.clone() } }
+
+/// A card was clicked in the browser.
+pub fn picked(instrument: i64 = 0) -> synth.Event { .Picked { instrument } }
+
+/// The bar strip was clicked or dragged to `seconds`.
+pub fn scrubbed(seconds: f64 = 0.0) -> synth.Event { .Scrubbed { seconds } }
+
+/// A note was added, changed or deleted in the song view; answers with the new score text.
+pub fn edited(score: str = "") -> synth.Event { .Edited { score: score.clone() } }
+
+/// A gesture on several notes in the song view: "set", "delete" or "add" with JSON data.
+pub fn rolled_many(kind: str = "delete", data: str = "[]") -> synth.Event { .RollMany { kind: kind.clone(), data: data.clone() } }
+
+/// A key chord in the editor's text field ("undo" or "redo").
+pub fn chord(name: str = "undo") -> synth.Event { .Chord { name: name.clone() } }
+
+/// A gesture in the song view: "add", "set" or "delete".
+pub fn rolled(kind: str = "add", index: i64 = 1, beat: f64 = 1.0, beats: f64 = 0.5, midi: i64 = 62, velocity: f64 = 0.8) -> synth.Event {
+    .RollEdit { kind: kind.clone(), index, beat, beats, midi, velocity }
+}
+
+/// A sound file was chosen and is being read.
+pub fn reading() -> synth.Event { .Reading }
+
+/// The file picker was closed with nothing chosen.
+pub fn cancelled() -> synth.Event { .Failed(native.Error { code: "cancelled", words: "No file was chosen." }) }
+
+/// A sound file was read or a recording finished.
+pub fn take(name: str = "recorder-1-original.wav", seconds: f64 = 1.5) -> synth.Event { .Take { name: name.clone(), seconds } }
+
+/// The cut chosen on the waveform.
+pub fn wave_range(start: f64 = 0.0, end: f64 = 1.5) -> synth.Event { .WaveRange { start, end } }
+
+/// capture_learn finished.
+pub fn learned(summary: str = "a held sound, about F4, quite sure", sure: f64 = 0.8) -> synth.Event { .Learned { summary: summary.clone(), sure } }
+
+/// A learned instrument's change was edited.
+pub fn capture_set(score: str = "") -> synth.Event { .CaptureSet { score: score.clone() } }
+
+/// The engine refused the score, with words for people.
+pub fn failed(words: str = "The score could not be read.") -> synth.Event {
+    .Failed(native.Error { code: "failed", words: words.clone() })
+}

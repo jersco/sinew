@@ -1,0 +1,70 @@
+/// How the screen is laid out: a gothic score desk that fills a wide window (16:9 first, 1280 to 1920 wide), and on a
+/// phone a page that scrolls with the cards two across. The ground behind everything (candle light at the foot, slow
+/// smoke, corners in pure black) is the synth's `Ground` view. The parts are in `part_header.blood`,
+/// `part_scope.blood`, `part_cards.blood` and `part_timeline.blood`; the layers over the page in `over_panel.blood`
+/// and `over_editor.blood`.
+namespace sinew
+
+/// The theme: Vein's, with the keyboard ring in candle (the only light for what is alive now).
+pub fn look() -> vein.Theme { vein.Theme { colors: vein.Colors { focus: .Some(vein.same(CANDLE)) } } }
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(look())
+    let w = v.window().w
+    let h = v.window().h
+    // No ground is painted here: the page is the Ground view behind the canvas, showing through where nothing is drawn.
+    v.stack("desk", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { pad: ui.Insets.zero() }) }) { mut v =>
+        native.show(mut v, "ground", synth.View.Ground, .Fill, .Fill, 0.0) { ev => .Some(.Heard(ev)) }
+        if s.page == 1u8 {
+            // The Sounds page: the Foundry's sounds as a wall of windows. It has no score shortcuts.
+            s.sounds_page(mut v, e, w, h)
+        } else {
+            // The whole studio from the keyboard: Space plays and pauses, arrows move five seconds, L loops the scene;
+            // Cmd/Ctrl+Z undoes the last change and with Shift redoes it.
+            vein.bare.shortcut(mut v, "space", Msg.TogglePlay)
+            vein.bare.shortcut(mut v, "left", Msg.Nudge(-5.0))
+            vein.bare.shortcut(mut v, "right", Msg.Nudge(5.0))
+            vein.bare.shortcut(mut v, "l", Msg.ToggleLoop)
+            vein.bare.shortcut(mut v, "cmd+z", Msg.Undo)
+            vein.bare.shortcut(mut v, "cmd+shift+z", Msg.Redo)
+            if w >= 900.0 { s.desk(mut v, e, w, h) } else { s.phone(mut v, e, w, h) }
+            // Layers over the page. The editor comes last so it lies over an instrument panel if both were open.
+            if s.panel >= 0 && !s.editor_open { instrument_layer(s, mut v, e, w, h) }
+            if s.editor_open { editor_layer(s, mut v, e, w, h) }
+            if s.export_open { export_layer(s, mut v, e, w, h) }
+            if s.add_open { add_layer(s, mut v, e, w, h) }
+        }
+    }
+}
+
+/// The wide desk: header, scope, twelve cards in a 6 by 2 grid, and the timeline, filling the window.
+pub fn App.desk(s: App, mut v: ui.View<Msg>, e: vein.Env, w: f32, h: f32) {
+    let margin = std.num.min<f32>(42.0, std.num.max<f32>(24.0, w * 0.026))
+    let top = 14.0
+    let bottom = 14.0
+    let gap = 12.0
+    let header_h = 86.0
+    let content = h - top - bottom
+    let tl_h = std.num.min<f32>(152.0, std.num.max<f32>(116.0, content * 0.15))
+    let scope_h = std.num.min<f32>(430.0, std.num.max<f32>(232.0, content * 0.39))
+    let cards_h = content - header_h - tl_h - scope_h - gap * 3.0
+    let card_h = (cards_h - gap) / 2.0
+    v.col("content", ui.Box { w: .Fill, h: .Fill, gap: gap, pad: ui.Insets { left: margin, top: top, right: margin, bottom: bottom } }) { mut v =>
+        desk_header(s, mut v, e, header_h, w)
+        scope_panel(s, mut v, e, scope_h)
+        cards_grid(s, mut v, e, card_h, 6u64, gap, false, w - 2.0 * margin)
+        timeline_panel(s, mut v, e, tl_h, w - 2.0 * margin, false)
+    }
+}
+
+/// The phone: a column that scrolls, cards two across.
+pub fn App.phone(s: App, mut v: ui.View<Msg>, e: vein.Env, w: f32, _h: f32) {
+    v.scroll("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("phone", ui.Box { w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets { left: 16.0, top: 12.0, right: 16.0, bottom: 24.0 } }) { mut v =>
+            phone_header(s, mut v, e, w - 32.0)
+            scope_panel(s, mut v, e, 264.0)
+            timeline_panel(s, mut v, e, 122.0, w - 32.0, true)
+            cards_grid(s, mut v, e, 122.0, 2u64, 10.0, true, w - 32.0)
+        }
+    }
+}

@@ -1,0 +1,135 @@
+/// The learned body: modes with Hz, seconds to fall 60 dB, gain and phase; attack noise in bands;
+/// and where the recording came from. No samples of the recording are kept.
+namespace capture
+
+@derive(std.Json, Copy)
+pub struct Mode {
+    pub hz: f64,
+    pub t60: f64,
+    pub gain: f64,
+    pub phase: f64,
+    /// seconds for the mode to rise from silence to full level (raised cosine)
+    pub rise: f64 = 0.0,
+}
+
+@derive(std.Json)
+pub struct NoiseBand {
+    pub hz: f64,
+    /// one RMS amplitude each `noise_dt` seconds from the onset
+    pub env: Vec<f32>,
+}
+
+/// The learned source and tube of a held sound: pitch line (pairs [seconds, ratio]), harmonic
+/// strengths, all-pole tube coefficients, breath shape and level.
+@derive(std.Json)
+pub struct HeldData {
+    pub h0: f32,
+    pub duration: f32,
+    pub pitch: Vec<f32>,
+    pub harmonics: Vec<f32>,
+    pub lpc: Vec<f32>,
+    pub vibrato_hz: f32,
+    pub vibrato_cents: f32,
+    pub roughness: f32,
+    pub attack: f32,
+    pub release: f32,
+    pub level: f32,
+    pub noise_dt: f32,
+}
+
+@derive(std.Json)
+pub struct Body {
+    pub name: str,
+    pub kind: str,
+    pub root: f64,
+    pub source: str,
+    pub licence: str,
+    pub sure: f32,
+    pub modes: Vec<Mode>,
+    pub noise: Vec<NoiseBand>,
+    pub noise_dt: f64,
+    @std.Json(omit_empty) pub held: Option<HeldData> = .None,
+    /// Separate attacks found in the recording (1 for a clean single hit).
+    pub hits: u64 = 1,
+    /// How clear the pitch is, 0..1: high when the strong partials fit one harmonic, bar or bell
+    /// family, low when the sound is inharmonic or noisy (an anvil, a gong).
+    pub pitch_sure: f32 = 1.0,
+    /// True when the noise bands are a dense, full-length bed meant for the STFT noise synthesizer.
+    pub dense: bool = false,
+}
+
+pub fn Body.to_json(b: Body) -> str {
+    let raw = std.json.encode(b)
+    std.json.format_pretty(raw.clone()) catch { _ => raw }
+}
+
+pub fn Body.from_json(text: str) -> Body fails { std.json.Bad } {
+    std.json.decode<Body>(text)?
+}
+
+/// Check a decoded body before it is played: a list of what is wrong (empty when fine).
+pub fn body_problems(b: Body) -> Vec<str> {
+    let out: Vec<str> = []
+    if b.name.is_empty() { out.push("body has no name") }
+    if b.kind != "struck" && b.kind != "held" { out.push("body kind \"${b.kind}\" is neither struck nor held") }
+    if !finite(b.root) { out.push("body root is not a finite number") }
+    if !finite32(b.pitch_sure) { out.push("body pitch certainty is not a finite number") }
+    if b.modes.len() > MAX_MODES { out.push("body has ${b.modes.len()} modes (at most ${MAX_MODES})") }
+    if b.noise.len() > 24 { out.push("body has ${b.noise.len()} noise bands (at most 24)") }
+    if !(b.noise_dt > 0.0) || !finite(b.noise_dt) { out.push("body noise step is not positive") }
+    for m in b.modes {
+        if !finite(m.hz) || !finite(m.t60) || !finite(m.gain) || !finite(m.phase) {
+            out.push("body has a mode with a non-finite number")
+            break
+        }
+        if m.hz <= 0.0 || m.hz > 24000.0 { out.push("body has a mode at ${m.hz} Hz, outside 0..24000") }
+        if m.t60 <= 0.0 { out.push("body has a mode whose decay time is ${m.t60} s") }
+        if !finite(m.rise) || m.rise < 0.0 || m.rise > 1.0 { out.push("body has a mode whose rise is ${m.rise} s") }
+    }
+    if b.held is .Some(hd) {
+        if hd.lpc.len() < 2 { out.push("held body has no tube coefficients") }
+        if hd.harmonics.len() < 1 { out.push("held body has no harmonics") }
+        if !(hd.level > 0.0) || !finite(hd.level.to_f64()) { out.push("held body has no level") }
+        if !(hd.attack >= 0.0) || !(hd.release > 0.0) { out.push("held body has bad attack or release") }
+    }
+    for band in b.noise {
+        if !(band.hz > 0.0) || !finite(band.hz) { out.push("body has a noise band at an impossible frequency") }
+        for v in band.env {
+            if !finite32(v) { out.push("body has a noise envelope with a non-finite value") }
+        }
+    }
+    out
+}
+
+test "body json round trips and pretty prints" {
+    let b = Body {
+        name: "test bell", kind: "struck", root: 72.25,
+        source: "made up", licence: "none",
+        sure: 0.8f32,
+        modes: [Mode { hz: 523.25, t60: 1.5, gain: 0.4, phase: -0.3 }, Mode { hz: 1046.5, t60: 0.5, gain: 0.1, phase: 1.0 }],
+        noise: [NoiseBand { hz: 1000.0, env: [0.1f32, 0.05, 0.01] }],
+        noise_dt: 0.005,
+    }
+    let text = b.to_json()
+    let with_more = Body {
+        name: "test bell", kind: "struck", root: 72.25,
+        source: "made up", licence: "none",
+        sure: 0.8f32,
+        modes: [Mode { hz: 523.25, t60: 1.5, gain: 0.4, phase: -0.3, rise: 0.004 }, Mode { hz: 1046.5, t60: 0.5, gain: 0.1, phase: 1.0, rise: 0.0 }],
+        noise: [NoiseBand { hz: 1000.0, env: [0.1f32, 0.05, 0.01] }],
+        noise_dt: 0.005,
+        held: .Some(HeldData { h0: 110.0f32, duration: 1.0f32, pitch: [0.0f32, 1.0, 1.0f32, 1.0], harmonics: [1.0f32, 0.5, 0.2], lpc: [0.5f32, -0.2], vibrato_hz: 0.0f32, vibrato_cents: 0.0f32, roughness: 0.1f32, attack: 0.03f32, release: 0.08f32, level: 0.2f32, noise_dt: 0.02f32 }),
+    }
+    let text_more = with_more.to_json()
+    let back_more = Body.from_json(text_more)?
+    if back_more.held is .Some(hd) { assert (hd.level - 0.2f32).abs() < 0.00001 } else { assert false }
+    assert body_problems(back_more).len() == 0
+    let back = Body.from_json(text.clone())?
+    assert back.name == "test bell" && back.kind == "struck" && back.modes.len() == 2
+    assert (back.root - 72.25).abs() < 0.000001
+    assert back.noise.len() == 1 && back.noise[0].env.len() == 3
+    assert body_problems(back).len() == 0
+    let bad = Body { name: "x", kind: "hold", root: 60.0, source: "", licence: "", sure: 1.0f32, modes: [], noise: [], noise_dt: 0.005 }
+    let probs = body_problems(bad)
+    assert probs.len() >= 1
+}

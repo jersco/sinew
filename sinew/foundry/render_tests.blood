@@ -1,0 +1,131 @@
+namespace foundry
+
+priv fn json_bytes(s: str) -> Vec<u8> {
+    let v: Vec<u8> = []
+    for i in 0..s.len() {
+        v.push(s.byte(i))
+    }
+    v
+}
+
+priv fn patch_of(s: str) -> Patch {
+    let b = json_bytes(s)
+    read_patch(b) catch { e => {
+        assert false
+        Patch { name: "", seconds: 1.0, seed: 0, lufs: -20.0, set: "", heavy: false, looped: false, loop_xfade: false, cls: "", layers: [], space: Space.plain(), dirt: CV.const(0.0), dirt_clean: 0.0, lowpass: 0.0, dark: DarkCfg.none() }
+    } }
+}
+
+priv fn peak_of(st: Stereo) -> f32 {
+    let p: f32 = 0.0
+    for i in 0..st.left.len() {
+        let a = st.left[i].abs()
+        if a > p { p = a }
+        let b = st.right[i].abs()
+        if b > p { p = b }
+    }
+    p
+}
+
+priv fn all_finite(st: Stereo) -> bool {
+    for i in 0..st.left.len() {
+        if !st.left[i].is_finite() || !st.right[i].is_finite() { return false }
+    }
+    true
+}
+
+priv fn same_bytes(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+const TEST_PATCH: str = "{\"name\":\"t\",\"seconds\":1.2,\"seed\":4,\"layers\":[{\"at\":0.0,\"gain\":1.0,\"pan\":-0.2,\"exciter\":{\"type\":\"strike\",\"hardness\":0.9,\"velocity\":2.0,\"mass\":0.25},\"body\":{\"type\":\"modes\",\"shape\":\"plate\",\"material\":\"steel\",\"size\":0.35,\"modes\":24}},{\"at\":0.05,\"gain\":0.6,\"pan\":0.3,\"exciter\":{\"type\":\"grit\",\"density\":180,\"size\":0.008,\"decay\":0.3},\"body\":{\"type\":\"plate\",\"material\":\"bronze\",\"size\":0.8,\"modes\":20,\"couple\":0.5}}],\"space\":{\"distance\":6,\"room\":0.25,\"width\":1.1}}"
+
+test "render: same patch and seed give the same bytes" {
+    let p = patch_of(TEST_PATCH)
+    let a = wav_bytes(render_patch(p, .None, 0.0))
+    let b = wav_bytes(render_patch(p, .None, 0.0))
+    assert same_bytes(a, b)
+    assert a.len() == 44 + 57600 * 6
+}
+
+test "render: a different seed or vary changes the sound, and it stays the same thing" {
+    let p = patch_of(TEST_PATCH)
+    let base = render_patch(p, .None, 0.0)
+    let other_seed = render_patch(p, .Some(9), 0.0)
+    let varied = render_patch(p, .None, 0.8)
+    let w0 = wav_bytes(base)
+    let w1 = wav_bytes(other_seed)
+    let w2 = wav_bytes(varied)
+    assert !same_bytes(w0, w1)
+    assert !same_bytes(w0, w2)
+    assert peak_of(base) <= 0.8912511 && peak_of(varied) <= 0.8912511
+    assert loudness_lufs(base) > -20.5 && loudness_lufs(base) < -19.5
+    assert loudness_lufs(varied) > -20.5 && loudness_lufs(varied) < -19.5
+    // loudness must stay close: RMS ratio within 3 dB
+    let s0: f32 = 0.0
+    let s2: f32 = 0.0
+    for i in 0..base.left.len() {
+        s0 += base.left[i] * base.left[i]
+        s2 += varied.left[i] * varied.left[i]
+    }
+    assert s0 > 0.0 && s2 > 0.0
+    let ratio = (s2 / s0).sqrt()
+    assert ratio > 0.7 && ratio < 1.4
+}
+
+test "render: finite, peak under -1 dBFS, loudness on target, clean ends, no DC, under -60 dB at the end" {
+    let p = patch_of(TEST_PATCH)
+    let st = render_patch(p, .None, 0.3)
+    assert all_finite(st)
+    assert peak_of(st) <= 0.8912511 && peak_of(st) > 0.05
+    let lv = loudness_lufs(st)
+    assert (lv - (-20.0)).abs() < 0.3
+    let n = st.left.len()
+    assert st.left[0].abs() < 0.0001 && st.right[0].abs() < 0.0001
+    assert st.left[n - 1].abs() < 0.00001 && st.right[n - 1].abs() < 0.00001
+    let end: f32 = 0.0
+    let ml: f32 = 0.0
+    let mr: f32 = 0.0
+    for i in 0..n {
+        ml += st.left[i]
+        mr += st.right[i]
+        if i >= n - 480 {
+            if st.left[i].abs() > end { end = st.left[i].abs() }
+            if st.right[i].abs() > end { end = st.right[i].abs() }
+        }
+    }
+    assert end < 0.001
+    assert (ml / n.to_f32()).abs() < 0.0005 && (mr / n.to_f32()).abs() < 0.0005
+}
+
+test "render: a peaky hit is lifted to its loudness target with the peak held under -1 dBFS" {
+    let p = patch_of("{\"name\":\"hit\",\"seconds\":0.8,\"seed\":2,\"lufs\":-20,\"layers\":[{\"exciter\":{\"type\":\"strike\",\"hardness\":0.8,\"velocity\":2.0,\"mass\":0.4},\"body\":{\"type\":\"modes\",\"shape\":\"bar\",\"material\":\"bone\",\"size\":0.22,\"modes\":12,\"damp\":1.0}}],\"space\":{\"room\":0.12}}")
+    let st = render_patch(p, .None, 0.0)
+    assert all_finite(st)
+    // the sample ceiling sits at -1.5 dBFS so inter-sample peaks stay under -1 dBFS
+    assert peak_of(st) <= 0.8912511 && peak_of(st) > 0.8
+    assert true_peak(st) <= 0.8912511
+    assert (loudness_lufs(st) - (-20.0)).abs() < 0.3
+    let n = st.left.len()
+    assert st.left[0].abs() < 0.0001 && st.left[n - 1].abs() < 0.00001
+    let end: f32 = 0.0
+    for i in n - 480..n {
+        if st.left[i].abs() > end { end = st.left[i].abs() }
+    }
+    assert end < 0.001
+}
+
+test "render: a patch of a few layers renders faster than real time (at least 5x)" {
+    let p = patch_of(TEST_PATCH)
+    let t0 = std.perf.now_ns()
+    let st = render_patch(p, .None, 0.5)
+    let t1 = std.perf.now_ns()
+    assert st.left.len() == 57600
+    let ms = (t1 - t0).to_f64() / 1000000.0
+    // 1.2 s of audio in under 240 ms (5x real time); typical native builds are far faster
+    assert ms < 240.0
+}
