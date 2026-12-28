@@ -317,7 +317,7 @@ priv fn render_bow_phrase(mut out_l: [f32], mut out_r: [f32], p: Phrase, part: e
     }
     let dur_s = end_s + release_s + 0.10
     let e = players.Ensemble.new(((dur_s + 0.06) * 1.0e9).to_u64())
-    let pseed = seed ^ (pidx * 0x9e3779b97f4a7c15)
+    let pseed = seed ^ pidx.wrapping_mul(0x9e3779b97f4a7c15)
     e.bow_line(sung, end_s, pan, c0, c1, c2, attack_s, release_s, pseed)
     let src = e.track.samples
     let frames = src.len() / 2

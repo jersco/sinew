@@ -23,6 +23,19 @@
    "licence": "Sinew original, rendered by the Foundry"
   },
   {
+   "name": "armor_hit_soft",
+   "title": "Armor hit (soft)",
+   "set": "fight",
+   "files": ["armor_hit_soft.wav", "armor_hit_soft-1.wav", "armor_hit_soft-2.wav", "armor_hit_soft-3.wav"],
+   "length": 0.240,
+   "loudness": -23.9,
+   "peak": 0.42,
+   "seed": 0,
+   "source": "foundry",
+   "licence": "Sinew original, rendered by the Foundry",
+   "calm": true
+  },
+  {
    "name": "arrow_flesh",
    "title": "Arrow flesh",
    "set": "fight",
@@ -57,6 +70,19 @@
    "seed": 23,
    "source": "foundry",
    "licence": "Sinew original, rendered by the Foundry"
+  },
+  {
+   "name": "arrow_hit_soft",
+   "title": "Arrow hit (soft)",
+   "set": "fight",
+   "files": ["arrow_hit_soft.wav", "arrow_hit_soft-1.wav", "arrow_hit_soft-2.wav", "arrow_hit_soft-3.wav"],
+   "length": 0.240,
+   "loudness": -25.0,
+   "peak": 0.25,
+   "seed": 0,
+   "source": "foundry",
+   "licence": "Sinew original, rendered by the Foundry",
+   "calm": true
   },
   {
    "name": "arrow_volley",
@@ -119,6 +145,19 @@
    "licence": "Sinew original, rendered by the Foundry"
   },
   {
+   "name": "body_fall_soft",
+   "title": "Body fall (soft)",
+   "set": "fight",
+   "files": ["body_fall_soft.wav", "body_fall_soft-1.wav", "body_fall_soft-2.wav", "body_fall_soft-3.wav"],
+   "length": 0.500,
+   "loudness": -26.9,
+   "peak": 0.22,
+   "seed": 0,
+   "source": "foundry",
+   "licence": "Sinew original, rendered by the Foundry",
+   "calm": true
+  },
+  {
    "name": "bone_break",
    "title": "Bone break",
    "set": "fight",
@@ -131,6 +170,19 @@
    "licence": "Sinew original, rendered by the Foundry"
   },
   {
+   "name": "bone_break_soft",
+   "title": "Bone break (soft)",
+   "set": "fight",
+   "files": ["bone_break_soft.wav", "bone_break_soft-1.wav", "bone_break_soft-2.wav", "bone_break_soft-3.wav"],
+   "length": 0.180,
+   "loudness": -23.7,
+   "peak": 0.43,
+   "seed": 0,
+   "source": "foundry",
+   "licence": "Sinew original, rendered by the Foundry",
+   "calm": true
+  },
+  {
    "name": "bow_shot",
    "title": "Bow shot",
    "set": "fight",
@@ -141,6 +193,19 @@
    "seed": 41,
    "source": "foundry",
    "licence": "Sinew original, rendered by the Foundry"
+  },
+  {
+   "name": "bow_shot_soft",
+   "title": "Bow shot (soft)",
+   "set": "fight",
+   "files": ["bow_shot_soft.wav", "bow_shot_soft-1.wav", "bow_shot_soft-2.wav", "bow_shot_soft-3.wav"],
+   "length": 0.240,
+   "loudness": -25.2,
+   "peak": 0.21,
+   "seed": 0,
+   "source": "foundry",
+   "licence": "Sinew original, rendered by the Foundry",
+   "calm": true
   },
   {
    "name": "footstep_mud",
@@ -275,6 +340,19 @@
    "licence": "Sinew original, rendered by the Foundry"
   },
   {
+   "name": "shield_block_soft",
+   "title": "Shield block (soft)",
+   "set": "fight",
+   "files": ["shield_block_soft.wav", "shield_block_soft-1.wav", "shield_block_soft-2.wav", "shield_block_soft-3.wav"],
+   "length": 0.260,
+   "loudness": -23.9,
+   "peak": 0.33,
+   "seed": 0,
+   "source": "foundry",
+   "licence": "Sinew original, rendered by the Foundry",
+   "calm": true
+  },
+  {
    "name": "shield_guard",
    "title": "Shield guard",
    "set": "fight",
@@ -299,6 +377,19 @@
    "licence": "Sinew original, rendered by the Foundry"
   },
   {
+   "name": "sword_clash_soft",
+   "title": "Sword clash (soft)",
+   "set": "fight",
+   "files": ["sword_clash_soft.wav", "sword_clash_soft-1.wav", "sword_clash_soft-2.wav", "sword_clash_soft-3.wav"],
+   "length": 0.300,
+   "loudness": -24.8,
+   "peak": 0.32,
+   "seed": 0,
+   "source": "foundry",
+   "licence": "Sinew original, rendered by the Foundry",
+   "calm": true
+  },
+  {
    "name": "sword_flesh",
    "title": "Sword flesh",
    "set": "fight",
@@ -321,6 +412,19 @@
    "seed": 19,
    "source": "foundry",
    "licence": "Sinew original, rendered by the Foundry"
+  },
+  {
+   "name": "sword_flesh_soft",
+   "title": "Sword flesh (soft)",
+   "set": "fight",
+   "files": ["sword_flesh_soft.wav", "sword_flesh_soft-1.wav", "sword_flesh_soft-2.wav", "sword_flesh_soft-3.wav"],
+   "length": 0.260,
+   "loudness": -24.7,
+   "peak": 0.30,
+   "seed": 0,
+   "source": "foundry",
+   "licence": "Sinew original, rendered by the Foundry",
+   "calm": true
   },
   {
    "name": "sword_slide",
@@ -672,6 +776,20 @@
    "licence": "Sinew original, rendered by the Foundry"
   },
   {
+   "name": "battle_calm",
+   "title": "Battle (calm, far)",
+   "set": "city",
+   "files": ["battle_calm.wav"],
+   "length": 24.000,
+   "loudness": -30.0,
+   "peak": 0.14,
+   "seed": 501,
+   "source": "foundry",
+   "licence": "Sinew original, rendered by the Foundry",
+   "loop_points": {"start": 0.0, "end": 24.000},
+   "calm": true
+  },
+  {
    "name": "chains",
    "title": "Chains",
    "set": "city",
@@ -780,6 +898,58 @@
    "seed": 151,
    "source": "foundry",
    "licence": "Sinew original, rendered by the Foundry"
+  },
+  {
+   "name": "touch_cloth",
+   "title": "Touch: cloth",
+   "set": "city",
+   "files": ["touch_cloth.wav", "touch_cloth-1.wav", "touch_cloth-2.wav", "touch_cloth-3.wav"],
+   "length": 0.220,
+   "loudness": -30.5,
+   "peak": 0.22,
+   "seed": 403,
+   "source": "foundry",
+   "licence": "Sinew original, rendered by the Foundry",
+   "calm": true
+  },
+  {
+   "name": "touch_iron",
+   "title": "Touch: iron",
+   "set": "city",
+   "files": ["touch_iron.wav", "touch_iron-1.wav", "touch_iron-2.wav", "touch_iron-3.wav"],
+   "length": 0.220,
+   "loudness": -30.9,
+   "peak": 0.20,
+   "seed": 404,
+   "source": "foundry",
+   "licence": "Sinew original, rendered by the Foundry",
+   "calm": true
+  },
+  {
+   "name": "touch_stone",
+   "title": "Touch: stone",
+   "set": "city",
+   "files": ["touch_stone.wav", "touch_stone-1.wav", "touch_stone-2.wav", "touch_stone-3.wav"],
+   "length": 0.220,
+   "loudness": -30.9,
+   "peak": 0.20,
+   "seed": 402,
+   "source": "foundry",
+   "licence": "Sinew original, rendered by the Foundry",
+   "calm": true
+  },
+  {
+   "name": "touch_wood",
+   "title": "Touch: wood",
+   "set": "city",
+   "files": ["touch_wood.wav", "touch_wood-1.wav", "touch_wood-2.wav", "touch_wood-3.wav"],
+   "length": 0.220,
+   "loudness": -30.8,
+   "peak": 0.22,
+   "seed": 401,
+   "source": "foundry",
+   "licence": "Sinew original, rendered by the Foundry",
+   "calm": true
   },
   {
    "name": "ui_close",

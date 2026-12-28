@@ -1041,7 +1041,7 @@ pub fn read_patch(bytes: [u8]) -> Patch fails { PatchError } {
             fail p_fail(m.val, "unknown field \"${m.key}\" at the top level of a patch")
         }
     }
-    if seconds < 0.5 || seconds > 30.0 { fail p_fail(root, "seconds: a patch is from 0.5 to 30 seconds long") }
+    if seconds < 0.06 || seconds > 30.0 { fail p_fail(root, "seconds: a patch is from 0.06 to 30 seconds long") }
     if lufs > -5.0 || lufs < -45.0 { fail p_fail(root, "lufs: a loudness target is from -45 to -5 LUFS") }
     if set != "" && set != "fight" && set != "magic" && set != "creatures" && set != "building" && set != "city" && set != "nature" && set != "music" {
         fail p_fail(root, "set: \"${set}\" is not one of fight, magic, creatures, building, city, nature, music")

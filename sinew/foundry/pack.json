@@ -1359,6 +1359,179 @@
      "vary": 0.0
     }
    ]
+  },
+  {
+   "name": "sword_clash_soft",
+   "title": "Sword clash (soft)",
+   "set": "fight",
+   "from": "sword_clash",
+   "soft": {
+    "attack_ms": 7,
+    "cut": 8,
+    "length": 0.3,
+    "width": 1.0,
+    "level": -27
+   },
+   "calm": true
+  },
+  {
+   "name": "shield_block_soft",
+   "title": "Shield block (soft)",
+   "set": "fight",
+   "from": "shield_block",
+   "soft": {
+    "attack_ms": 6,
+    "cut": 13,
+    "length": 0.26,
+    "width": 1.0,
+    "level": -27
+   },
+   "calm": true
+  },
+  {
+   "name": "armor_hit_soft",
+   "title": "Armor hit (soft)",
+   "set": "fight",
+   "from": "armor_hit",
+   "soft": {
+    "attack_ms": 6,
+    "cut": 13,
+    "length": 0.24,
+    "width": 1.0,
+    "level": -27
+   },
+   "calm": true
+  },
+  {
+   "name": "sword_flesh_soft",
+   "title": "Sword flesh (soft)",
+   "set": "fight",
+   "from": "sword_flesh",
+   "soft": {
+    "attack_ms": 8,
+    "cut": 8,
+    "length": 0.26,
+    "width": 1.0,
+    "level": -27
+   },
+   "calm": true
+  },
+  {
+   "name": "bone_break_soft",
+   "title": "Bone break (soft)",
+   "set": "fight",
+   "from": "bone_break",
+   "soft": {
+    "attack_ms": 5,
+    "cut": 14,
+    "length": 0.18,
+    "width": 1.0,
+    "level": -27
+   },
+   "calm": true
+  },
+  {
+   "name": "bow_shot_soft",
+   "title": "Bow shot (soft)",
+   "set": "fight",
+   "from": "bow_shot",
+   "soft": {
+    "attack_ms": 5,
+    "cut": 6,
+    "length": 0.24,
+    "width": 1.0,
+    "level": -27
+   },
+   "calm": true
+  },
+  {
+   "name": "arrow_hit_soft",
+   "title": "Arrow hit (soft)",
+   "set": "fight",
+   "from": "arrow_hit",
+   "soft": {
+    "attack_ms": 5,
+    "cut": 6,
+    "length": 0.24,
+    "width": 1.0,
+    "level": -27
+   },
+   "calm": true
+  },
+  {
+   "name": "body_fall_soft",
+   "title": "Body fall (soft)",
+   "set": "fight",
+   "from": "body_fall",
+   "soft": {
+    "attack_ms": 9,
+    "cut": 6,
+    "length": 0.5,
+    "width": 0.9,
+    "level": -27
+   },
+   "calm": true
+  },
+  {
+   "name": "touch_wood",
+   "title": "Touch: wood",
+   "set": "city",
+   "patch": "patches/touch_wood.json",
+   "vary": 0.6,
+   "seeds": [
+    601,
+    602,
+    603
+   ],
+   "calm": true
+  },
+  {
+   "name": "touch_stone",
+   "title": "Touch: stone",
+   "set": "city",
+   "patch": "patches/touch_stone.json",
+   "vary": 0.6,
+   "seeds": [
+    601,
+    602,
+    603
+   ],
+   "calm": true
+  },
+  {
+   "name": "touch_cloth",
+   "title": "Touch: cloth",
+   "set": "city",
+   "patch": "patches/touch_cloth.json",
+   "vary": 0.6,
+   "seeds": [
+    601,
+    602,
+    603
+   ],
+   "calm": true
+  },
+  {
+   "name": "touch_iron",
+   "title": "Touch: iron",
+   "set": "city",
+   "patch": "patches/touch_iron.json",
+   "vary": 0.6,
+   "seeds": [
+    601,
+    602,
+    603
+   ],
+   "calm": true
+  },
+  {
+   "name": "battle_calm",
+   "title": "Battle (calm, far)",
+   "set": "city",
+   "patch": "patches/battle_calm.json",
+   "vary": 0.6,
+   "seeds": [],
+   "calm": true
   }
  ]
 }

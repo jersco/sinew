@@ -268,7 +268,7 @@ pub fn render_part(mut out_l: [f32], mut out_r: [f32], part: engine.Part, tempo:
         if frames == 0 || off >= out_l.len() || off >= out_r.len() { continue }
         let tl: Vec<f32> = Vec.filled(frames, 0.0)
         let tr: Vec<f32> = Vec.filled(frames, 0.0)
-        let gseed = if gi == 0 { seed } else { engine.mathx.mix64(seed ^ (gi * 0x9e3779b97f4a7c15)) }
+        let gseed = if gi == 0 { seed } else { engine.mathx.mix64(seed ^ gi.wrapping_mul(0x9e3779b97f4a7c15)) }
         let got = capture.stock_render(part.instrument, groups[gi].notes, ctl, gseed, mut tl.view_of_mut(), mut tr.view_of_mut())
         let n = if got < frames { got } else { frames }
         let room_l = out_l.len() - off

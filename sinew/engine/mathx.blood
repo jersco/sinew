@@ -43,6 +43,7 @@ pub fn mix64(x: u64) -> u64 {
 @derive(Copy)
 pub struct Rng { state: u64 }
 
+@overflow(wrap)
 pub fn Rng.from(seed: u64, scene: u64, part: u64, note: u64, salt: u64) -> Rng {
     let s = mix64(seed ^ 0x9e3779b97f4a7c15)
     s = mix64(s + scene * 0x100000001b3 + 17)

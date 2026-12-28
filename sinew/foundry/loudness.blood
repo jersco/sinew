@@ -32,12 +32,22 @@ fn k_weight(x: [f32]) -> Vec<f32> {
 
 /// Integrated loudness in LUFS of a stereo buffer (BS.1770-4: 400 ms blocks, 75% overlap, -70 LUFS and -10 LU gates).
 pub fn loudness_lufs(st: Stereo) -> f32 {
-    let n = st.left.len()
     let blk: u64 = 19200
     let hop: u64 = 4800
-    if n < blk { return -70.0 }
-    let kl = k_weight(st.left)
-    let kr = k_weight(st.right)
+    let n0 = st.left.len()
+    if n0 == 0 { return -70.0 }
+    // short sounds (the calm touches): one 400 ms block padded with silence
+    let left = if n0 < blk { Vec.filled(blk, 0.0) } else { st.left.clone() }
+    let right = if n0 < blk { Vec.filled(blk, 0.0) } else { st.right.clone() }
+    if n0 < blk {
+        for i in 0..n0 {
+            left[i] = st.left[i]
+            right[i] = st.right[i]
+        }
+    }
+    let n = left.len()
+    let kl = k_weight(left)
+    let kr = k_weight(right)
     let blocks: Vec<f32> = []
     let start: u64 = 0
     while start + blk <= n {

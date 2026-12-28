@@ -26,6 +26,26 @@ struct PackSound {
     dry: bool
     source: str
     licence: str
+    from_name: str
+    soft: bool
+    soft_attack_ms: f32
+    soft_cut: f32
+    soft_length: f32
+    soft_width: f32
+    soft_level: f32
+    calm: bool
+}
+
+struct SoftPack {
+    ogg: OggState
+    failed: u8
+    files: Vec<str>
+    length: str
+    loudness: str
+    peak: str
+    lines: Vec<CacheLine>
+    msg: str
+    rendered: bool
 }
 
 struct CacheLine { file: str, key: str, length: str, loudness: str, peak: str, looped: str }
@@ -259,6 +279,122 @@ priv fn to_ogg(ogg: OggState, wav: str, ogg_path: str) -> OggState needs { std.s
     OggState { ok: true, checked: true }
 }
 
+priv fn pack_soft(s: PackSound, sounds: Vec<PackSound>, out_dir: str, cache: Vec<CacheLine>, force: bool, ogg_in: OggState) -> SoftPack needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    let ogg = ogg_in
+    let failed: u8 = 0
+    let files: Vec<str> = []
+    let lines: Vec<CacheLine> = []
+    let length_s = ""
+    let loud_s = ""
+    let peak_s = ""
+    let msg = ""
+    let rendered = false
+    let si: i64 = -1i64
+    for k in 0..sounds.len() {
+        if sounds[k].name == s.from_name { si = k.to_i64() }
+    }
+    if si < 0 {
+        std.sys.Stdio.eprintln("foundry pack: soft ${s.name}: source \"${s.from_name}\" is not in the pack")
+        return SoftPack { ogg, failed: 1u8, files, length: length_s, loudness: loud_s, peak: peak_s, lines, msg, rendered }
+    }
+    let src = sounds[si.to_u64()]
+    let spb = std.sys.Fs.read(src.patch_file) catch { e => {
+        std.sys.Stdio.eprintln("foundry pack: cannot read ${src.patch_file}: ${e}")
+        return SoftPack { ogg, failed: 1u8, files, length: length_s, loudness: loud_s, peak: peak_s, lines, msg, rendered }
+    } }
+    let sp = foundry.read_patch(spb) catch { e => {
+        std.sys.Stdio.eprintln("${src.patch_file}:${e.line}:${e.col}: ${e.message}")
+        return SoftPack { ogg, failed: 1u8, files, length: length_s, loudness: loud_s, peak: peak_s, lines, msg, rendered }
+    } }
+    let sts: Vec<foundry.Stereo> = []
+    sts.push(foundry.render_patch(sp, .None, 0.0))
+    let key_base = cache_key(spb, 0u64, 0.0, false, sp.lufs, sp.seconds)
+    if src.variants.len() > 0 {
+        let nv = if src.variants.len() > 3 { 3u64 } else { src.variants.len() }
+        for vi in 0..nv {
+            let v = src.variants[vi]
+            let vpb = std.sys.Fs.read(v.patch_file) catch { e => {
+                std.sys.Stdio.eprintln("foundry pack: cannot read ${v.patch_file}: ${e}")
+                return SoftPack { ogg, failed: 1u8, files, length: length_s, loudness: loud_s, peak: peak_s, lines, msg, rendered }
+            } }
+            let vp = foundry.read_patch(vpb) catch { e => {
+                std.sys.Stdio.eprintln("${v.patch_file}:${e.line}:${e.col}: ${e.message}")
+                return SoftPack { ogg, failed: 1u8, files, length: length_s, loudness: loud_s, peak: peak_s, lines, msg, rendered }
+            } }
+            sts.push(foundry.render_patch(vp, .Some(v.seed), v.vary))
+            key_base = "${key_base}|${cache_key(vpb, v.seed, v.vary, false, vp.lufs, vp.seconds)}"
+        }
+    } else {
+        let nv = if src.seeds.len() > 3 { 3u64 } else { src.seeds.len() }
+        for vi in 0..nv {
+            let sd = src.seeds[vi]
+            sts.push(foundry.render_patch(sp, .Some(sd), src.vary))
+            key_base = "${key_base}|${cache_key(spb, sd, src.vary, false, sp.lufs, sp.seconds)}"
+        }
+    }
+    if sts.len() < 4 {
+        std.sys.Stdio.eprintln("foundry pack: soft ${s.name}: source ${src.name} has fewer than 4 files")
+        return SoftPack { ogg, failed: 1u8, files, length: length_s, loudness: loud_s, peak: peak_s, lines, msg, rendered }
+    }
+    key_base = "${key_base}|${s.soft_attack_ms}:${s.soft_cut}:${s.soft_length}:${s.soft_width}:${s.soft_level}"
+    for j in 0..4 {
+        let st = foundry.soft_stereo(sts[j], s.soft_attack_ms, s.soft_cut, s.soft_length, s.soft_width, s.soft_level)
+        let fname = if j == 0 { "${s.name}.wav" } else { "${s.name}-${j}.wav" }
+        let full = "${out_dir}/${fname}"
+        let key = "soft:${key_base}:${j}"
+        let fresh = std.sys.Fs.exists(full) catch { _ => false }
+        let old = cache_find(cache, fname.clone())
+        let hit = false
+        let len_s = ""
+        let loud_s2 = ""
+        let peak_s2 = ""
+        let wrote = false
+        if !force && fresh {
+            match old {
+                .Some(c) => {
+                    if c.key == key { hit = true; len_s = c.length.clone(); loud_s2 = c.loudness.clone(); peak_s2 = c.peak.clone() }
+                }
+                .None => {}
+            }
+        }
+        if !hit {
+            let frames = st.left.len()
+            let secs = (frames.to_f64() / 48000.0 * 1000.0 + 0.5).floor() / 1000.0
+            len_s = std.text.fmt_f64_fixed(secs, 3)
+            // LUFS-like loudness: pad short files with zeros to one 400 ms block so the manifest has a number
+            let n_pad = if frames < 19200u64 { 19200u64 } else { frames }
+            let pl: Vec<f32> = Vec.filled(n_pad, 0.0)
+            let pr: Vec<f32> = Vec.filled(n_pad, 0.0)
+            let pk: f32 = 0.0
+            for i in 0..frames {
+                pl[i] = st.left[i]
+                pr[i] = st.right[i]
+                let a = st.left[i].abs()
+                let b = st.right[i].abs()
+                if a > pk { pk = a }
+                if b > pk { pk = b }
+            }
+            let lufs = foundry.loudness_lufs(foundry.Stereo { left: pl, right: pr })
+            loud_s2 = std.text.fmt_f32_fixed(lufs, 1)
+            peak_s2 = std.text.fmt_f32_fixed(pk, 2)
+            std.sys.Fs.write(full.clone(), foundry.wav_bytes(st)) catch { e => {
+                std.sys.Stdio.eprintln("foundry pack: cannot write ${full}: ${e}")
+            } }
+            wrote = true
+            if j == 0 { rendered = true }
+        }
+        if wrote {
+            let op = if j == 0 { "${out_dir}/${s.name}.ogg" } else { "${out_dir}/${s.name}-${j}.ogg" }
+            ogg = to_ogg(ogg, full.clone(), op)
+        }
+        lines.push(CacheLine { file: fname.clone(), key: key.clone(), length: len_s.clone(), loudness: loud_s2.clone(), peak: peak_s2.clone(), looped: "0".clone() })
+        files.push("\"${fname}\"")
+        if j == 0 { length_s = len_s.clone(); loud_s = loud_s2.clone(); peak_s = peak_s2.clone() }
+    }
+    msg = "${s.set_id}/${s.name}: ${files.len()} files (soft from ${src.name}) ${length_s} s loud ${loud_s} peak ${peak_s}${if rendered { " (rendered)" } else { "" }}"
+    SoftPack { ogg, failed, files, length: length_s, loudness: loud_s, peak: peak_s, lines, msg, rendered }
+}
+
 pub fn cmd_pack(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process } {
     let pack_path = ""
     let out_dir = ""
@@ -320,6 +456,22 @@ pub fn cmd_pack(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
         if jfield(e, "seeds") is .Some(sv) {
             for j in 0..sv.arr.len() { seeds.push(sv.arr[j].num.to_u64()) }
         }
+        let from_name = get_str(e.clone(), "from", "")
+        let soft_on = false
+        let s_attack: f32 = 7.0
+        let s_cut: f32 = 8.0
+        let s_length: f32 = 0.30
+        let s_width: f32 = 1.0
+        let s_level: f32 = -27.0
+        if jfield(e.clone(), "soft") is .Some(sv) {
+            soft_on = true
+            s_attack = get_f32(sv.clone(), "attack_ms", 7.0)
+            s_cut = get_f32(sv.clone(), "cut", 8.0)
+            s_length = get_f32(sv.clone(), "length", 0.30)
+            s_width = get_f32(sv.clone(), "width", 1.0)
+            s_level = get_f32(sv.clone(), "level", -27.0)
+        }
+        let calm = get_bool(e.clone(), "calm", soft_on)
         let variants: Vec<Variant> = []
         if jfield(e.clone(), "variants") is .Some(vv) {
             for j in 0..vv.arr.len() {
@@ -335,12 +487,12 @@ pub fn cmd_pack(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
                 variants.push(Variant { patch_file: vpp, seed: vseed, vary: vvary })
             }
         }
-        if name == "" || pf == "" {
-            std.sys.Stdio.eprintln("${pack_path}: sound ${k}: needs a name and a patch")
+        if name == "" || (pf == "" && from_name == "") {
+            std.sys.Stdio.eprintln("${pack_path}: sound ${k}: needs a name and a patch (or a soft \"from\" source)")
             return 1
         }
         let pp = if base == "" { pf.clone() } else { "${base}/${pf}" }
-        sounds.push(PackSound { name, title, set_id, patch_file: pp, vary, seeds, variants, dry, source, licence })
+        sounds.push(PackSound { name, title, set_id, patch_file: pp, vary, seeds, variants, dry, source, licence, from_name, soft: soft_on, soft_attack_ms: s_attack, soft_cut: s_cut, soft_length: s_length, soft_width: s_width, soft_level: s_level, calm })
     }
     std.sys.Fs.make_dir_all(out_dir) catch { e => {
         std.sys.Stdio.eprintln("foundry pack: cannot make ${out_dir}: ${e}")
@@ -358,6 +510,22 @@ pub fn cmd_pack(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
     let vals: Vec<str> = []
     for si in 0..sounds.len() {
         let s = sounds[si]
+        if s.from_name != "" {
+            let sp = pack_soft(s.clone(), sounds.clone(), out_dir, cache.clone(), force, ogg)
+            ogg = sp.ogg
+            if sp.failed != 0 { failed = 1 }
+            let files = sp.files
+            for ci in 0..sp.lines.len() { new_cache.push(sp.lines[ci].clone()) }
+            let si_set = 99u64
+            for k in 0..set_order.len() { if set_order[k] == s.set_id { si_set = k; used[k] = true } }
+            let calm_json = if s.calm { ",\n   \"calm\": true" } else { "" }
+            let entry = "  {\n   \"name\": \"${s.name}\",\n   \"title\": \"${s.title.replace("\"", "'")}\",\n   \"set\": \"${s.set_id}\",\n   \"files\": [${std.text.join(files, ", ")}],\n   \"length\": ${sp.length},\n   \"loudness\": ${sp.loudness},\n   \"peak\": ${sp.peak},\n   \"seed\": 0,\n   \"source\": \"${s.source}\",\n   \"licence\": \"${s.licence}\"${calm_json}\n  }"
+            let key = "${si_set}:${s.name}"
+            keys.push(key)
+            vals.push(entry)
+            std.sys.Stdio.eprintln(sp.msg)
+            continue
+        }
         let pb = std.sys.Fs.read(s.patch_file) catch { e => {
             std.sys.Stdio.eprintln("foundry pack: cannot read ${s.patch_file}: ${e}")
             failed = 1
@@ -437,7 +605,8 @@ pub fn cmd_pack(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
         let si_set = 99
         for k in 0..set_order.len() { if set_order[k] == s.set_id { si_set = k; used[k] = true } }
         let loop_json = if canon.looped == "1" { ",\n   \"loop_points\": {\"start\": 0.0, \"end\": ${canon.length}}" } else { "" }
-        let entry = "  {\n   \"name\": \"${s.name}\",\n   \"title\": \"${s.title.replace("\"", "'")}\",\n   \"set\": \"${s.set_id}\",\n   \"files\": [${std.text.join(files, ", ")}],\n   \"length\": ${canon.length},\n   \"loudness\": ${canon.loudness},\n   \"peak\": ${canon.peak},\n   \"seed\": ${seed0},\n   \"source\": \"${s.source}\",\n   \"licence\": \"${s.licence}\"${loop_json}${dry_json}\n  }"
+        let calm_json = if s.calm { ",\n   \"calm\": true" } else { "" }
+        let entry = "  {\n   \"name\": \"${s.name}\",\n   \"title\": \"${s.title.replace("\"", "'")}\",\n   \"set\": \"${s.set_id}\",\n   \"files\": [${std.text.join(files, ", ")}],\n   \"length\": ${canon.length},\n   \"loudness\": ${canon.loudness},\n   \"peak\": ${canon.peak},\n   \"seed\": ${seed0},\n   \"source\": \"${s.source}\",\n   \"licence\": \"${s.licence}\"${loop_json}${dry_json}${calm_json}\n  }"
         let key = "${si_set}:${s.name}"
         keys.push(key)
         vals.push(entry)

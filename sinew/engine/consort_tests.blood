@@ -130,3 +130,10 @@ test "the same line at velocity 0.6 is within 2 dB loud for strings, choir and h
     assert (ls - lh).abs() <= 2.0
     assert (lc - lh).abs() <= 2.0
 }
+
+// The seed of the third phrase and later must wrap round, not stop the program.
+test "a string part with five separate phrases renders and every phrase sounds" {
+    let s = engine.read(score_text("strings", "[[0,1,50,0.6],[2,1,50,0.6],[4,1,50,0.6],[6,1,50,0.6],[8,1,50,0.6]]"))?
+    let m = mono_of(engine.render_part(s, 0, 1))
+    for k in 0..5 { assert engine.measure.rms_db(m, k.to_f32() + 0.35, 4800) > -60.0 }
+}
