@@ -9,6 +9,12 @@ namespace foundry_cli
 
 pub struct OggState { pub ok: bool, pub checked: bool }
 
+struct Variant {
+    patch_file: str
+    seed: u64
+    vary: f32
+}
+
 struct PackSound {
     name: str
     title: str
@@ -16,6 +22,7 @@ struct PackSound {
     patch_file: str
     vary: f32
     seeds: Vec<u64>
+    variants: Vec<Variant>
     dry: bool
     source: str
     licence: str
@@ -233,12 +240,27 @@ pub fn cmd_pack(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
         if jfield(e, "seeds") is .Some(sv) {
             for j in 0..sv.arr.len() { seeds.push(sv.arr[j].num.to_u64()) }
         }
+        let variants: Vec<Variant> = []
+        if jfield(e.clone(), "variants") is .Some(vv) {
+            for j in 0..vv.arr.len() {
+                let ve = vv.arr[j]
+                let vpf = get_str(ve.clone(), "patch", "")
+                if vpf == "" {
+                    std.sys.Stdio.eprintln("${pack_path}: sound ${k}: a variant needs a patch")
+                    return 1
+                }
+                let vpp = if base == "" { vpf.clone() } else { "${base}/${vpf}" }
+                let vseed = get_f32(ve.clone(), "seed", 0.0).to_u64()
+                let vvary = get_f32(ve.clone(), "vary", vary)
+                variants.push(Variant { patch_file: vpp, seed: vseed, vary: vvary })
+            }
+        }
         if name == "" || pf == "" {
             std.sys.Stdio.eprintln("${pack_path}: sound ${k}: needs a name and a patch")
             return 1
         }
         let pp = if base == "" { pf.clone() } else { "${base}/${pf}" }
-        sounds.push(PackSound { name, title, set_id, patch_file: pp, vary, seeds, dry, source, licence })
+        sounds.push(PackSound { name, title, set_id, patch_file: pp, vary, seeds, variants, dry, source, licence })
     }
     std.sys.Fs.make_dir_all(out_dir) catch { e => {
         std.sys.Stdio.eprintln("foundry pack: cannot make ${out_dir}: ${e}")
@@ -274,14 +296,37 @@ pub fn cmd_pack(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
         for b in 0..nbad { std.sys.Stdio.eprintln("  ${s.name}.wav: ${canon.bad[b]}") }
         let files: Vec<str> = []
         files.push("\"${canon.file}\"")
-        for vi in 0..s.seeds.len() {
-            let vname = "${s.name}-${vi + 1}.wav"
-            let r = emit_one(p, .Some(s.seeds[vi]), s.seeds[vi], s.vary, false, out_dir, vname, pb, cache, force)
-            if r.wrote { ogg = to_ogg(ogg, "${out_dir}/${r.file}", "${out_dir}/${s.name}-${vi + 1}.ogg") }
-            new_cache.push(CacheLine { file: r.file.clone(), key: r.key.clone(), length: r.length.clone(), loudness: r.loudness.clone(), peak: r.peak.clone(), looped: r.looped.clone() })
-            for b in 0..r.bad.len() { std.sys.Stdio.eprintln("  ${vname}: ${r.bad[b]}") }
-            if r.bad.len() > 0 { failed = 1 }
-            files.push("\"${r.file}\"")
+        if s.variants.len() > 0 {
+            for vi in 0..s.variants.len() {
+                let vname = "${s.name}-${vi + 1}.wav"
+                let v = s.variants[vi]
+                let vpb = std.sys.Fs.read(v.patch_file) catch { e => {
+                    std.sys.Stdio.eprintln("foundry pack: cannot read ${v.patch_file}: ${e}")
+                    failed = 1
+                    continue
+                } }
+                let vp = foundry.read_patch(vpb) catch { e => {
+                    std.sys.Stdio.eprintln("${v.patch_file}:${e.line}:${e.col}: ${e.message}")
+                    failed = 1
+                    continue
+                } }
+                let r = emit_one(vp, .Some(v.seed), v.seed, v.vary, false, out_dir, vname, vpb, cache, force)
+                if r.wrote { ogg = to_ogg(ogg, "${out_dir}/${r.file}", "${out_dir}/${s.name}-${vi + 1}.ogg") }
+                new_cache.push(CacheLine { file: r.file.clone(), key: r.key.clone(), length: r.length.clone(), loudness: r.loudness.clone(), peak: r.peak.clone(), looped: r.looped.clone() })
+                for b in 0..r.bad.len() { std.sys.Stdio.eprintln("  ${vname}: ${r.bad[b]}") }
+                if r.bad.len() > 0 { failed = 1 }
+                files.push("\"${r.file}\"")
+            }
+        } else {
+            for vi in 0..s.seeds.len() {
+                let vname = "${s.name}-${vi + 1}.wav"
+                let r = emit_one(p, .Some(s.seeds[vi]), s.seeds[vi], s.vary, false, out_dir, vname, pb, cache, force)
+                if r.wrote { ogg = to_ogg(ogg, "${out_dir}/${r.file}", "${out_dir}/${s.name}-${vi + 1}.ogg") }
+                new_cache.push(CacheLine { file: r.file.clone(), key: r.key.clone(), length: r.length.clone(), loudness: r.loudness.clone(), peak: r.peak.clone(), looped: r.looped.clone() })
+                for b in 0..r.bad.len() { std.sys.Stdio.eprintln("  ${vname}: ${r.bad[b]}") }
+                if r.bad.len() > 0 { failed = 1 }
+                files.push("\"${r.file}\"")
+            }
         }
         if nbad > 0 { failed = 1 }
         let dry_json = ""
