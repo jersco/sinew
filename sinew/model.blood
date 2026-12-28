@@ -41,6 +41,10 @@ pub struct CapInfo {
     /// The home key saved beside the body: the key that plays the body at its recorded pitch. 0 or less when an old
     /// score has none (then home is root and notes sound as they did before).
     pub home: f64 = -1.0
+    /// Whether the sound HAS A NOTE (true) or NO NOTE (false), saved beside home; when an old score has no such field,
+    /// the switch starts from pitch_sure (0.5 is the border).
+    pub has_note: bool = false
+    pub has_note_known: bool = false
     /// The held body's learned attack / release seconds and vibrato depth in cents; these place the neutral slider stops.
     pub body_attack: f64 = 0.02
     pub body_release: f64 = 0.06
@@ -167,6 +171,8 @@ pub fn parse_meta(text: str) -> Option<Meta> {
                     if (p.opt_str("name") catch { _ => .None }) is .Some(v) { ci.name = v }
                     if (p.opt_str("color") catch { _ => .None }) is .Some(v) { ci.color = v }
                     if (p.opt_f64("home") catch { _ => .None }) is .Some(v) { ci.home = v }
+                    let hn = p.get_field("has_note") catch { _ => .None }
+                    if hn is .Some(hn) { ci.has_note = hn.as_bool() catch { _ => false }; ci.has_note_known = true }
                     // The body says whether it is struck or held, how its held form starts, rings and vibrates, and how
                     // dark its damping is; these place the neutral stops of that kind's sliders.
                     let bd = p.get_field("body") catch { _ => .None }

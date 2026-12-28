@@ -116,6 +116,10 @@ pub enum Msg {
     CapHearRebuilt
     CapName(str)
     CapColour(u8)
+    /// The open learned instrument's note switch: true = HAS A NOTE, false = NO NOTE.
+    CapHasNote(bool)
+    /// Move the open learned instrument's home note by this many semitones (when it HAS A NOTE).
+    CapHomeStep(i64)
     CapAdd
     /// Go to a page: 0 the score, 1 the sounds.
     GoPage(u8)
@@ -442,23 +446,34 @@ pub fn App.panel_base_for(s: App, slot: u64) -> i64 {
     let k = slot - COUNT
     if k < s.meta.caps.len() {
         let c = s.meta.caps[k].clone()
-        if c.home > 0.0 && c.pitch_sure >= 0.5 {
-            let h = (c.home + 0.5).floor().to_i64()
+        if cap_has_note(c) {
+            let h = cap_home_key(c.clone())
             return std.num.clamp<i64>((h / 12i64) * 12i64, 0i64, 108i64)
         }
     }
     60i64
 }
 
-/// "HOME C4": the home key of a learned instrument, for its panel's octave row.
+/// A MIDI note number from a rounded number, kept in 0..127.
+pub fn cap_round_key(x: f64) -> i64 { std.num.clamp<i64>((x + 0.5).floor().to_i64(), 0i64, 127i64) }
+
+/// Whether a learned body has a note: the saved switch when the score has one, else pitch_sure with 0.5 as the border.
+pub fn cap_has_note(c: CapInfo) -> bool {
+    if c.has_note_known { c.has_note } else { c.pitch_sure >= 0.5 }
+}
+
+/// The home key as an integer MIDI note: the saved home key when present, else round(root) when it HAS A NOTE, else C4 (60).
+pub fn cap_home_key(c: CapInfo) -> i64 {
+    if c.home > 0.0 { cap_round_key(c.home) }
+    else if cap_has_note(c) { cap_round_key(c.root) }
+    else { 60i64 }
+}
+
+/// "HOME C4": the home key of a learned instrument, for its panel.
 pub fn App.cap_home_text(s: App, slot: u64) -> str {
     if slot < COUNT { return "" }
     let k = slot - COUNT
-    if k < s.meta.caps.len() {
-        let c = s.meta.caps[k].clone()
-        let h = if c.home > 0.0 { (c.home + 0.5).floor().to_i64() } else { (c.root + 0.5).floor().to_i64() }
-        return "HOME ${midi_name(h)}"
-    }
+    if k < s.meta.caps.len() { return "HOME ${midi_name(cap_home_key(s.meta.caps[k].clone()))}" }
     ""
 }
 
@@ -1467,6 +1482,48 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .CapName(text) => { s.cap_name = text.clone() }
         .CapColour(i) => { s.cap_color = std.num.min<u8>(11u8, i) }
+        .CapHasNote(on) => {
+            if s.panel >= COUNT.to_i64() {
+                let idx = (s.panel.to_u64() - COUNT)
+                if idx < s.meta.caps.len() {
+                    let c = s.meta.caps[idx].clone()
+                    if cap_has_note(c.clone()) != on {
+                        s.run = 0u8
+                        s.remember(0u8)
+                        let h = if on { cap_round_key(c.root) } else { 60i64 }
+                        s.meta.caps[idx].has_note = on
+                        s.meta.caps[idx].has_note_known = true
+                        s.meta.caps[idx].home = h.to_f64()
+                        s.key_base = s.panel_base_for(s.panel.to_u64())
+                        s.lit_note = -1
+                        let _ = native.send(mut cmds, synth.Call.CaptureHome { slot: s.panel, home: h.to_f64(), has_note: on })
+                    }
+                }
+            }
+        }
+        .CapHomeStep(d) => {
+            if s.panel >= COUNT.to_i64() {
+                let idx = (s.panel.to_u64() - COUNT)
+                if idx < s.meta.caps.len() {
+                    let c = s.meta.caps[idx].clone()
+                    if cap_has_note(c.clone()) {
+                        let cur = cap_home_key(c)
+                        let nh = std.num.clamp<i64>(cur + d, 0i64, 127i64)
+                        if nh != cur {
+                            s.run = 0u8
+                            s.remember(0u8)
+                            s.meta.caps[idx].has_note = true
+                            s.meta.caps[idx].has_note_known = true
+                            s.meta.caps[idx].home = nh.to_f64()
+                            // Keep the home key on the panel's keys: if it left the two octaves, open the octave of it.
+                            if nh < s.key_base || nh > s.key_base + 16i64 { s.key_base = s.panel_base_for(s.panel.to_u64()) }
+                            s.lit_note = -1
+                            let _ = native.send(mut cmds, synth.Call.CaptureHome { slot: s.panel, home: nh.to_f64(), has_note: true })
+                        }
+                    }
+                }
+            }
+        }
         .CapAdd => {
             if s.cap_learned && !s.applying {
                 s.run = 0u8

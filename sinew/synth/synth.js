@@ -26,6 +26,16 @@ function capTranspose(cap, keyMidi) {
   return keyMidi + (root - home)
 }
 
+/** The scored notes of a learned part as Capture notes: beats -> seconds through the scene tempo, keys -> body notes. */
+function capNotesJsonOf(cap, tempo) {
+  const t = tempo || { bpm: 100, pts: [] }
+  return JSON.stringify(cap.notes.map((n) => {
+    const b0 = Number(n[0]), b1 = b0 + Number(n[1])
+    const t0 = tempoSeconds(t, b0), t1 = tempoSeconds(t, b1)
+    return [t0, t1 - t0, capTranspose(cap, Number(n[2])), Number(n[3])]
+  }))
+}
+
 /** A scene's tempo: its bpm and optional piecewise-linear points [[beat, bpm], ...], as the engine reads them
  *  (f32 values, bpm linear in beats between points, constant outside them). */
 function readTempo(sc) {
@@ -105,6 +115,7 @@ function readPiece(text) {
           // Home key saved beside the body: notes in the score are keys; Capture hears them transposed to the body's pitch.
           // Old scores have no home key and keep home = root, which leaves their notes sounding as before.
           home: Number.isFinite(homeN) && homeN > 0 ? homeN : null,
+          hasNote: typeof p.has_note === 'boolean' ? p.has_note : null,
         }
         caps.push(cap)
         parts.push({ instrument: slot, cap: caps.length - 1, index: k, part: p })
@@ -142,11 +153,7 @@ function readPiece(text) {
     cap.bodyText = JSON.stringify(cap.body)
     // The one place key notes become body notes: body note = key + (root - home); beats become seconds through the
     // scene's tempo curve (its bpm when it has none).
-    cap.notesJson = JSON.stringify(cap.notes.map((n) => {
-      const b0 = Number(n[0]), b1 = b0 + Number(n[1])
-      const t0 = tempoSeconds(tempo, b0), t1 = tempoSeconds(tempo, b1)
-      return [t0, t1 - t0, capTranspose(cap, Number(n[2])), Number(n[3])]
-    }))
+    cap.notesJson = capNotesJsonOf(cap, tempo)
     cap.changeJson = JSON.stringify(cap.change || {})
     cap.key = JSON.stringify(['cap', sc ? sc.tempo : null, cap.body, cap.change || {}, cap.notes, cap.homeKey])
   }
@@ -2224,7 +2231,7 @@ function captureAdd({ score, scene, name, color, change }) {
   const home = sure < 0.5 ? 60 : clamp(Math.round(root), 0, 127)
   let ch = {}
   try { ch = capChange(JSON.parse(String(change || '{}'))) } catch {}
-  sc.parts.push({ instrument: 'captured', id, name: clean, color: String(color || 'b87a4a'), body: learned.body, home, change: ch, gain: 0.85, pan: 0.0, controls: {}, notes: [[0, 2, home, 0.65]] })
+  sc.parts.push({ instrument: 'captured', id, name: clean, color: String(color || 'b87a4a'), body: learned.body, home, has_note: sure >= 0.5, change: ch, gain: 0.85, pan: 0.0, controls: {}, notes: [[0, 2, home, 0.65]] })
   return { edited: { score: JSON.stringify(j, null, 1) + '\n' } }
 }
 
@@ -2349,6 +2356,52 @@ async function captureControl({ slot, change }) {
   }
 }
 
+/** A learned instrument's note switch or home note changed: write `home` and `has_note` beside its body in the
+ *  score, rebuild its notes with the new transposition, render and swap the part in live (and keep its loop raw). */
+async function captureHome({ slot, home, has_note }) {
+  const sl = Math.round(Number(slot))
+  const cap = capBySlot(sl)
+  if (!cap) return
+  const root = Number(cap.body && cap.body.root) || 60
+  cap.home = Number.isFinite(Number(home)) && Number(home) > 0 ? Number(home) : null
+  cap.homeKey = cap.home !== null ? cap.home : root
+  cap.hasNote = !!has_note
+  const sc = S.piece && S.piece.scenes[cap.scene]
+  if (sc) {
+    cap.notesJson = capNotesJsonOf(cap, sc.tempo)
+    cap.key = JSON.stringify(['cap', sc.tempo, cap.body, cap.change, cap.notes, cap.homeKey])
+  }
+  try {
+    const j = JSON.parse(S.scoreText)
+    const loc = locateCapture(j, sl)
+    if (loc) {
+      loc.part.home = cap.homeKey
+      loc.part.has_note = cap.hasNote
+      S.scoreText = JSON.stringify(j, null, 1) + '\n'
+      emit({ captureSet: { score: S.scoreText } })
+    }
+  } catch {}
+  const seq = (S.capture.ctlSeq = (S.capture.ctlSeq || 0) + 1)
+  try {
+    const res = await runJob('capPart', { body: cap.bodyText, notes: cap.notesJson, change: cap.changeJson })
+    if (seq !== S.capture.ctlSeq) return
+    if (!res.frames || !S.piece) return
+    const info = S.piece.scenes[cap.scene]
+    if (!info) return
+    const entry = { key: 'livecap:' + sl + ':' + seq, scene: cap.scene, instrument: sl, start: info.start, startFrame: Math.round(info.start * SR), frames: res.frames, dur: res.frames / SR, left: new Float32Array(res.left), right: new Float32Array(res.right) }
+    S.liveSwaps = (S.liveSwaps || 0) + 1
+    installCaptureBuffer(cap, info, entry, true)
+    const re = rawLoops.get(cap.scene)
+    if (re && re.piece === S.piece) {
+      updateLoopRaw(cap.scene, sl, foldToLoop(entry, re.frames))
+    } else if (S.loop >= 0) {
+      S.loops.delete(cap.scene); S.loopAll.delete(cap.scene)
+      if (S.loop === cap.scene && S.playing) playFrom(S.pos)
+    }
+    wake()
+  } catch (e) {}
+}
+
 /** Stops whatever the New instrument window was last hearing (cut or rebuilt sound). */
 function stopHear() {
   const h = S.capture.hear
@@ -2445,6 +2498,7 @@ export default {
   captureAdd,
   captureNote,
   captureControl,
+  captureHome,
   captureHearCut,
   captureHearRebuilt,
   look({ palette }) {

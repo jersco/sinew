@@ -142,11 +142,11 @@ test "known modes come back within 2 cents, 10 percent decay and 1 dB gain down 
 test "heard note follows the known pitch families and pitch_sure says how sure" {
     // harmonic string family: 220 Hz and its partials
     let hm: [Mode; 5] = [
-        Mode { hz: 220.0, t60: 1.6, gain: 0.35, phase: 0.0 },
-        Mode { hz: 440.0, t60: 1.4, gain: 0.22, phase: 0.0 },
-        Mode { hz: 660.0, t60: 1.1, gain: 0.12, phase: 0.0 },
-        Mode { hz: 880.0, t60: 0.9, gain: 0.07, phase: 0.0 },
-        Mode { hz: 1100.0, t60: 0.7, gain: 0.04, phase: 0.0 },
+        Mode { hz: 220.0, t60: 2.4, gain: 0.35, phase: 0.0 },
+        Mode { hz: 440.0, t60: 2.0, gain: 0.22, phase: 0.0 },
+        Mode { hz: 660.0, t60: 1.6, gain: 0.12, phase: 0.0 },
+        Mode { hz: 880.0, t60: 1.2, gain: 0.07, phase: 0.0 },
+        Mode { hz: 1100.0, t60: 1.0, gain: 0.04, phase: 0.0 },
     ]
     let gh = analyze_note(hm)
     assert gh.family == "harmonic"
@@ -159,9 +159,9 @@ test "heard note follows the known pitch families and pitch_sure says how sure" 
     assert bh.to_json().contains("\"family\": \"harmonic\"")
     // free-free bar (1 : 2.756 : 5.404)
     let bm: [Mode; 3] = [
-        Mode { hz: 220.0, t60: 1.7, gain: 0.35, phase: 0.0 },
-        Mode { hz: 220.0 * 2.756, t60: 1.2, gain: 0.20, phase: 0.0 },
-        Mode { hz: 220.0 * 5.404, t60: 0.8, gain: 0.09, phase: 0.0 },
+        Mode { hz: 220.0, t60: 2.2, gain: 0.35, phase: 0.0 },
+        Mode { hz: 220.0 * 2.756, t60: 1.5, gain: 0.20, phase: 0.0 },
+        Mode { hz: 220.0 * 5.404, t60: 1.0, gain: 0.09, phase: 0.0 },
     ]
     let gb = analyze_note(bm)
     assert gb.family == "bar" && gb.pitch_sure > 0.7f32

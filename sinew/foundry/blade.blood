@@ -609,6 +609,14 @@ pub fn exc_squelch(cfg: SquelchCfg, n: u64, laws: Laws, mut rng: Rng, vary: f32,
     } else {
         for i in 0..n { out[i] = o[i] }
     }
+    // a light 3-tap smoothing takes the sample-to-sample edge off the dirtiest spikes (no click)
+    if n >= 3 {
+        let sm: Vec<f32> = Vec.filled(n, 0.0)
+        sm[0] = 0.6 * out[0] + 0.4 * out[1]
+        for i in 1..n - 1 { sm[i] = 0.2 * out[i - 1] + 0.6 * out[i] + 0.2 * out[i + 1] }
+        sm[n - 1] = 0.6 * out[n - 1] + 0.4 * out[n - 2]
+        for i in 0..n { out[i] = sm[i] }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -657,12 +665,15 @@ pub fn exc_spray(cfg: SprayCfg, n: u64, laws: Laws, mut rng: Rng, vary: f32, mut
         let h: f32 = 0.0
         let l: f32 = 0.0
         let pk: f32 = 0.0
+        let rmx = (0.0004 * SRF).round().to_u64()
+        let ramp = if rmx > m / 4 { m / 4 } else { rmx }
         for j in 0..m {
             let v = rng_normal(mut rng)
             h += hp_a * (v - h)
             l += lp_a * (h - l)
             let tj = j.to_f32() / SRF
-            let y = l * (-tj / (wsec * 0.28)).exp()
+            let y0 = l * (-tj / (wsec * 0.28)).exp()
+            let y = if j < ramp { y0 * (0.5 - 0.5 * (PI * j.to_f32() / ramp.to_f32()).cos()) } else { y0 }
             tmp[j] = y
             pk = maxf(pk, y.abs())
         }

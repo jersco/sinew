@@ -63,13 +63,15 @@ def make_splat(name, kind, rng, seed, tag, over=None):
     if cf.get('lowpass', 0): p['lowpass'] = r(cf['lowpass'])
     return p
 
-def heavy_layers(layers, name, t, g, f, q, gnoise, rng):
+def heavy_layers(layers, name, t, g, f, q, gnoise, rng, cf=None):
     # heavy(T_(.5), r, f*q, .8): three thumps, a low noise, a mid noise; all scaled by the hit gain
-    layers.append(L(r(t), r(1.0 * g), 0.0, thump(r(f * q), 0.9, 0.075, 0.004, drop_tau=0.022), dur=0.55))
-    layers.append(L(r(t), r(0.85 * g), 0.0, thump(r(f * q * 1.9), 0.6, 0.05, 0.003, drop_tau=0.022), dur=0.45))
-    layers.append(L(r(t), r(0.5 * g), 0.0, thump(r(f * q * 3.1), 0.5, 0.03, 0.002, drop_tau=0.022), dur=0.35))
-    layers.append(L(r(t), r(0.8 * g), 0.0, noise(70, 420, 0.05, 0.003, 1), dur=0.4))
-    layers.append(L(r(t), r(0.22 * g), 0.0, noise(400, 1800, 0.012, 0.0005, 1), dur=0.2))
+    cf = cf or {}
+    tm = cf.get('thump_mul', 1.0)
+    layers.append(L(r(t), r(1.0 * g * tm), 0.0, thump(r(f * q), 0.9, 0.075, 0.004, drop_tau=0.022), dur=0.55))
+    layers.append(L(r(t), r(0.85 * g * tm), 0.0, thump(r(f * q * 1.9), 0.6, 0.05, 0.003, drop_tau=0.022), dur=0.45))
+    layers.append(L(r(t), r(0.5 * g * tm), 0.0, thump(r(f * q * 3.1), 0.5, 0.03, 0.002, drop_tau=0.022), dur=0.35))
+    layers.append(L(r(t), r(0.8 * g * cf.get('lo_noise_mul', 1.0)), 0.0, noise(70, 420, 0.05, 0.003, 1), dur=0.4))
+    layers.append(L(r(t), r(0.22 * g * cf.get('mid_noise_mul', 1.0)), 0.0, noise(400, 1800, 0.012, 0.0005, 1), dur=0.2))
 
 def make_fall(name, kind, rng, seed, tag, over=None):
     k = FALL[kind]; cf = dict(CFG['fall'][kind])
@@ -83,7 +85,7 @@ def make_fall(name, kind, rng, seed, tag, over=None):
     hits = [(0.0, 0.5, 1.5), (kk, 1.0, 1.0), (t2, g2, 1.35), (t3, g3, 1.7)]
     fm = cf.get('f_mul', 1.0); smooth = cf.get('mud_mul', 1.0)
     for (a, g, q) in hits:
-        heavy_layers(layers, name, a, g * cf.get('hit_mul', 1.0), f * fm, q, 0.8, rng)
+        heavy_layers(layers, name, a, g * cf.get('hit_mul', 1.0), f * fm, q, 0.8, rng, cf)
         sd = rng.uniform(0.12, 0.3)
         layers.append(L(r(a + 0.008), r(k['mud'] * g * smooth), 0.0, sq(sd, 220 + cf.get('sq_lo_add', 0.0), 900 + cf.get('sq_hi_add', 0.0), 110, cf.get('sq_bright', 0.35), 0.4), dur=r(sd + 0.05)))
     # cloth swelling under the fall
@@ -108,10 +110,10 @@ def make_fall(name, kind, rng, seed, tag, over=None):
                         if hz < 15000:
                             ps.append([r(hz, 1), r(amp * rng.uniform(0.6, 1.0), 3), r(tau * rng.uniform(0.8, 1.25), 4)])
                 eg = min(1.0, float(np.exp(rng.normal(-1.0, 0.6))))
-                layers.append(L(r(at), r(0.17 * g * eg * mm), r(rng.uniform(-0.15, 0.15)), partials(ps, attack=0.0005, detune=0.015), dur=0.08, raw=True))
+                layers.append(L(r(at), r(0.17 * g * eg * mm), r(rng.uniform(-0.15, 0.15)), partials(ps, attack=0.002, detune=0.015), dur=0.08, raw=True))
     # kind C extra wet tail and spray after the dirt
     if kind == 'C':
-        layers.append(L(r(kk + 0.12), r(0.2 * cf.get('cwet_mul', 1.0)), 0.0, sq(0.5, 250 + cf.get('cwet_lo_add', 0.0), 900 + cf.get('cwet_hi_add', 0.0), 90, cf.get('cwet_bright', 0.5), 0.5), dur=0.55, raw=True))
+        layers.append(L(r(kk + 0.12), r(0.2 * cf.get('cwet_mul', 1.0)), 0.0, sq(0.5, 250 + cf.get('cwet_lo_add', 0.0), 900 + cf.get('cwet_hi_add', 0.0), 90, cf.get('cwet_bright', 0.5), 0.5), dur=0.55))
         layers.append(L(r(kk + 0.02), r(0.14 * cf.get('cspray_mul', 1.0)), 0.0, sp(30, 0.4, 1400, 4000), dur=0.4, raw=True))
     p = {"name": name, "seconds": r(cf['seconds']), "seed": int(seed), "lufs": -17.0, "set": "fight", "heavy": True,
          "dirt": r(cf['dirt']), "dirt_clean": r(cf['clean']), "layers": layers,
@@ -123,14 +125,14 @@ def main():
     which = sys.argv[1:] or ['blood_splat', 'body_fall']
     # (kind, seed) for canonical then variants 1..4
     if 'blood_splat' in which:
-        plan = [('C', 73, 'canon'), ('A', 101, 'v1'), ('B', 102, 'v2'), ('B', 103, 'v3'), ('C', 104, 'v4')]
+        plan = [('C', 73, 'canon'), ('A', 201, 'v1'), ('B', 102, 'v2'), ('B', 103, 'v3'), ('C', 104, 'v4')]
         for idx, (kind, seed, vk) in enumerate(plan):
             over = CFG.get('splat_' + vk, {})
             p = make_splat('blood_splat', kind, np.random.default_rng([seed, 11, 2]), seed, 'c' if idx == 0 else f'v{idx}', over)
             write('blood_splat' if idx == 0 else f'blood_splat_v{idx}', p)
         print('blood_splat written')
     if 'body_fall' in which:
-        plan = [('C', 79, 'canon'), ('A', 201, 'v1'), ('B', 202, 'v2'), ('B', 203, 'v3'), ('C', 204, 'v4')]
+        plan = [('C', 79, 'canon'), ('A', 201, 'v1'), ('B', 202, 'v2'), ('B', 303, 'v3'), ('C', 204, 'v4')]
         for idx, (kind, seed, vk) in enumerate(plan):
             over = CFG.get('fall_' + vk, {})
             p = make_fall('body_fall', kind, np.random.default_rng([seed, 13, 4]), seed, 'c' if idx == 0 else f'v{idx}', over)

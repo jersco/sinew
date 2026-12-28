@@ -150,14 +150,33 @@ pub fn panel_keys(s: App, mut v: ui.View<Msg>, e: vein.Env, inst: u64, col: ui.C
             mono1(mut v, e, "keys-range", "KEYS ${midi_name(base)}–${midi_name(base + 16i64)}", if wide { 9.0 } else { 8.0 }, ui.FACE_BOLD, rgb(ASH), 0.6)
             if inst < COUNT {
                 caps1(mut v, e, "range-text", "· RANGE ${inst_range(inst)}", if wide { 8.5 } else { 7.5 }, ui.FACE_MEDIUM, rgb(ASH_DIM), 0.5)
-            } else {
-                caps1(mut v, e, "range-text", "· ${s.cap_home_text(inst)}", if wide { 8.5 } else { 7.5 }, ui.FACE_MEDIUM, rgb(ASH_DIM), 0.5)
             }
             vein.spacer(mut v)
             if base < b.max_base {
                 pill(mut v, e, "oct-up", "Octave up (X)", "X · OCT +", Msg.PanelOctave(1), Pill { h: 28.0, pad_x: 9.0, pt: 9.5, tracking: 0.6, bg: 0x120e12, edge: LEAD_HI, ink: BONE })
             } else {
                 mono1(mut v, e, "oct-up-off", "X · OCT +", 8.5, ui.FACE_BOLD, rgb(ASH_DIM), 0.6)
+            }
+        }
+        // A learned instrument beside HOME: its note switch (HAS A NOTE / NO NOTE) and, when it HAS A NOTE, the
+        // semitone keys that move the home note.
+        if inst >= COUNT && inst - COUNT < s.meta.caps.len() {
+            let c = s.meta.caps[inst - COUNT].clone()
+            let has = cap_has_note(c.clone())
+            v.row("note-row", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                mono1(mut v, e, "home-note", "HOME ${midi_name(cap_home_key(c))}", 9.0, ui.FACE_BOLD, rgb(BONE), 0.7)
+                if has {
+                    pill(mut v, e, "home-down", "Lower the home note a semitone", "−", Msg.CapHomeStep(-1), Pill { h: 26.0, pad_x: 10.0, pt: 12.0, tracking: 0.0, bg: 0x120e12, edge: LEAD_HI, ink: BONE })
+                    pill(mut v, e, "home-up", "Raise the home note a semitone", "+", Msg.CapHomeStep(1), Pill { h: 26.0, pad_x: 10.0, pt: 12.0, tracking: 0.0, bg: 0x120e12, edge: LEAD_HI, ink: BONE })
+                }
+                vein.spacer(mut v)
+                if has {
+                    pill(mut v, e, "has-note", "Has a note", "HAS A NOTE", Msg.CapHasNote(true), Pill { h: 26.0, pad_x: 9.0, pt: 8.5, tracking: 0.6, lit: hex, ink: INK_DARK, edge_a: 0.0 })
+                    pill(mut v, e, "no-note", "No note", "NO NOTE", Msg.CapHasNote(false), Pill { h: 26.0, pad_x: 9.0, pt: 8.5, tracking: 0.6, bg: 0x120e12, edge: LEAD_HI, ink: ASH })
+                } else {
+                    pill(mut v, e, "has-note", "Has a note", "HAS A NOTE", Msg.CapHasNote(true), Pill { h: 26.0, pad_x: 9.0, pt: 8.5, tracking: 0.6, bg: 0x120e12, edge: LEAD_HI, ink: ASH })
+                    pill(mut v, e, "no-note", "No note", "NO NOTE", Msg.CapHasNote(false), Pill { h: 26.0, pad_x: 9.0, pt: 8.5, tracking: 0.6, lit: hex, ink: INK_DARK, edge_a: 0.0 })
+                }
             }
         }
         if inst < COUNT && inst_id(inst) == "waterphone" {
