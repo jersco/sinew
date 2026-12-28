@@ -325,6 +325,21 @@ test "short dull hits are capped by ring cycles even when a family fits" {
     assert gr.family == "tubular chime" && gr.pitch_sure > 0.7f32
 }
 
+test "a loud first knock does not hide a ringing note behind it" {
+    // a very short loud knock plus a longer harmonic note: the gate weighs 0.1 s after the hit
+    let kn: [Mode; 6] = [
+        Mode { hz: 1000.0, t60: 0.05, gain: 0.90, phase: 0.0 },
+        Mode { hz: 220.0, t60: 2.4, gain: 0.12, phase: 0.0 },
+        Mode { hz: 440.0, t60: 2.0, gain: 0.10, phase: 0.0 },
+        Mode { hz: 660.0, t60: 1.6, gain: 0.06, phase: 0.0 },
+        Mode { hz: 880.0, t60: 1.2, gain: 0.04, phase: 0.0 },
+        Mode { hz: 1100.0, t60: 1.0, gain: 0.02, phase: 0.0 },
+    ]
+    let g = analyze_note(kn)
+    assert g.family == "harmonic" && g.pitch_sure > 0.7f32
+    assert cents_octave(hz(g.root), 220.0).abs() < 20.0
+}
+
 test "a fast-decaying hit after pre-roll starts at the hit" {
     let n: u64 = (1.6f64 * 48000.0).round().to_u64()
     let x: Vec<f32> = Vec.with_capacity(n)

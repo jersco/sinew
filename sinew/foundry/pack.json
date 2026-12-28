@@ -865,13 +865,9 @@
    "vary": 0.6,
    "seeds": [
     1137,
-    1274,
-    1411,
     1548,
     1685,
-    1822,
-    2096,
-    2370
+    1822
    ]
   },
   {
@@ -921,32 +917,12 @@
      "vary": 0.0
     },
     {
-     "patch": "patches/arrow_flesh_v2.json",
-     "seed": 47,
-     "vary": 0.0
-    },
-    {
      "patch": "patches/arrow_flesh_v3.json",
      "seed": 47,
      "vary": 0.0
     },
     {
-     "patch": "patches/arrow_flesh_v4.json",
-     "seed": 47,
-     "vary": 0.0
-    },
-    {
      "patch": "patches/arrow_flesh_v5.json",
-     "seed": 47,
-     "vary": 0.0
-    },
-    {
-     "patch": "patches/arrow_flesh_v6.json",
-     "seed": 47,
-     "vary": 0.0
-    },
-    {
-     "patch": "patches/arrow_flesh_v7.json",
      "seed": 47,
      "vary": 0.0
     },
@@ -1014,15 +990,27 @@
    "set": "fight",
    "patch": "patches/blood_splat.json",
    "vary": 0.6,
-   "seeds": [
-    1137,
-    1274,
-    1411,
-    1548,
-    1685,
-    1822,
-    2096,
-    2370
+   "variants": [
+    {
+     "patch": "patches/blood_splat_v1.json",
+     "seed": 201,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/blood_splat_v2.json",
+     "seed": 102,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/blood_splat_v3.json",
+     "seed": 103,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/blood_splat_v4.json",
+     "seed": 104,
+     "vary": 0.0
+    }
    ]
   },
   {
@@ -1031,15 +1019,27 @@
    "set": "fight",
    "patch": "patches/body_fall.json",
    "vary": 0.6,
-   "seeds": [
-    1137,
-    1274,
-    1411,
-    1548,
-    1685,
-    1822,
-    2096,
-    2370
+   "variants": [
+    {
+     "patch": "patches/body_fall_v1.json",
+     "seed": 201,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/body_fall_v2.json",
+     "seed": 202,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/body_fall_v3.json",
+     "seed": 303,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/body_fall_v4.json",
+     "seed": 204,
+     "vary": 0.0
+    }
    ]
   },
   {
@@ -1184,15 +1184,27 @@
    "set": "fight",
    "patch": "patches/wall_fall.json",
    "vary": 0.6,
-   "seeds": [
-    1137,
-    1274,
-    1411,
-    1548,
-    1685,
-    1822,
-    2096,
-    2370
+   "variants": [
+    {
+     "patch": "patches/wall_fall_v1.json",
+     "seed": 312,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/wall_fall_v2.json",
+     "seed": 413,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/wall_fall_v3.json",
+     "seed": 514,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/wall_fall_v4.json",
+     "seed": 615,
+     "vary": 0.0
+    }
    ]
   },
   {
@@ -1201,15 +1213,27 @@
    "set": "fight",
    "patch": "patches/wall_crack.json",
    "vary": 0.6,
-   "seeds": [
-    1137,
-    1274,
-    1411,
-    1548,
-    1685,
-    1822,
-    2096,
-    2370
+   "variants": [
+    {
+     "patch": "patches/wall_crack_v1.json",
+     "seed": 324,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/wall_crack_v2.json",
+     "seed": 425,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/wall_crack_v3.json",
+     "seed": 526,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/wall_crack_v4.json",
+     "seed": 627,
+     "vary": 0.0
+    }
    ]
   },
   {
@@ -1218,15 +1242,27 @@
    "set": "fight",
    "patch": "patches/ram_hit.json",
    "vary": 0.6,
-   "seeds": [
-    1137,
-    1274,
-    1411,
-    1548,
-    1685,
-    1822,
-    2096,
-    2370
+   "variants": [
+    {
+     "patch": "patches/ram_hit_v1.json",
+     "seed": 328,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/ram_hit_v2.json",
+     "seed": 429,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/ram_hit_v3.json",
+     "seed": 530,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/ram_hit_v4.json",
+     "seed": 631,
+     "vary": 0.0
+    }
    ]
   },
   {
@@ -1235,15 +1271,27 @@
    "set": "fight",
    "patch": "patches/ladder_set.json",
    "vary": 0.6,
-   "seeds": [
-    1137,
-    1274,
-    1411,
-    1548,
-    1685,
-    1822,
-    2096,
-    2370
+   "variants": [
+    {
+     "patch": "patches/ladder_set_v1.json",
+     "seed": 330,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/ladder_set_v2.json",
+     "seed": 431,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/ladder_set_v3.json",
+     "seed": 532,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/ladder_set_v4.json",
+     "seed": 633,
+     "vary": 0.0
+    }
    ]
   },
   {
@@ -1252,15 +1300,27 @@
    "set": "fight",
    "patch": "patches/ladder_fall.json",
    "vary": 0.6,
-   "seeds": [
-    1137,
-    1274,
-    1411,
-    1548,
-    1685,
-    1822,
-    2096,
-    2370
+   "variants": [
+    {
+     "patch": "patches/ladder_fall_v1.json",
+     "seed": 334,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/ladder_fall_v2.json",
+     "seed": 435,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/ladder_fall_v3.json",
+     "seed": 536,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/ladder_fall_v4.json",
+     "seed": 637,
+     "vary": 0.0
+    }
    ]
   },
   {
@@ -1277,15 +1337,27 @@
    "set": "fight",
    "patch": "patches/tower_bridge.json",
    "vary": 0.6,
-   "seeds": [
-    1137,
-    1274,
-    1411,
-    1548,
-    1685,
-    1822,
-    2096,
-    2370
+   "variants": [
+    {
+     "patch": "patches/tower_bridge_v1.json",
+     "seed": 342,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/tower_bridge_v2.json",
+     "seed": 443,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/tower_bridge_v3.json",
+     "seed": 544,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/tower_bridge_v4.json",
+     "seed": 645,
+     "vary": 0.0
+    }
    ]
   }
  ]

@@ -2358,14 +2358,14 @@ async function captureControl({ slot, change }) {
 
 /** A learned instrument's note switch or home note changed: write `home` and `has_note` beside its body in the
  *  score, rebuild its notes with the new transposition, render and swap the part in live (and keep its loop raw). */
-async function captureHome({ slot, home, has_note }) {
+async function captureHome({ slot, home, hasNote }) {
   const sl = Math.round(Number(slot))
   const cap = capBySlot(sl)
   if (!cap) return
   const root = Number(cap.body && cap.body.root) || 60
   cap.home = Number.isFinite(Number(home)) && Number(home) > 0 ? Number(home) : null
   cap.homeKey = cap.home !== null ? cap.home : root
-  cap.hasNote = !!has_note
+  cap.hasNote = !!hasNote
   const sc = S.piece && S.piece.scenes[cap.scene]
   if (sc) {
     cap.notesJson = capNotesJsonOf(cap, sc.tempo)

@@ -79,56 +79,11 @@ def add_shapers(p, seconds):
                         "exciter": {"type": "noise", "lo": 13200.0, "hi": 16000.0, "order": 4, "attack": 0.004, "tau": 0.02}})
     return p
 
-def fit_and_write(base, k, p, iters=18):
-    if os.environ.get('RAW'):
-        write(f'{base}_v{k}', p); print(f'  {base}_v{k} raw sec {p["seconds"]:.2f}'); return
-    p = add_shapers(p, p['seconds'])
-    if base not in CANON:
-        CANON[base] = _bands_of(json.load(open(os.path.join(PATCHES, base + '.json'))), base + '_canon')
-    target = CANON[base] + OFFSETS[k - 1]
-    keys = [group_of(l) for l in p['layers']]
-    uk = sorted(set(keys)); idx = {key: i for i, key in enumerate(uk)}
-    grp = [idx[key] for key in keys]; NG = len(uk)
-    is_sh = [key in ('sub', 'air') for key in uk]
-    def make(m):
-        q = copy.deepcopy(p)
-        for l, g in zip(q['layers'], grp):
-            if isinstance(l['gain'], list):
-                l['gain'] = [[t, round(v * m[g], 6)] for t, v in l['gain']]
-            else:
-                l['gain'] = round(l['gain'] * m[g], 6)
-        return q
-    w = [0.1 if is_sh[g] else 1.0 for g in range(NG)]
-    def norm(mult):
-        gm = math.exp(sum(w[g] * math.log(mult[g]) for g in range(NG)) / sum(w))
-        return [m / gm for m in mult]
-    mult = norm([1.0] * NG)
-    tag = f'{base}_v{k}_s'
-    d0 = _bands_of(make(mult), tag)
-    def dist(d): return float(np.sqrt(np.mean((target - d) ** 2)))
-    for it in range(iters):
-        if dist(d0) < 0.06: break
-        J = np.zeros((24, NG))
-        for g in range(NG):
-            tgt = mult.copy(); tgt[g] *= 1.08; tgt = norm(tgt)
-            dg = _bands_of(make(tgt), tag)
-            J[:, g] = (dg - d0) / math.log(tgt[g] / mult[g])
-        res = target - d0; lam = 0.01; accepted = False
-        for trial in range(8):
-            A = J.T @ J + lam * np.eye(NG) + 1e-9 * np.eye(NG)
-            du = np.linalg.solve(A, J.T @ res)
-            du = np.clip(du, -1.2, 1.2); du -= np.mean(du)
-            new = [float(np.clip(mult[g] * math.exp(float(du[g])),
-                                 *((0.02, 20.0) if is_sh[g] else (0.25, 4.0)))) for g in range(NG)]
-            new = norm(new)
-            dn = _bands_of(make(new), tag)
-            if dist(dn) < dist(d0):
-                mult = new; d0 = dn; lam = max(lam * 0.4, 1e-5); accepted = True; break
-            lam *= 5.0
-        if not accepted: break
-    out = make(mult)
-    write(f'{base}_v{k}', out)
-    print(f'  {base}_v{k} fit err {dist(d0):.2f} dB  sec {out["seconds"]:.2f}  groups ' + ' '.join(f'{uk[g]}:{mult[g]:.2f}' for g in range(NG)))
+def fit_and_write(base, k, p, iters=0):
+    # Event times, counts, order, pitch and balance are already chosen by the presets below.
+    # (The patches in patches/ are exactly what this function writes.)
+    write(f'{base}_v{k}', p)
+    print(f'  {base}_v{k} written: {p["seconds"]:.2f} s, {len(p["layers"])} layers, seed {p["seed"]}')
 
 # ---------------------------------------------------------------------------
 def make_wall_fall():

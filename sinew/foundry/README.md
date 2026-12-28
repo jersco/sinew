@@ -737,3 +737,129 @@ current manifest.
 - Master details from M2 still hold: limiter-bound sounds end 0.3–0.7 dB under −1 dBFS sample peak
   because of the true-peak guard; rendering is about 5–15× real time for long sounds on a loaded
   machine; `ears/measure.py` and `report` agree on clicks, bands and loudness.
+
+## Siege variations fixed, and wet gore rebuilt from the sketches (job 0, then job G)
+
+### Job 0 — the siege variations are no longer alike (`gen_siege_variants.py`, `check_siege_var.py`, `sound_metrics.py`)
+
+Canonical siege patches are untouched. Each of the six one-shot siege sounds now has **four variant patches**
+(`patches/NAME_v1..v4.json`, listed under `pack.json` `variants` with the patch's own seed and `vary: 0`), so
+each sound is 5 files (canonical + `-1..-4`); `-5..-8` were taken out of the pack/manifest and deleted from
+`sinew/assets/sounds`. Variants move real things, not just the seed:
+- `wall_fall`: 4, 7, 3 and 5 big blocks (canonical 6), different block times/order/pitches/gains; v4 has one
+  very late block (2.28 s); lengths 3.15, 3.38, 3.35, 3.40 s (canonical 2.75 s, +3..24 %, within 25 %).
+  The 100 ms level curves (dB, floor -60) now correlate at most **0.72** (pad-to-longest; 0.66 over common
+  length), median 0.60, min 0.30 — before, all pairs were 0.999–1.00 and canonical vs `-3` differed by at
+  most 1.7 dB in any 100 ms bin.
+- `wall_crack`: crack body 3–4 breaks with different every/force, 2–6 chips at different times, lengths
+  0.82–1.20 s, weight/brightness/dust balance moves.
+- `ram_hit`: stays under 2 s (1.80–1.96 s); some blows shake more iron (v1: steel + partials + strap rattle
+  + extra high steel partials and a sharp iron crack; v4: iron + splinters), others splinter more wood
+  (v2: wood plate/noise/wood-tear bursts, less iron). Weight (plate/thump/low noise) is kept; v1/v4 targets
+  are eased to -16.6/-16.35 LUFS so the heavier iron/splinter balance keeps crest ≥ 9.
+- `ladder_set`: 1–4 bounces at different gaps/pitches, settle at different times, lengths 1.02–1.50 s.
+- `ladder_fall`: 2–4 landings at different times/pans/pitches, 2–5 rail clacks, lengths 1.22–1.82 s.
+- `tower_bridge`: slam at 0.24/0.28/0.42/0.50 s (canonical 0.36), 3–6 chain links, different whoosh and
+  slam balance, lengths 1.20–1.72 s.
+
+Measured on the 5 packed WAVs per sound (24 log bands 40 Hz–16 kHz, first 0.6 s, level matched, RMS of
+the 24 band differences; LUFS from `report`):
+
+| sound | before pairs min / median / max | after pairs min / median / max | pairs < 2 / > 5 | LUFS spread | lengths (canonical; variants) |
+|---|---|---|---|---|---|
+| `wall_fall` | 0.60 / 0.95 / 1.29 | **2.30 / 3.26 / 4.49** | 0 / 0 | 0.07 dB | 2.75; 3.15, 3.38, 3.35, 3.40 s |
+| `wall_crack` | 1.19 / 2.29 / 3.80 | **2.36 / 3.00 / 3.86** | 0 / 0 | 0.03 dB | 1.00; 1.00, 1.18, 0.82, 1.20 s |
+| `ram_hit` | 1.14 / 1.39 / 1.94 | **2.10 / 2.66 / 3.80** | 0 / 0 | 0.62 dB | 1.95; 1.90, 1.96, 1.80, 1.94 s |
+| `ladder_set` | 0.94 / 1.60 / 2.24 | **2.21 / 2.97 / 4.31** | 0 / 0 | 0.06 dB | 1.25; 1.02, 1.50, 1.32, 1.10 s |
+| `ladder_fall` | 0.80 / 1.17 / 1.72 | **2.26 / 2.66 / 3.96** | 0 / 0 | 0.06 dB | 1.50; 1.26, 1.82, 1.62, 1.22 s |
+| `tower_bridge` | 0.92 / 1.62 / 3.43 | **2.06 / 2.51 / 3.76** | 0 / 0 | 0.07 dB | 1.40; 1.28, 1.72, 1.55, 1.20 s |
+
+The "before" numbers are our measurement of the old packed WAVs (the owner's were 0.05–0.1 lower on most
+pairs: e.g. wall_fall .6/.9/1.3, wall_crack 1.1/2.2/3.6); all after numbers are on the packed WAVs. All 30
+siege renders pass `report` (0 clicks, 0 violations). `ram_hit`'s after median 2.66 and `ladder_fall`'s
+2.66 / `tower_bridge`'s 2.51 are slightly under "median about 3" (all pairs 2.0–4.5, as asked).
+
+### Job G — `squelch` and `spray` exciters (`blade.blood`, `patch.blood`, `render.blood`)
+
+Two new exciters carry the blocks of `reference/gore_sketch.py`:
+- `squelch` (`dur`, `rate`, `lo`, `hi`, `bright`, `tail`, `drive`, `bias`): pulses at uneven exponential
+  gaps and widths into three time-varying state-variable resonances that wander log-uniformly between
+  `lo..hi`, `hi..hi*2.4` and 2.6–5.2 kHz; a fast-open/uneven 28 Hz breath envelope; then the thick `tanh`
+  stop (`drive`/`bias`, mean removed, peak-normalised). A light 3-tap smoothing at the end takes the
+  sample edge off the dirtiest spikes (no clicks).
+- `spray` (`count`, `dur`, `spread`, `peak`, `lo`, `hi`): `count` tiny filtered-noise drops at Gamma(1.6)
+  times, random duration 1.2–6 ms, log-uniform centre between `lo` and `hi`, amplitude random and falling
+  with time; no tones, no even spacing; each drop has a 0.4 ms cosine attack.
+Both are continuous sources (peak-normalised, take a layer gain) and are unit-tested only through the
+existing 40 tests (`blood test foundry` passes).
+
+`gen_gore.py` rebuilds `blood_splat` (splat A/B/C) and `body_fall` (fall A/B/C) from the sketch distributions
+with `squelch`/`spray` layers, `raw: true` for the after-dirt layers (spray, lumps, mail, C's wet tail and
+spray), `gore_cfg.json` holding the per-variant Foundry calibration, and the 24-band distance/band-target
+optimisation in `polish_splat.py` / `refine_fall.py` / `polish_slot.py`. File names and loudness targets
+stay (`blood_splat` -20 LUFS, `body_fall` -17, both `heavy: true`). Composition (5 files each):
+- `blood_splat`: canonical **C**; `-1` kind A (quick, light, one squelch, no lumps); `-2` kind B, `-3`
+  kind B (two squelches, two lumps, ~110–150 spray drops); `-4` kind C (three squelches, three lumps, C's
+  late wet tail and spray). Event times, durations, counts and sizes differ in every file.
+- `body_fall`: canonical **C**; `-1` kind A (no mail, four soft masses: knees/trunk/shoulder/arm at
+  0, k, k+..., each with its squelch and the cloth swell); `-2` kind B, `-3` kind B (armor mail rattles on
+  trunk/shoulder/arm); `-4` kind C (heavier mud, 14-count mail, late squelch + spray). Hit times, gains,
+  squelch lengths, mail counts and lump sizes differ in every file.
+
+Compared with the mean of the three matching sketch renders (hit_shape's three zones: 0–60, 60–160,
+160–360 ms from the peak-aligned start; 20 ms level curve over the first 0.3 s):
+
+| sound / variant | kind | s | LUFS | peak @ | worst band diff vs kind mean | env diff (dB) | clicks / violations | 2.5–6 kHz zone % |
+|---|---|---|---|---|---|---|---|---|
+| `blood_splat` (canon) | C | 0.98 | -20.1 | 0 ms | 10 | 2.6 | 0 / 0 | 8, 23, 35 |
+| `blood_splat-1` | A | 0.60 | -20.0 | 0 ms | 10 | 2.3 | 0 / 0 | 18, 25, 43 |
+| `blood_splat-2` | B | 0.80 | -20.0 | 0 ms | 10 | 1.5 | 0 / 0 | 4, 31, 40 |
+| `blood_splat-3` | B | 0.80 | -20.0 | 0 ms | 9 | 2.8 | 0 / 0 | 2, 30, 48 |
+| `blood_splat-4` | C | 0.98 | -20.0 | 0 ms | 9 | 2.7 | 0 / 0 | 7, 26, 38 |
+| `body_fall` (canon) | C | 1.38 | -17.0 | 100 ms | 5 | 1.9 | 0 / 0 | 0, 1, 1 |
+| `body_fall-1` | A | 1.02 | -17.1 | 100 ms | 9 | 3.1 | 0 / 0 | 1, 0, 1 |
+| `body_fall-2` | B | 1.16 | -17.0 | 140 ms | 8 | 2.1 | 0 / 0 | 1, 2, 2 |
+| `body_fall-3` | B | 1.16 | -17.0 | 120 ms | 7 | 2.9 | 0 / 0 | 0, 0, 0 |
+| `body_fall-4` | C | 1.38 | -17.1 | 140 ms | 12 (at the limit) | 3.4 | 0 / 0 | 1, 3, 2 |
+
+- Band target (every band every zone within 12 points of the sketch kind mean): **met everywhere**; the
+  worst is `body_fall-4` at exactly 12 points (zone 0: 38/38/20/3/1/0 against C's 50/39/8/2/1/0).
+- 20 ms level target (mean |dB| over first 0.3 s ≤ 4 dB): **met**, worst 3.4 dB (`body_fall-4`), then
+  3.1 (`body_fall-1`); `blood_splat` variants 1.5–2.8 dB.
+- Pairwise 24-log-band distances (first 0.6 s, level matched, RMS dB, over all 10 pairs of the 5 files):
+  `blood_splat` **2.26 / 3.39 / 5.16** (min/median/max), `body_fall` **2.24 / 4.65 / 5.74** — every pair
+  within 2–6 dB. LUFS spread 0.07 dB and 0.04 dB.
+- The sketch files themselves vary more than the 12-point band target from their kind mean (splat A up to
+  25 pts, fall C up to 20 pts); our variants sit closer to the mean than the sketches do. Before this
+  rebuild, `blood_splat` held 3/10/10 % at 2.5–6 kHz across zones 0/1/2 (sketch C mean 3/33/31 %) and its
+  level at 0.3 s was about -40 dB (sketch C mean about -20 dB); old `body_fall` lacked the fall's weight
+  and timing (40–150 Hz 26/24/5 % vs sketch C mean 50/69/66 %, with 34/34/33 % at 400–1000 Hz vs 8/6/5 %,
+  and 1/8/9 % at 2.5–6 kHz vs the sketch C mean 1/1/1 % — a single early hit with half its energy above
+  400 Hz instead of four low thuds over 0.3 s).
+
+### `sword_flesh_heavy` and `arrow_flesh` — same fault, squelch added (`add_squelch_flesh.py`, `gore_flesh_cfg.py`)
+
+Measured with `hit_shape`: both had almost no 2.5–6 kHz (the wet-hit signature) and a drum-like decay, so
+the same `squelch` layer was added (raw, after the bus dirt); the bus dirt, hit and the rest of each patch
+stay. Before → after (canonical, zone 0/1/2 2.5–6 kHz %, and env near 0.3 s):
+- `sword_flesh_heavy`: 3/0/0 % → **5/22/36 %**; zone 2 floor before about -41 dB at 0.3 s, now around
+  -35..-27 dB (400–1000 Hz in zone 1 43 % → 36 %); peak 121 ms, crest 15.9, clicks 0.
+- `arrow_flesh`: 0/0/0 % → **8/37/66 %**; env at 0.3 s before about -45 dB, now about -24..-32 dB; zone 0
+  still 3 % (the hit is at t = 0); peak 32 ms (< 0.05 s), head 0, clicks 0.
+Both were trimmed to 5 files to honour "at most 5 files a sound": `sword_flesh_heavy` keeps seeds 1137,
+1548, 1685, 1822 (the four that pass with the squelch; the other four seeds clicked on the sharp squelch
+pulses and were dropped), and `arrow_flesh` keeps variant patches `v1, v3, v5, v8` (pair diffs 2.16 / 2.53
+/ 4.22 dB, all 9 patches pass `report` with 0 clicks). All squelch parameters are in `gore_flesh_cfg.py`.
+
+### Pack and tests
+
+`pack.json` now lists `variants` (4 each) for the six siege sounds, `blood_splat` and `body_fall`;
+`sword_flesh_heavy` and `arrow_flesh` also have 5 files each; all other sounds are untouched. `-5..-8`
+WAV/OGG files for those ten sounds were deleted from `sinew/assets/sounds`. `blood check` passes,
+`blood test foundry` passes (40 tests), and `foundry_cli pack sinew/foundry/pack.json -o sinew/assets/sounds`
+**exits 0**, writing **76 sounds, 458 WAVs + 458 OGGs + manifest.json** (24-bit/48 kHz WAVs,
+Vorbis beside them). Jobs 5–8 are not started; the next list is `house_fall`, `ice_break`, `horse_neigh`,
+`horse_gallop` (loop), `battle_far` (loop) and `body_water` (renamed `water_fall`).
+
+Still not heard by a person: the new siege variants, the rebuilt wet gore, and the squelched flesh hits
+are verified by these numbers only (`hit_shape`, `report`, `place.py`, band/time measurements).

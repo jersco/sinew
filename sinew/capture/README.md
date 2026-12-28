@@ -52,11 +52,14 @@ separate fields for the app and for people:
 * `pitch_sure` (0..1, in the body JSON): how sure the heard note is. On a learned **struck** body it
   comes from the pitch-family or single-tone fit: an accepted family gives 0.72..0.95 (> 0.7), while a
   sound whose modes fit none keeps its loudest partial as a guess with 0.25..0.40 (< 0.5; 0.15 when
-  there were no modes). Dense inharmonic gongs, tam-tams and anvils fall back this way. **Ring-cycle
-  gate:** whatever the family, if the dominant cluster (loudest mode + all within 0.04 octave) lasts
-  fewer than 400 cycles until -60 dB (its loudness-weighted mean t60 times its frequency), `pitch_sure`
-  is capped at 0.40: a note rings, a thud does not. `root` and `family` stay as found. On a **held**
-  body it still uses the older partial-family check (0.95 clear, 0.45 unclear, 0.30 two families).
+  there were no modes). Dense inharmonic gongs, tam-tams and anvils fall back this way. **Ring gate:**
+  whatever the family, weigh modes as they sound 0.1 s after the hit (`w' = gain^2 *
+  exp(-2*sigma*0.1) * (1 - exp(-2*sigma)) / (2*sigma)`), take the loudest by `w'` and all modes within
+  0.04 octave, then require both `cycles' >= 275` (`w'`-weighted mean t60 times its hz) and
+  `level' >= -20 dB` (`10 log10(cluster w' / all original w)`). Otherwise `pitch_sure` is capped at
+  0.40: a note rings, a thud does not, and a loud first knock no longer hides the note behind it.
+  `root` and `family` stay as found. On a **held** body it still uses the older partial-family check
+  (0.95 clear, 0.45 unclear, 0.30 two families).
   Below 0.55 means the pitch is unclear, which is not the same as several hits.
 * `family` (string, in the body JSON when non-empty): which fit supplied the struck note:
   `harmonic`, `bar`, `marimba`, `tubular chime`, `church bell`, `handbell` or `one tone`; `loudest
@@ -222,9 +225,9 @@ body JSON.
 after pre-roll now learns from the hit (120 modes, rebuilt difference improved from 2.82 to 0.21 dB),
 but the learned low-frequency modes split the loudness and no family accepts, so the fallback loudly
 says it is a guess. Family counts: harmonic 22, one tone 19, handbell 6, marimba 3, tubular chime 3,
-loudest partial 6. Accepted families give 0.73..0.95, except four rows capped at 0.40 by the
-ring-cycle gate below (`Piano.ff.A3`, `Strumstick_Finger_Str2_Main_Cs3_vl3_rr1`,
-`BKCtbss_Pizz_E0_v3_rr1`, `marimba-C4.ff`); fallbacks have 0.26..0.36.
+loudest partial 6. Accepted families give 0.73..0.95; fallbacks have 0.26..0.36. The ring gate
+restores the four rows that a plain 400-cycle count would have lost (`Piano.ff.A3`,
+`Strumstick_Finger_Str2_Main_Cs3_vl3_rr1`, `BKCtbss_Pizz_E0_v3_rr1`, `marimba-C4.ff`).
 
 `one tone` is the fallback when no partial family fits: the loudest mode plus every mode within 0.04
 octave of it must hold at least 0.85 of the modal loudness `w`, the next mode outside must be at least
@@ -240,7 +243,7 @@ the cluster's share.
 | `AltRecorder_Stac_E4_rr1_Main` | E4 | E5 | +7.5 | one tone | 0.94 |
 | `BKCtbss_Pizz_B2_v1_rr1` | B2 | B3 | -12.1 | one tone | 0.80 |
 | `BKCtbss_Pizz_D1_v1_rr2` | D1 | D2 | +0.3 | one tone | 0.80 |
-| `BKCtbss_Pizz_E0_v3_rr1` | E0 | E1 | +4.0 | tubular chime | 0.40 |
+| `BKCtbss_Pizz_E0_v3_rr1` | E0 | E1 | +4.0 | tubular chime | 0.84 |
 | `BKCtbss_Pizz_Fs1_v1_rr1` | Fs1 | F#2 | -5.1 | one tone | 0.77 |
 | `BKCtbss_SusVib_A1_v1_rr1` | A1 | A2 | +2.1 | one tone | 0.87 |
 | `BowedPsaltery_C4_Main_LongBow_rr1` | C4 | C5 | +1.7 | harmonic | 0.89 |
@@ -266,7 +269,7 @@ the cluster's share.
 | `KSHarp_F4_f1` | F4 | F4 | -0.6 | one tone | 0.81 |
 | `Piano.ff.A1` | A1 | A1 | +0.9 | harmonic | 0.75 |
 | `Piano.ff.A2` | A2 | A2 | +4.3 | harmonic | 0.87 |
-| `Piano.ff.A3` | A3 | A3 | +6.4 | harmonic | 0.40 |
+| `Piano.ff.A3` | A3 | A3 | +6.4 | harmonic | 0.75 |
 | `Piano.ff.A4` | A4 | A3 | +4.5 | harmonic | 0.77 |
 | `Piano.ff.A5` | A5 | A5 | +12.1 | one tone | 0.80 |
 | `Piano.ff.A6` | A6 | C#6 | +390.4 | loudest partial | 0.27 |
@@ -282,7 +285,7 @@ the cluster's share.
 | `Piano.pp.A5` | A5 | A5 | +10.5 | one tone | 0.87 |
 | `Piano.pp.A6` | A6 | A6 | +11.3 | one tone | 0.73 |
 | `Strumstick_Finger_Str1_Main_E2_vl2_rr1` | E2 | E3 | +1.2 | harmonic | 0.91 |
-| `Strumstick_Finger_Str2_Main_Cs3_vl3_rr1` | Cs3 | C#4 | +12.1 | harmonic | 0.40 |
+| `Strumstick_Finger_Str2_Main_Cs3_vl3_rr1` | Cs3 | C#4 | +12.1 | harmonic | 0.82 |
 | `Strumstick_Finger_Str3_Main_D4_vl1_rr1` | D4 | D5 | -0.5 | handbell | 0.89 |
 | `Vibes_bowed_A2_rr1_Main` | A2 | A3 | -1.0 | marimba | 0.81 |
 | `Vibes_hard_A4_v2_rr1_Main` | A4 | A5 | +0.0 | one tone | 0.94 |
@@ -294,7 +297,7 @@ the cluster's share.
 | `bells-plastic-C6.ff` | C6 | C6 | +14.1 | loudest partial | 0.36 |
 | `chimes_C4_ff_rr2` | C4 | C5 | -36.9 | tubular chime | 0.77 |
 | `chimes_D3_ff_rr1` | D3 | D4 | +25.6 | tubular chime | 0.73 |
-| `marimba-C4.ff` | C4 | C4 | +14.4 | marimba | 0.40 |
+| `marimba-C4.ff` | C4 | C4 | +14.4 | marimba | 0.90 |
 | `vibraphone-C4.ff` | C4 | C4 | +10.1 | marimba | 0.82 |
 
 On the loud inharmonic references the new certainty stays below 0.5 (one hit each, family
@@ -357,26 +360,28 @@ Before/after on the no-pitch references (all stay below 0.5, family `loudest par
 | `HB_1` | 0.28 | 0.28 | loudest partial |
 | `HB_3` | 0.29 | 0.29 | loudest partial |
 
-### Ring-cycle gate for dull hits
+### Ring gate for dull hits
 
-The dominant cluster's loudness-weighted mean t60 times its frequency is the cycles until -60 dB.
-A hit under 400 cycles gets `pitch_sure <= 0.40` even when a family fits (`root` and `family` stay as
-found). Threshold and gap (cycles):
+Weigh modes 0.1 s after the hit (`w'` above), take the cluster around the loudest `w'` mode, and require
+`cycles' >= 275` and `level' >= -20 dB`; otherwise `pitch_sure` is capped at 0.40 (`root` and `family`
+unchanged). This replaces the plain 400-cycle count that wrongly capped four ringing notes whose first
+knock was louder than the note behind it.
 
-- Whole 59 notes + non-loop plain hits: the plain-hit base files top out at `ram_hit` 327.0 (all
-  plain-hit variants, 251 learned files, top out at `shield_guard-2` 344.3); the 25 formerly
-  uncertain notes start at `BKCtbss_Pizz_B2_v1_rr1` 514.5, a gap of 187.4 cycles on the base files
-  (170.2 across all plain-hit variants). A border of 400 leaves 55.7-73.0 cycles below and 114.5
-  cycles above that 25-note group.
-- Across the **whole 59**, four accepted rows sit below 400 (`Piano.ff.A3` 48.1, `Strumstick…Cs3`
-  56.0, `BKCtbss_Pizz_E0` 312.2, `marimba-C4` 386.4); the nearest 59 note above 400 is `KSHarp_A2_f1`
-  at 416.8. So whole-59 ring cycles do not have a clean gap; those four rows are capped too (the
-  25-note line was clean, the full body list is not).
-- Asset dull hits capped to 0.40 include `shield_block` 172.3, `wall_crack` 38.9, `bone_break` 95.2,
-  `arrow_hit` 125.3, frame drums `HDrumL_Hand` 68.5 / `HDrumL_Hit_v2` 61.7, plus other short asset
-  hits (sword slash/clash, footsteps, build/upgrade, armour/flavour effects) and a few non-hit
-  effects under 400 cycles. `ram_hit` (327.0), `shield_guard` (302.4), and all already-low fallbacks
-  stay below 0.5.
+Measured on the 45 key bodies (`cycles'` / `level'`): notes `Pizz_E0` 313.8/-5.9, `marimba-C4`
+412.2/-5.6, `KSHarp_A2` 505.6/-5.1, `Pizz_B2` 539.3/-5.1, `KSHarp_B6` 1324.4/-14.7, `Strumstick_Cs3`
+1855.6/-13.3, `Piano.ff.A3` 2389.3/-9.2 — all ring. Thuds `build_place_medium` 31.2/-21.9,
+`sword_slide` 66.8/-23.3, `HDrumL_Hand` 80.4/-11.3, `HDrumL_Hit_v2` 61.7/-11.6, `sword_clash`
+72.1/-23.2, `arrow_hit` 126.6/-13.9, `shield_block` 180.0/-24.5, `wall_crack` 234.2/-17.3,
+`bone_break` 288.2/-43.3, `footstep_stone` 827.3/-35.8 — all fail one of the two gates (`wall_crack`
+misses cycles, `bone_break`/`footstep_stone` miss level). `spell_shield` 382.4/-8.4 rings and may pass.
+
+One plain-hit variant from the 251-body snapshot passes the gate: **`shield_guard-4`**
+(`cycles'` 333.4, `level'` -17.1, tubular chime, `pitch_sure` 0.72). Other accepted variants that pass
+are `arrow_volley-2` (343.2/-9.5), `arrow_volley-3` (11479.5/-10.0), `arrow_volley-4` (278.6/-14.0),
+`arrow_volley-7` (472.1/-11.3), `build_done-3` (291.4/-9.5) and `chains` (3819.3/-12.6). On the same
+snapshot `ram_hit-2` (297.3/-11.6), `ladder_fall-4` (825.6/-19.5) and `ladder_fall-8` (295.7/-9.0)
+also passed; the current assets for `ram_hit-2` and `ladder_fall-4` were regenerated mid-run by the
+other agent and now return fallback (`0.26`/`0.27`). The borders (275 cycles, -20 dB) stay as measured.
 
 ### `reference/real/bells-and-steel` (all ten files, default `learn`)
 

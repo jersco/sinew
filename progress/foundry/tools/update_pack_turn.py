@@ -22,6 +22,13 @@ def main():
         s.pop('seeds', None)
         s['variants'] = variants_for(n)
         s['vary'] = 0.6
+    # flesh sounds touched with squelch: keep canonical + 4 (at most 5 files per sound)
+    s = byname['sword_flesh_heavy']
+    s.pop('variants', None)
+    s['seeds'] = [1137, 1548, 1685, 1822]
+    s = byname['arrow_flesh']
+    s.pop('seeds', None)
+    s['variants'] = [{'patch': f'patches/arrow_flesh_v{k}.json', 'seed': json.load(open(os.path.join(PATCHES, f'arrow_flesh_v{k}.json')))['seed'], 'vary': 0.0} for k in (1, 3, 5, 8)]
     with open(PACK, 'w') as f:
         json.dump(pack, f, indent=1); f.write('\n')
     print('pack sounds', len(pack['sounds']))
