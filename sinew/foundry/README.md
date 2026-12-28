@@ -863,3 +863,101 @@ Vorbis beside them). Jobs 5–8 are not started; the next list is `house_fall`, 
 
 Still not heard by a person: the new siege variants, the rebuilt wet gore, and the squelched flesh hits
 are verified by these numbers only (`hit_shape`, `report`, `place.py`, band/time measurements).
+
+## The calm set (S1 soft blows, S2 touches, S3 battle_calm)
+
+### S1 — soft blows: one stage in `pack`, no new patches (`foundry/soft.blood`, `foundry_cli/pack.blood`)
+
+`pack.json` entries may say `"from": "<sound>", "soft": {"attack_ms", "cut", "length", "width", "level"}` instead of a
+patch. `pack` finds the source sound's pack entry, renders its canonical + first three variants/seeds in memory, and
+runs `foundry.soft_stereo` on each finished stereo buffer, writing `NAME_soft.wav`, `NAME_soft-1..3.wav` (plus OGGs and
+cache lines; cache key `soft-v4:…`, so unchanged sources are not repacked). The stage follows `reference/soft_sketch.py`:
+a zero-phase FFT tilt (size = next power of two ≥ 2·len; `(1 + 10^(-cut/20)(f/1500)²)/(1+(f/1500)²)` /
+`sqrt(1+(f/4200)⁴)` · `(1−e^(−(f/45)²))`), `press` (4 ms hanning envelope, ratio .45), `round_in` (attack over
+`attack_ms`), cut to `length` with the sketch's exponential/linear tail, mid/side `width`, then the loudest 0.4 s RMS
+levelled to `level` dBFS. Two small safety guards follow the sketch steps (because the sketch's own output can break
+the targets on the current sources): (a) if the 2–6 kHz share is over 7.9 %, a zero-phase 2nd-order 2500 Hz low-pass
+and re-level; (b) `limit_ceiling` + re-level until the sample peak is ≤ −8 dBFS (0.388 ceiling). Guard (a) is there for any file over
+7.9 % at 2–6 kHz (with `bone_break`'s cut raised from 14 to 17 dB as the owner asked, the largest share is now 6.6 %
+and the guard does not fire); guard (b) fires on `armor_hit_soft` and `bone_break_soft` (all their peaks end at
+−8.22 dBFS). `body_fall_soft` reads the new `body_fall` (with squelch). SOFT values used:
+sword_clash 7/8/.30/1, shield_block 6/13/.26/1, armor_hit 6/13/.24/1, sword_flesh 8/8/.26/1, bone_break 5/17/.18/1,
+bow_shot 5/6/.24/1, arrow_hit 5/6/.24/1, body_fall 9/6/.50/.9, all level −27.
+
+Every soft file (4 per sound = 32 files), on the packed WAVs (2–6 kHz share = energy 2–6 kHz / 40 Hz–16 kHz;
+heard length = last 20 ms window above −40 dB of its loudest):
+
+| sound | length s | 0.4 s RMS dBFS | peak dBFS | 2–6 kHz % | heard s | pairs min/med/max dB | misses |
+|---|---|---|---|---|---|---|---|
+| `sword_clash_soft` | 0.30 | −27.00 | −11.0..−10.4 | 1.1–1.9 | 0.24–0.26 | 2.27 / 2.43 / 3.29 | — |
+| `shield_block_soft` | 0.26 | −27.00 | −10.4..−8.2 | 2.0–3.6 | 0.20–0.21 | 2.62 / 3.18 / 3.31 | — |
+| `armor_hit_soft` | 0.24 | −27.00 | −8.2..−8.2 | 3.2–4.1 | 0.15–0.17 | 1.53 / 2.93 / 3.15 | — |
+| `sword_flesh_soft` | 0.26 | −27.00 | −10.5..−9.2 | 0.9–2.7 | 0.23–0.25 | 2.10 / 2.64 / 3.32 | — |
+| `bone_break_soft` | 0.18 | −27.00 | −8.2..−8.2 | 4.2–6.6 | 0.12–0.14 | 1.96 / 2.50 / 3.06 | — |
+| `bow_shot_soft` | 0.24 | −27.00 | −13.7..−12.4 | 0.5–0.8 | 0.22 | **1.41** / 2.65 / 3.90 | pair min 1.41 < 1.5 |
+| `arrow_hit_soft` | 0.24 | −27.00 | −12.0..−11.3 | 0.1–0.1 | 0.20–0.23 | 2.12 / 2.36 / 4.21 | — |
+| `body_fall_soft` | 0.50 | −27.00 | −14.8..−12.6 | 0.1–0.5 | 0.46–0.49 | 2.44 / 4.31 / 5.77 | — |
+
+All soft files: loudest 0.4 s at −27.00 ±0.01 dBFS, 0 clicks, start/end samples at zero; heard length ≤ 0.49 s
+(limit 0.45 s for the seven, 0.6 s for `body_fall_soft`). **Miss:** `bow_shot_soft` has one pair at 1.41 dB
+(below 1.5); its source `bow_shot` is already too alike (its first four files have pair min 1.40 dB), so it is
+reported, not forced.
+
+### S2 — touches (`patches/touch_wood|stone|cloth|iron.json`, `gen_calm.py`; new reference touch)
+
+Rebuilt to the updated `reference/soft_sketch.py` `touch()`: wood = three short thumps (205/430/690 Hz) + noise
+350–1700 Hz; stone = soft 170 Hz knock + noise 430–1000 Hz + grit noise (520–1300 Hz) after 26 ms; cloth = slow
+noise 260–1500 Hz + low 120 Hz weight + a second slower noise after 45 ms; iron = faint 190 Hz knock + noise 600–2200
+Hz + five short partials 521/733/1127/1741/2390 Hz (taus 8–22 ms, random phase, no shared note). Each is 0.22 s,
+`city`, patches calibrated so the loudest 0.4 s RMS is −33 dBFS; `lowpass` none (the Foundry noise order 2 gives
+the band shape); no note / no ringing: all touches are down 40 dB from their loudest by 0.13 s and 20 dB by 0.10 s
+(iron 0.06 s). Each has canonical + 3 seed variations (seeds 601–603; cloth 624, 632, 634 to stay in its centre band).
+
+| touch | s | 0.4 s RMS dBFS | peak dBFS | spectral centre Hz (canonical; 4 files) | 2–6 kHz % | heard (−40 dB) s | pairs min/med/max dB |
+|---|---|---|---|---|---|---|---|
+| `touch_wood` | 0.22 | −33.00..−32.95 | −12.4..−10.0 | **514**; 503–521 | 0.6–1.3 | 0.08 | 2.30 / 2.67 / 3.50 |
+| `touch_stone` | 0.22 | −33.11..−32.97 | −11.6..−9.6 | **780**; 752–856 | 0.5–0.9 | 0.11 | 1.81 / 2.22 / 2.88 |
+| `touch_cloth` | 0.22 | −33.06..−33.00 | −13.8..−11.6 | **763**; 763–785 | 1.6–2.8 | 0.13 | 1.58 / 1.81 / 2.35 |
+| `touch_iron` | 0.22 | −33.00..−32.98 | −11.7..−9.4 | **898**; 897–904 | 0.9–2.2 | 0.10 | 2.85 / 3.30 / 4.53 |
+
+Targets: wood 400–600, stone 650–1000, cloth 600–800, iron 700–950 Hz — all met by every file. Cross-material
+24-band distances: canonical pairs wood–stone 5.83, wood–cloth 6.28, wood–iron 8.19, stone–cloth 7.66,
+stone–iron 5.19, cloth–iron 9.89 dB; over all 16×16 cross-material pairs the min is **4.32 dB** (target ≥ 4).
+All 16 files pass `report` (0 clicks, 0 violations); LUFS targets −29.9..−30.5. `patch.blood` now allows patches
+from 0.06 s (was 0.5 s; previous patches unchanged) and `loudness_lufs` treats a sound under 400 ms as one 400 ms
+block padded with zeros, so the short touches master and report correctly (existing tests pass).
+
+### S3 — `battle_calm`, 24 s loop (`patches/battle_calm.json`, `gen_calm.py`, `battle`)
+
+One `city` loop, 766 layers, `loop` + `loop_xfade`, `lowpass` 1750 Hz, room 0.55 / decay 1.7, width 2.0:
+four breathing noise floors (55–190, 100–360, 180–760, 250–1100 Hz, doubled left/right with slow periodic waves
+5–9 s), 76 far `throat`→`tube` voices (92–215 Hz, short rising/falling calls, no words), an iron cloud (8.2/s dull
+low thumps 135–255 Hz + 1.5–1.7 kHz noise, occasional very damped steel bar), a wood/flesh cloud (7.0/s thumps
+68–128 Hz + noise) with slow waves (4–6 s), and an opening soft thud in the first 12 ms so the first 150 ms pass
+crest/head. Planned `battle_far` is not made.
+
+| measure | target | `battle_calm` |
+|---|---|---|
+| length / level | 24 s, −30 LUFS | 24.000 s, **−30.00 LUFS**, peak 0.143 (−16.9 dBFS) |
+| loudest 50 ms over median 50 ms | ≤ 8 dB | **6.46 dB** |
+| energy over 2.5 kHz | ≤ 5 % | **0.0012 %** |
+| bands `<60 / 60–250 / 250–2k / 2–6k / >6k` % | — | 2.02 / 79.19 / 18.78 / 0.01 / 0.0 |
+| seam WAV L / R (step / p99 = ratio) | ≤ own p99 | .00005/.00250 = **0.02**; .00029/.00244 = **0.12** |
+| seam decoded OGG L / R | ≤ own p99, frames equal | .00143/.00252 = **0.57**; .00034/.00242 = **0.14**; 1152000 = 1152000 |
+| `report` | 0 violations | 0 violations, 0 clicks |
+
+`place.py` on it: bands 36/57/6/0/0/0 %, loud 5/57/33/5/0/0 %, events/s 2.2/1.6/1.3/2.5/3.2/3.7, move
+15/12/10/11/11/11 dB, tone 1.0; against `reference/real/ambience/battle-outdoors.wav` (0/0/44/49/5/2 %) it is duller
+and lower as a distant calm mass.
+
+### Manifest and pack
+
+All 13 new entries carry `"calm": true` in `pack.json` and `manifest.json` (`pack` emits the field only for `calm`
+entries; soft entries also carry `from`/`soft`). Checked that Studio's reader tolerates the unknown field: the
+`@derive(std.Json)` decoder (`std.json.decode`, `deny_unknown_fields` default false) decodes a manifest containing
+`"calm": true` without error (tested in a standalone Blood script). New entries sit in their sets: the eight
+`*_soft` blows in `fight`, the four touches and `battle_calm` in `city`. `blood check` passes, `blood test foundry`
+passes **41 tests** (adds the soft-stage test), and the release `foundry_cli pack sinew/foundry/pack.json -o
+sinew/assets/sounds` **exits 0** with **89 sounds, 507 WAVs + 507 OGGs + manifest.json** (unchanged sounds stayed
+cached; only the new files and loops were rendered). Not yet heard by a person: the whole calm set is verified by
+these numbers only.

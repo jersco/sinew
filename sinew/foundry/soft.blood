@@ -57,21 +57,102 @@ priv fn soft_bq_hp(x: [f32], fc: f32, mut y: [f32]) {
     }
 }
 
-priv fn soft_tilt_ch(x: [f32], cut: f32) -> Vec<f32> {
-    let n = x.len()
-    let shelf = (-cut / 20.0 * 2.3025851).exp()
-    let a = 1.0 - (-TAU * 1500.0 / SRF).exp()
-    let a1: Vec<f32> = Vec.filled(n, 0.0)
-    let lp: f32 = 0.0
-    for i in 0..n {
-        lp += a * (x[i] - lp)
-        a1[i] = lp + shelf * (x[i] - lp)
+priv fn soft_next_pow2(need: u64) -> u64 {
+    let n: u64 = 1
+    while n < need { n = n << 1 }
+    n
+}
+
+priv fn soft_fft(mut re: [f32], mut im: [f32], invert: bool) {
+    let n = re.len()
+    let j: u64 = 0
+    for i in 1..n {
+        let bit = n >> 1
+        while (j & bit) != 0 {
+            j = j ^ bit
+            bit = bit >> 1
+        }
+        j = j ^ bit
+        if i < j {
+            let tr = re[i]
+            re[i] = re[j]
+            re[j] = tr
+            let ti = im[i]
+            im[i] = im[j]
+            im[j] = ti
+        }
     }
-    let a2: Vec<f32> = Vec.filled(n, 0.0)
-    soft_bq_lp(a1, 4200.0, mut a2)
-    let out: Vec<f32> = Vec.filled(n, 0.0)
-    soft_bq_hp(a2, 45.0, mut out)
+    let len: u64 = 2
+    while len <= n {
+        let ang = (if invert { TAU } else { -TAU }) / len.to_f32()
+        let wr = ang.cos()
+        let wi = ang.sin()
+        let half = len >> 1
+        let start: u64 = 0
+        while start < n {
+            let cr: f32 = 1.0
+            let ci: f32 = 0.0
+            for k in 0..half {
+                let i0 = start + k
+                let i1 = i0 + half
+                let xr = re[i1] * cr - im[i1] * ci
+                let xi = re[i1] * ci + im[i1] * cr
+                re[i1] = re[i0] - xr
+                im[i1] = im[i0] - xi
+                re[i0] = re[i0] + xr
+                im[i0] = im[i0] + xi
+                let ncr = cr * wr - ci * wi
+                let nci = cr * wi + ci * wr
+                cr = ncr
+                ci = nci
+            }
+            start = start + len
+        }
+        len = len << 1
+    }
+    if invert {
+        let inv = 1.0 / n.to_f32()
+        for i in 0..n {
+            re[i] *= inv
+            im[i] *= inv
+        }
+    }
+}
+
+/// zero-phase gain curve applied to one channel (FFT size = next power of two >= 2 n)
+priv fn soft_shape_zero(x: [f32], cut: f32, extra_top: f32) -> Vec<f32> {
+    let n0 = x.len()
+    let n = soft_next_pow2(2 * n0)
+    let re: Vec<f32> = Vec.filled(n, 0.0)
+    let im: Vec<f32> = Vec.filled(n, 0.0)
+    for i in 0..n0 { re[i] = x[i] }
+    soft_fft(mut re, mut im, false)
+    let a = (-cut / 20.0 * 2.3025851).exp()
+    let half = n >> 1
+    for k in 0..n {
+        let kk = if k <= half { k } else { n - k }
+        let f = kk.to_f32() * SRF / n.to_f32()
+        let r2 = (f / 1500.0) * (f / 1500.0)
+        let g0 = (1.0 + a * r2) / (1.0 + r2)
+        let q = f / 4200.0
+        let g1 = g0 / (1.0 + q * q * q * q).sqrt()
+        let h = f / 45.0
+        let g2 = g1 * (1.0 - (-(h * h)).exp())
+        let g3 = if extra_top > 1.0 {
+            let t = f / extra_top
+            g2 / (1.0 + t * t * t * t).sqrt()
+        } else { g2 }
+        re[k] *= g3
+        im[k] *= g3
+    }
+    soft_fft(mut re, mut im, true)
+    let out: Vec<f32> = Vec.filled(n0, 0.0)
+    for i in 0..n0 { out[i] = re[i] }
     out
+}
+
+priv fn soft_tilt_ch(x: [f32], cut: f32) -> Vec<f32> {
+    soft_shape_zero(x, cut, 0.0)
 }
 
 /// press: peaks held back toward the body of the sound, ratio^0.45 with a 4 ms hanning RMS envelope.
@@ -156,6 +237,78 @@ priv fn soft_round_in(mut l: Vec<f32>, mut r: Vec<f32>, ms: f32) -> (Vec<f32>, V
 }
 
 /// Apply the soft stage to a finished stereo render.
+priv fn soft_loud(mut st: Stereo, level: f32) {
+    let n = st.left.len()
+    let win: u64 = 19200
+    let m = if n > win { n } else { win }
+    let pl: Vec<f32> = Vec.filled(m, 0.0)
+    let pr: Vec<f32> = Vec.filled(m, 0.0)
+    for i in 0..n { pl[i] = st.left[i]; pr[i] = st.right[i] }
+    let best: f32 = 0.0
+    let start: u64 = 0
+    let last = m - win
+    while start <= last {
+        let s: f32 = 0.0
+        for i in 0..win {
+            let a = pl[start + i]
+            let b = pr[start + i]
+            s += a * a + b * b
+        }
+        let r = (s / (2.0 * win.to_f32())).sqrt()
+        if r > best { best = r }
+        start += 480
+    }
+    let g = (level / 20.0 * 2.3025851).exp() / maxf(best, 1e-9)
+    for i in 0..n { st.left[i] *= g; st.right[i] *= g }
+}
+
+priv fn soft_share26(st: Stereo) -> f32 {
+    let n0 = st.left.len()
+    let n = soft_next_pow2(n0)
+    let rl: Vec<f32> = Vec.filled(n, 0.0)
+    let il: Vec<f32> = Vec.filled(n, 0.0)
+    let rr: Vec<f32> = Vec.filled(n, 0.0)
+    let ir: Vec<f32> = Vec.filled(n, 0.0)
+    for i in 0..n0 { rl[i] = st.left[i]; rr[i] = st.right[i] }
+    soft_fft(mut rl, mut il, false)
+    soft_fft(mut rr, mut ir, false)
+    let tot: f64 = 0.0
+    let hi: f64 = 0.0
+    let half = n >> 1
+    for k in 0..half + 1 {
+        let f = k.to_f32() * SRF / n.to_f32()
+        let p = rl[k].to_f64() * rl[k].to_f64() + il[k].to_f64() * il[k].to_f64() + rr[k].to_f64() * rr[k].to_f64() + ir[k].to_f64() * ir[k].to_f64()
+        if f >= 40.0 && f < 16000.0 { tot += p }
+        if f >= 2000.0 && f < 6000.0 { hi += p }
+    }
+    (hi / (tot + 1e-30) * 100.0).to_f32()
+}
+
+priv fn soft_guard(mut st: Stereo, level: f32, cut: f32) {
+    soft_loud(mut st, level)
+    // top guard: if the 2-6 kHz share is over 7.9 %, dull it a little more (zero-phase) and re-level
+    if soft_share26(st) > 7.9 {
+        let l = soft_shape_zero(st.left, 0.0, 2500.0)
+        let r = soft_shape_zero(st.right, 0.0, 2500.0)
+        for i in 0..st.left.len() { st.left[i] = l[i]; st.right[i] = r[i] }
+        soft_loud(mut st, level)
+    }
+    // peak guard: keep the sample peak at most -8 dBFS (0.3981), taming only the peaks
+    let ceil: f32 = 0.388
+    for pass in 0..4 {
+        let pk: f32 = 0.0
+        for i in 0..st.left.len() {
+            let a = st.left[i].abs()
+            let b = st.right[i].abs()
+            if a > pk { pk = a }
+            if b > pk { pk = b }
+        }
+        if pk <= ceil { break }
+        limit_ceiling(mut st, ceil)
+        soft_loud(mut st, level)
+    }
+}
+
 pub fn soft_stereo(st: Stereo, attack_ms: f32, cut: f32, length: f32, width: f32, level: f32) -> Stereo {
     let n0 = st.left.len()
     let tl = soft_tilt_ch(st.left, cut)
@@ -184,36 +337,10 @@ pub fn soft_stereo(st: Stereo, attack_ms: f32, cut: f32, length: f32, width: f32
         wl[i] = m + width * (ol[i] - m)
         wr[i] = m + width * (or[i] - m)
     }
-    // loudest 0.4 s RMS to `level` dBFS
-    let win: u64 = 19200
-    let m = if n > win { n } else { win }
-    let pl2: Vec<f32> = Vec.filled(m, 0.0)
-    let pr2: Vec<f32> = Vec.filled(m, 0.0)
-    for i in 0..n {
-        pl2[i] = wl[i]
-        pr2[i] = wr[i]
-    }
-    let best: f32 = 0.0
-    let start: u64 = 0
-    let last = m - win
-    while start <= last {
-        let s: f32 = 0.0
-        for i in 0..win {
-            let a = pl2[start + i]
-            let b = pr2[start + i]
-            s += a * a + b * b
-        }
-        let r = (s / (2.0 * win.to_f32())).sqrt()
-        if r > best { best = r }
-        start += 480
-    }
-    let g = (level / 20.0 * 2.3025851).exp() / maxf(best, 1e-9)
-    for i in 0..n {
-        wl[i] *= g
-        wr[i] *= g
-    }
     let _ = n0
-    Stereo { left: wl, right: wr }
+    let out = Stereo { left: wl, right: wr }
+    soft_guard(mut out, level, cut)
+    out
 }
 
 test "soft: stage shortens, levels and softens a bright hit" {

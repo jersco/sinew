@@ -11,39 +11,41 @@ TMP = os.path.join(ROOT, 'progress/foundry/tmp/calm'); os.makedirs(TMP, exist_ok
 def r(x, n=4): return round(float(x), n)
 
 def touch_layers(kind):
+    # second version of reference/soft_sketch.py touch(): more mid colour, no note
     if kind == 'wood':
         return [
-            L(0.0, 0.80, 0.0, thump(205.0, 0.25, 0.020, 0.0016)),
-            L(0.0, 0.45, 0.0, thump(388.0, 0.15, 0.012, 0.0012)),
-            L(0.0, 0.30, 0.0, noise(300, 1700, 0.008, 0.002, 1)),
+            L(0.0, 0.55, 0.0, thump(205.0, 0.25, 0.018, 0.0016)),
+            L(0.0, 0.75, 0.0, thump(430.0, 0.12, 0.013, 0.0012)),
+            L(0.0, 0.35, 0.0, thump(690.0, 0.10, 0.008, 0.001)),
+            L(0.0, 0.90, 0.0, noise(350, 1700, 0.007, 0.002, 2)),
         ]
     if kind == 'stone':
         return [
-            L(0.0, 0.55, 0.0, thump(150.0, 0.30, 0.016, 0.0015)),
-            L(0.0, 0.55, 0.0, noise(420, 2300, 0.010, 0.001, 1)),
-            L(0.028, 0.22, 0.0, noise(700, 2600, 0.018, 0.006, 1), dur=0.14),
+            L(0.0, 0.16, 0.0, thump(170.0, 0.30, 0.012, 0.0015)),
+            L(0.0, 1.00, 0.0, noise(430, 1000, 0.009, 0.001, 2)),
+            L(0.026, 0.45, 0.0, noise(520, 1300, 0.022, 0.006, 2), dur=0.19),
         ]
     if kind == 'cloth':
         return [
-            L(0.0, 0.90, 0.0, noise(260, 1500, 0.030, 0.009, 1)),
+            L(0.0, 0.90, 0.0, noise(260, 1500, 0.030, 0.009, 2)),
             L(0.0, 0.25, 0.0, thump(120.0, 0.30, 0.022, 0.004)),
-            L(0.045, 0.35, 0.0, noise(350, 1900, 0.022, 0.012, 1), dur=0.12),
+            L(0.045, 0.35, 0.0, noise(350, 1900, 0.022, 0.012, 2), dur=0.17),
         ]
-    # iron: a dull knap, no tuned pitch, no ringing
+    # iron: five short partials that agree on no note, dead in about 25 ms
     return [
-        L(0.0, 0.60, 0.0, thump(168.0, 0.25, 0.018, 0.0015)),
-        L(0.0, 0.30, 0.0, noise(500, 2400, 0.006, 0.001, 1)),
-        L(0.0, 0.42, 0.0, strike(0.55, 1.6, 0.4), modes('bar', 'steel', 620.0, 0.12, 8, 4.5), dur=0.055),
+        L(0.0, 0.14, 0.0, thump(190.0, 0.25, 0.012, 0.0015)),
+        L(0.0, 0.45, 0.0, noise(600, 2200, 0.005, 0.001, 2)),
+        L(0.0, 1.10, 0.0, partials([[521.0, 0.7, 0.018], [733.0, 1.0, 0.022], [1127.0, 0.9, 0.017], [1741.0, 0.6, 0.012], [2390.0, 0.25, 0.008]], attack=0.0012, detune=0.015, random_phase=True)),
     ]
 
-def make_touch(kind, lufs, idx=None):
+def make_touch(kind, lufs, idx=None, lp=0.0):
     p = {
         "name": f"touch_{kind}", "seconds": 0.22, "seed": 401 + ['wood', 'stone', 'cloth', 'iron'].index(kind) + (0 if idx is None else 10 * idx),
         "lufs": round(float(lufs), 2), "set": "city", "heavy": False, "dirt": 0.04, "dirt_clean": 0.4,
         "layers": touch_layers(kind),
         "space": {"room": 0.025, "room_decay": 0.25, "width": 1.0},
-        "lowpass": 2400,
     }
+    if lp: p["lowpass"] = float(lp)
     return p
 
 def render(out_path, patch_path):

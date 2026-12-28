@@ -1423,7 +1423,7 @@
    "from": "bone_break",
    "soft": {
     "attack_ms": 5,
-    "cut": 14,
+    "cut": 17,
     "length": 0.18,
     "width": 1.0,
     "level": -27
@@ -1505,9 +1505,9 @@
    "patch": "patches/touch_cloth.json",
    "vary": 0.6,
    "seeds": [
-    601,
-    602,
-    603
+    624,
+    632,
+    634
    ],
    "calm": true
   },

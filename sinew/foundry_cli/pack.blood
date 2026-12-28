@@ -341,7 +341,7 @@ priv fn pack_soft(s: PackSound, sounds: Vec<PackSound>, out_dir: str, cache: Vec
         let st = foundry.soft_stereo(sts[j], s.soft_attack_ms, s.soft_cut, s.soft_length, s.soft_width, s.soft_level)
         let fname = if j == 0 { "${s.name}.wav" } else { "${s.name}-${j}.wav" }
         let full = "${out_dir}/${fname}"
-        let key = "soft:${key_base}:${j}"
+        let key = "soft-v4:${key_base}:${j}"
         let fresh = std.sys.Fs.exists(full) catch { _ => false }
         let old = cache_find(cache, fname.clone())
         let hit = false
