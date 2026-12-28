@@ -38,6 +38,8 @@ fn render_exciter(ex: Exciter, n: u64, laws: Laws, mut rng: Rng, vary: f32, mut 
         .Pops(cfg) => exc_pops(cfg, n, laws, mut rng, vary, mut buf)
         .Partials(cfg) => exc_partials(cfg, n, laws, mut rng, vary, mut buf)
         .Thump(cfg) => exc_thump(cfg, n, laws, mut rng, vary, mut buf)
+        .Squelch(cfg) => exc_squelch(cfg, n, laws, mut rng, vary, mut buf)
+        .Spray(cfg) => exc_spray(cfg, n, laws, mut rng, vary, mut buf)
     }
 }
 

@@ -1,0 +1,22 @@
+== after: loop (1210802, 2) sr=48000 bits=24 chunks=['RIFF']
+   stems 6 ['02_strings.wav', '11_taiko.wav', '19_choir.wav', '20_horns.wav', '22_greatbell.wav', '24_captured_anvil.wav'] frames 1210802 sr/width {(48000, 3)}
+   loop.json frames 1210802 seconds 25.225042
+   SUM(stems) vs loop: max abs diff 3.576e-07 (-128.9 dBFS), rms diff 8.288e-08, peak loop 0.890000, peak sum 0.890000
+   seam loop                   jump L/R 0.002522/0.001057 (-52.0 dBFS) | max adj diff 0.225137 (at frame 849), p99.9 0.070096 | max near seam 0.160399 | jump/max_adj 0.011
+   seam 02_strings.wav         jump L/R 0.001431/0.000133 (-56.9 dBFS) | max adj diff 0.061094 (at frame 1105965), p99.9 0.032898 | max near seam 0.021073 | jump/max_adj 0.023
+   seam 11_taiko.wav           jump L/R 0.000182/0.000173 (-74.8 dBFS) | max adj diff 0.032328 (at frame 453606), p99.9 0.006952 | max near seam 0.022567 | jump/max_adj 0.006
+   seam 19_choir.wav           jump L/R 0.000903/0.001102 (-59.2 dBFS) | max adj diff 0.061538 (at frame 808131), p99.9 0.037286 | max near seam 0.002718 | jump/max_adj 0.018
+   seam 20_horns.wav           jump L/R 0.000006/0.000085 (-81.4 dBFS) | max adj diff 0.036433 (at frame 799182), p99.9 0.022929 | max near seam 0.000134 | jump/max_adj 0.002
+   seam 22_greatbell.wav       jump L/R 0.000000/0.000000 (-400.0 dBFS) | max adj diff 0.085405 (at frame 187), p99.9 0.009817 | max near seam 0.085405 | jump/max_adj 0.000
+   seam 24_captured_anvil.wav  jump L/R 0.000000/0.000000 (-400.0 dBFS) | max adj diff 0.209684 (at frame 849), p99.9 0.068124 | max near seam 0.119399 | jump/max_adj 0.000
+== before: loop (1210802, 2) sr=48000 bits=24 chunks=['RIFF']
+   stems 6 ['02_strings.wav', '11_taiko.wav', '19_choir.wav', '20_horns.wav', '22_greatbell.wav', '24_captured_anvil.wav'] frames 1210802 sr/width {(48000, 3)}
+   loop.json frames 1210802 seconds 25.225042
+   SUM(stems) vs loop: max abs diff 3.576e-07 (-128.9 dBFS), rms diff 8.299e-08, peak loop 0.891251, peak sum 0.891251
+   seam loop                   jump L/R 0.002201/0.000923 (-53.1 dBFS) | max adj diff 0.731964 (at frame 849), p99.9 0.234340 | max near seam 0.441276 | jump/max_adj 0.003
+   seam 02_strings.wav         jump L/R 0.001249/0.000116 (-58.1 dBFS) | max adj diff 0.053316 (at frame 1105965), p99.9 0.028710 | max near seam 0.018390 | jump/max_adj 0.023
+   seam 11_taiko.wav           jump L/R 0.000159/0.000151 (-76.0 dBFS) | max adj diff 0.028212 (at frame 453606), p99.9 0.006067 | max near seam 0.019694 | jump/max_adj 0.006
+   seam 19_choir.wav           jump L/R 0.000788/0.000962 (-60.3 dBFS) | max adj diff 0.053704 (at frame 808131), p99.9 0.032539 | max near seam 0.002372 | jump/max_adj 0.018
+   seam 20_horns.wav           jump L/R 0.000005/0.000074 (-82.6 dBFS) | max adj diff 0.031795 (at frame 799182), p99.9 0.020010 | max near seam 0.000117 | jump/max_adj 0.002
+   seam 22_greatbell.wav       jump L/R 0.000000/0.000000 (-400.0 dBFS) | max adj diff 0.074532 (at frame 187), p99.9 0.008567 | max near seam 0.074532 | jump/max_adj 0.000
+   seam 24_captured_anvil.wav  jump L/R 0.000000/0.000000 (-400.0 dBFS) | max adj diff 0.718478 (at frame 849), p99.9 0.233424 | max near seam 0.409118 | jump/max_adj 0.000

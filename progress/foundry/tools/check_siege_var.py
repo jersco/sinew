@@ -22,7 +22,7 @@ def render(patch, out, seed=None, vary=0.0):
     return out
 
 def check(name, verbose=True):
-    paths = [f'sinew/foundry/patches/{name}.json'] + [f'sinew/foundry/patches/{name}_v{k}.json' for k in range(1, 9)]
+    paths = [f'sinew/foundry/patches/{name}.json'] + [f'sinew/foundry/patches/{name}_v{k}.json' for k in range(1, 5)]
     wavs, reps = [], []
     for i, pp in enumerate(paths):
         wav = os.path.join(TMP, f'{name}_{i}.wav')

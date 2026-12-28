@@ -1,7 +1,7 @@
 // Sinew's synth plugin, web side. Calls come from Blood as declared in synth.blood; views are canvases drawn from the
 // analysers in views.js. Renders with engine.wasm in a pool of workers, plays with Web Audio, exports WAV and zip.
 import { Failure } from 'blood'
-import { S, SR, INSTRUMENTS, INST_TABLE, MINUS_ONE_DB, MAXI, clamp, clamp01, emit, audio, applyGains, livePos, sceneAt, slug, setLook } from './state.js'
+import { S, SR, INSTRUMENTS, INST_TABLE, MAXI, clamp, clamp01, emit, audio, applyGains, livePos, sceneAt, slug, setLook } from './state.js'
 import { bootPool, runJob, stopPool, poolSize } from './pool.js'
 import { scopeView, stemView, timelineView, groundView, strandView, soundView, rollView, waveView, soundBytes, wake, wakeSounds } from './views.js'
 
@@ -600,7 +600,7 @@ function playFrom(pos) {
       }
     } else {
       const want = S.loop
-      prepareLoop(want).then(() => { if (S.playing && S.loop === want && S.loops.get(want)) playFrom(S.pos) }).catch(() => {})
+      prepareLoop(want).then(() => { if (S.playing && S.loop === want && S.loops.get(want)) playFrom(S.pos) }).catch((e) => { if (typeof console !== 'undefined') console.warn('Sinew loop: ' + ((e && e.message) || e)) })
     }
   } else {
     S.startPos = from
@@ -672,10 +672,16 @@ const LOOP_PEAK = 0.89
 /** Raw (unscaled) folded loops kept per scene:
  *    scene -> { piece, frames, raw: Map(inst -> {left,right,frames}), pending: Map(inst -> Promise), mix: null | {left,right,frames,scale} }
  *  Each instrument's raw loop is rendered once (sinew_loop_raw through the worker pool, all together; learned bodies
- *  through Capture folded). The scaled copies given to playback and exports are made from these, never stored over
- *  them, so changing one instrument renders only that instrument again. */
+ *  through Capture folded). Scaled copies are made from these, never stored over them, so changing one instrument
+ *  renders only that instrument again. */
 const rawLoops = new Map()
 const loopPreparing = new Map()
+
+/** One instrument's raw loop job (counted in S.perf.loopRawJobs so a check can see only one instrument render). */
+function loopRawJob(args) {
+  S.perf.loopRawJobs = (S.perf.loopRawJobs || 0) + 1
+  return runJob('loopRaw', args)
+}
 
 function ensureRawEntry(scene) {
   const piece = S.piece, info = piece.scenes[scene]
@@ -706,7 +712,7 @@ async function ensureRawLoops(scene) {
         if (S.piece === piece) e.raw.set(inst, foldToLoop(entry, frames))
       })
     } else {
-      job = runJob('loopRaw', { score: engineText, scene, instrument: inst, frames }).then((res) => {
+      job = loopRawJob({ score: engineText, scene, instrument: inst, frames }).then((res) => {
         if (S.piece === piece) e.raw.set(inst, { left: new Float32Array(res.left), right: new Float32Array(res.right), frames: res.frames })
       })
     }
@@ -736,7 +742,7 @@ function computeLoopMix(e) {
   e.mix = { left, right, frames, scale: peak > LOOP_PEAK ? LOOP_PEAK / peak : 1 }
 }
 
-/** A scaled copy of one raw buffer (raw loops stay untouched). */
+/** A scaled copy of a buffer: the kept raw loops are never scaled in place. */
 function scaledCopy(b, g) {
   const n = b.frames
   const left = new Float32Array(n), right = new Float32Array(n)
@@ -776,7 +782,6 @@ function updateLoopRaw(scene, instrument, rawBuf) {
   S.loopAll.delete(scene)
   if (!(S.playing && S.loop === scene && S.audio)) return
   const ctx = S.audio.ctx, now = ctx.currentTime, key = 'loop:' + scene + ':' + instrument
-  // Retire the old source of the changed instrument.
   for (const s of S.sources) {
     if (s.key !== key) continue
     s.key = ''
@@ -789,7 +794,6 @@ function updateLoopRaw(scene, instrument, rawBuf) {
     } catch {}
   }
   S.sources = S.sources.filter((s) => !s.retired)
-  // Every other loop source keeps its old buffer; correct its gain so bufferScale * gain == the new shared gain.
   if (Math.abs(g - oldG) > 1e-9) {
     const prefix = 'loop:' + scene + ':'
     for (const s of S.sources) {
@@ -802,7 +806,6 @@ function updateLoopRaw(scene, instrument, rawBuf) {
       } catch {}
     }
   }
-  // Start the changed instrument's fresh source at the current place in the loop.
   const data = map.get(instrument)
   if (!data || !data.frames) return
   const buf = ctx.createBuffer(2, data.frames, SR)
@@ -873,7 +876,7 @@ function loop({ scene }) {
     S.startCtx = S.audio ? S.audio.ctx.currentTime + 0.03 : 0
     S.startPos = at
     S.pos = at
-    prepareLoop(want).then(() => { if (S.loop === want && S.playing) playFrom(S.pos) }).catch(() => {})
+    prepareLoop(want).then(() => { if (S.loop === want && S.playing) playFrom(S.pos) }).catch((e) => { if (typeof console !== 'undefined') console.warn('Sinew loop: ' + ((e && e.message) || e)) })
     wake()
   } else {
     S.pos = clamp(S.pos, info.start, info.start + info.dur)
@@ -961,39 +964,141 @@ function wavBytes(left, right, frames, gain, loop) {
     dv.setUint32(at + 36, 1, true) // one loop
     dv.setUint32(at + 40, 0, true) // sampler data
     dv.setUint32(at + 44, 0, true) // cue point id
-    dv.setUint32(at + 48, 0, true) // type: forward
+    dv.setUint32(at + 48, 0, true) // forward
     dv.setUint32(at + 52, 0, true) // start
-    dv.setUint32(at + 56, frames > 0 ? frames - 1 : 0, true) // end
-    dv.setUint32(at + 60, 0, true) // fraction
-    dv.setUint32(at + 64, 0, true) // play count: forever
+    dv.setUint32(at + 56, Math.max(0, frames - 1), true) // end
+    dv.setUint32(at + 60, 0, true)
+    dv.setUint32(at + 64, 0, true) // play once, then loop forever
     at += 68
   }
-  var g = gain
-  for (let i = 0; i < frames; i++) {
-    for (let c = 0; c < 2; c++) {
-      let v = (c === 0 ? left[i] : right[i]) * g
-      if (!(v === v)) v = 0
-      if (v > 1) v = 1
-      if (v < -1) v = -1
-      let n = Math.round(v * 8388607)
-      if (n < 0) n += 0x1000000
-      out[at++] = n & 255
-      out[at++] = (n >> 8) & 255
-      out[at++] = (n >> 16) & 255
-    }
+  writeStr(out, at, 'data')
+  dv.setUint32(at + 4, dataLen, true)
+  at += 8
+  const L = left, R = right, g = gain
+  for (let i = 0, o = at; i < frames; i++, o += 6) {
+    let l = Math.round(clamp(L[i] * g, -1, 1) * 8388607)
+    let r = Math.round(clamp(R[i] * g, -1, 1) * 8388607)
+    if (l < 0) l += 0x1000000
+    if (r < 0) r += 0x1000000
+    out[o] = l & 255; out[o + 1] = (l >> 8) & 255; out[o + 2] = (l >> 16) & 255
+    out[o + 3] = r & 255; out[o + 4] = (r >> 8) & 255; out[o + 5] = (r >> 16) & 255
   }
   return out
 }
 
-function wavBytesFade(left, right, frames, gain, fade) { return wavBytes(left, right, frames, gain, false) }
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256)
+  for (let n = 0; n < 256; n++) {
+    let c = n
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+    t[n] = c >>> 0
+  }
+  return t
+})()
 
+function crc32(bytes) {
+  let c = 0xffffffff
+  for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 255] ^ (c >>> 8)
+  return (c ^ 0xffffffff) >>> 0
+}
+
+/** An uncompressed (stored) zip of [{ name, bytes }]. */
+function zipBytes(files) {
+  const enc = new TextEncoder()
+  const now = new Date()
+  const time = ((now.getHours() & 31) << 11) | ((now.getMinutes() & 63) << 5) | ((now.getSeconds() >> 1) & 31)
+  const date = (((now.getFullYear() - 1980) & 127) << 9) | (((now.getMonth() + 1) & 15) << 5) | (now.getDate() & 31)
+  const parts = []
+  const central = []
+  let offset = 0
+  for (const f of files) {
+    const name = enc.encode(f.name)
+    const crc = crc32(f.bytes)
+    const size = f.bytes.length
+    const local = new Uint8Array(30 + name.length)
+    const dv = new DataView(local.buffer)
+    dv.setUint32(0, 0x04034b50, true)
+    dv.setUint16(4, 20, true)
+    dv.setUint16(6, 0, true)
+    dv.setUint16(8, 0, true) // stored
+    dv.setUint16(10, time, true)
+    dv.setUint16(12, date, true)
+    dv.setUint32(14, crc, true)
+    dv.setUint32(18, size, true)
+    dv.setUint32(22, size, true)
+    dv.setUint16(26, name.length, true)
+    dv.setUint16(28, 0, true)
+    local.set(name, 30)
+    parts.push(local, f.bytes)
+    const c = new Uint8Array(46 + name.length)
+    const cv = new DataView(c.buffer)
+    cv.setUint32(0, 0x02014b50, true)
+    cv.setUint16(4, 20, true)
+    cv.setUint16(6, 20, true)
+    cv.setUint16(8, 0, true)
+    cv.setUint16(10, 0, true)
+    cv.setUint16(12, time, true)
+    cv.setUint16(14, date, true)
+    cv.setUint32(16, crc, true)
+    cv.setUint32(20, size, true)
+    cv.setUint32(24, size, true)
+    cv.setUint16(28, name.length, true)
+    cv.setUint32(42, offset, true)
+    c.set(name, 46)
+    central.push(c)
+    offset += local.length + size
+  }
+  let centralSize = 0
+  for (const c of central) centralSize += c.length
+  const end = new Uint8Array(22)
+  const ev = new DataView(end.buffer)
+  ev.setUint32(0, 0x06054b50, true)
+  ev.setUint16(8, files.length, true)
+  ev.setUint16(10, files.length, true)
+  ev.setUint32(12, centralSize, true)
+  ev.setUint32(16, offset, true)
+  const out = new Uint8Array(offset + centralSize + 22)
+  let at = 0
+  for (const p of parts) { out.set(p, at); at += p.length }
+  for (const c of central) { out.set(c, at); at += c.length }
+  out.set(end, at)
+  return out
+}
+
+function download(bytes, name, type) {
+  const blob = new Blob([bytes], { type })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name
+  a.rel = 'noopener'
+  a.style.display = 'none'
+  document.body.append(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 60000)
+}
+
+/** A captured body rendered whole for one part (cached by its content key). */
+async function capFull(piece, cap) {
+  if (S.cache.has(cap.key)) return S.cache.get(cap.key)
+  const res = await runJob('capPart', capJobArgs(cap))
+  const entry = { left: new Float32Array(res.left), right: new Float32Array(res.right), frames: res.frames }
+  S.cache.set(cap.key, entry)
+  S.cacheBytes += res.frames * 8
+  return entry
+}
+
+/** Folds a rendered part of any length onto a loop of `frames`: what falls past the end is added to the start. */
 function foldToLoop(entry, frames) {
   const left = new Float32Array(frames), right = new Float32Array(frames)
   for (let i = 0; i < entry.frames; i++) { const j = i % frames; left[j] += entry.left[i]; right[j] += entry.right[i] }
   return { left, right, frames }
 }
 
-/** One scene's loop, scaled by the one shared gain (0.89 / peak when peak > 0.89), from the kept raw loops. */
+function scaleBuf(b, k) { for (let i = 0; i < b.left.length; i++) { b.left[i] *= k; b.right[i] *= k } }
+
+/** One scene's loop, scaled by the one shared gain (0.89 / peak when peak > 0.89), built from the kept raw loops. */
 function loopBuffers(scene) {
   if (S.loopAll.has(scene)) return Promise.resolve(S.loopAll.get(scene))
   const piece = S.piece, info = piece.scenes[scene]
@@ -1006,7 +1111,7 @@ function loopBuffers(scene) {
   })
 }
 
-/** Every stem of a scene's loop, scaled by the same shared gain, from the kept raw loops. */
+/** Every stem of a scene's loop, scaled by the same shared gain, built from the kept raw loops. */
 function loopStemBuffers(scene) {
   const piece = S.piece
   return ensureRawLoops(scene).then((e) => {
@@ -1336,7 +1441,7 @@ async function renderLiveControl(inst, ask) {
     // While a scene loops: render ONLY this instrument's raw loop again, keep it in the raw loops, recompute the one
     // shared gain and cross-fade this instrument's playing source (correcting the others if the gain moved).
     let res
-    try { res = await runJob('loopRaw', { score: JSON.stringify(j), scene: ask.scene, instrument: inst, frames: info.frames }) } catch { return }
+    try { res = await loopRawJob({ score: JSON.stringify(j), scene: ask.scene, instrument: inst, frames: info.frames }) } catch { return }
     if (!res.frames || !S.piece || S.piece.scenes[ask.scene] !== info || S.liveToken.get(inst) !== ask.token) return
     S.perf.partsRendered = (S.perf.partsRendered || 0) + 1
     S.perf.controlRendered = performance.now()

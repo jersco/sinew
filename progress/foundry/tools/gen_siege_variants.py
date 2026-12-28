@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Eight variants for each siege sound (canonical patches untouched): real differences in event times,
-counts and order (blocks 3..7, gaps, sometimes a late block), pitches, length (+-25% where allowed) and
-spectral balance (low weight / bright / iron / splinter / crack). After the structure is built, four
-gain groups (low / low-mid / mid-high / high) are steered by a small Newton fit so each variant sits at
-a chosen direction in 24-band space (8 Hadamard corners, radius 2.35 dB), giving every pair 2..5 dB."""
+"""Four variants for each siege sound (canonical patches untouched; 5 files per sound):
+real differences in event times, counts and order (blocks 3..7, gaps, sometimes a late block),
+pitches, length (+-25% where allowed) and spectral balance (low weight / bright / iron / splinter /
+crack). Each variant is then steered by a small Newton fit over spectral layer groups (plus two tiny
+shaping layers: a 44.5 Hz sub and a 13-16 kHz air band) to its corner of a 4-point orthogonal target
+around the canonical (canonical-variant 2.35 dB, variant-variant 3.32 dB)."""
 import os, sys, json, copy, math, subprocess
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -20,23 +21,26 @@ def r(x, n=4):
     return round(float(x), n)
 
 def group_of(l):
-    e = l['exciter']; t = e['type']; b = l.get('body')
-    if t == 'thump': return 0
-    if t in ('rub', 'whoosh'): return 1
-    if t in ('partials', 'grit'): return 2
+    e = l['exciter']; b = l.get('body'); t = e['type']
+    if t == 'thump':
+        if abs(e.get('hz', 100.0) - 44.5) < 0.01: return 'sub'
+        return 'th_hi' if e.get('hz', 100.0) > 105 else 'th_lo'
     if t == 'noise':
-        hi = e.get('hi', 0.0)
-        if hi <= 1700: return 1
-        if hi <= 3800: return 2
-        return 3
+        hi = e.get('hi', 0.0); lo = e.get('lo', 0.0)
+        if lo >= 12000: return 'air'
+        if hi <= 800: return 'n_lo'
+        if hi <= 1700: return 'n_ml'
+        if hi <= 3000: return 'n_m'
+        if hi <= 4500: return 'n_mh'
+        return 'n_hi'
     if t == 'strike':
         hz = b.get('hz', 120.0) if b else 120.0
-        if b and b.get('type') in ('modes', 'plate'):
-            if hz < 185: return 0
-            if hz < 300: return 1
-            return 2
-        return 0
-    return 1
+        if b and b.get('type') in ('modes', 'plate', 'crack'):
+            return 'b_' + ('lo' if hz < 100 else 'lm' if hz < 150 else 'mid' if hz < 200 else 'hi')
+        return 'b_other'
+    if t in ('rub', 'whoosh'): return 'rub'
+    if t in ('partials', 'grit'): return t
+    return t
 
 def _basis():
     cen = np.sqrt(EDGES[:-1] * EDGES[1:])
@@ -46,21 +50,17 @@ def _basis():
     out = []
     for v in cand:
         v = v - v.mean()
-        for u in out:
-            v = v - (v @ u) * u
-        v = v / np.linalg.norm(v)
-        out.append(v)
+        for u in out: v = v - (v @ u) * u
+        out.append(v / np.linalg.norm(v))
     return np.array(out)
 
 BASIS = _basis()
-ROWS = np.array([[1, 1, 1, 1], [1, 1, -1, -1], [1, -1, 1, -1], [1, -1, -1, 1],
-                 [-1, 1, 1, -1], [-1, 1, -1, 1], [-1, -1, 1, 1], [-1, -1, -1, -1]], float) / 2.0
+ROWS = np.array([[1, 1, 1, 1], [1, 1, -1, -1], [1, -1, 1, -1], [1, -1, -1, 1]], float) / 2.0
 OFFSETS = []
 for row in ROWS:
     off = RADIUS * (row @ BASIS)
     off = off - off.mean()
-    off = off * (RADIUS / np.linalg.norm(off))
-    OFFSETS.append(off)
+    OFFSETS.append(off * (RADIUS / np.linalg.norm(off)))
 CANON = {}
 
 def _bands_of(p, tag):
@@ -70,69 +70,79 @@ def _bands_of(p, tag):
     subprocess.run([BIN, 'render', pj, '-o', ww], check=True, capture_output=True)
     return bands_db(ww)
 
-def shape_and_write(base, k, p):
+def add_shapers(p, seconds):
+    p = copy.deepcopy(p)
+    p['layers'].append({"at": 0.0, "gain": 0.003, "pan": 0.0,
+                        "exciter": {"type": "thump", "hz": 44.5, "drop": 0.0, "tau": 0.6, "rise": 0.08, "vary_pitch": 0.0},
+                        "dur": round(max(0.05, seconds - 0.02), 4)})
+    p['layers'].append({"at": 0.0, "gain": 0.01, "pan": 0.0,
+                        "exciter": {"type": "noise", "lo": 13200.0, "hi": 16000.0, "order": 4, "attack": 0.004, "tau": 0.02}})
+    return p
+
+def fit_and_write(base, k, p, iters=18):
+    if os.environ.get('RAW'):
+        write(f'{base}_v{k}', p); print(f'  {base}_v{k} raw sec {p["seconds"]:.2f}'); return
+    p = add_shapers(p, p['seconds'])
     if base not in CANON:
-        src = json.load(open(os.path.join(PATCHES, base + '.json')))
-        CANON[base] = _bands_of(src, base + '_canon')
+        CANON[base] = _bands_of(json.load(open(os.path.join(PATCHES, base + '.json'))), base + '_canon')
     target = CANON[base] + OFFSETS[k - 1]
-    groups = [group_of(l) for l in p['layers']]
-    mult = [1.0, 1.0, 1.0, 1.0]
+    keys = [group_of(l) for l in p['layers']]
+    uk = sorted(set(keys)); idx = {key: i for i, key in enumerate(uk)}
+    grp = [idx[key] for key in keys]; NG = len(uk)
+    is_sh = [key in ('sub', 'air') for key in uk]
     def make(m):
         q = copy.deepcopy(p)
-        for l, g in zip(q['layers'], groups):
+        for l, g in zip(q['layers'], grp):
             if isinstance(l['gain'], list):
                 l['gain'] = [[t, round(v * m[g], 6)] for t, v in l['gain']]
             else:
                 l['gain'] = round(l['gain'] * m[g], 6)
         return q
+    w = [0.1 if is_sh[g] else 1.0 for g in range(NG)]
+    def norm(mult):
+        gm = math.exp(sum(w[g] * math.log(mult[g]) for g in range(NG)) / sum(w))
+        return [m / gm for m in mult]
+    mult = norm([1.0] * NG)
     tag = f'{base}_v{k}_s'
     d0 = _bands_of(make(mult), tag)
-    J = np.zeros((24, 4))
-    for g in range(4):
-        if any(gr == g for gr in groups):
-            mp = mult.copy(); mp[g] *= 1.35
-            dg = _bands_of(make(mp), tag)
-            J[:, g] = (dg - d0) / math.log(1.35)
-    for it in range(4):
-        resid = target - d0
-        if float(np.sqrt(np.mean(resid ** 2))) < 0.08: break
-        A = J.T @ J + 0.02 * np.eye(4)
-        du = np.linalg.solve(A, J.T @ resid)
-        du = np.clip(du, -0.55, 0.55)
-        for g in range(4):
-            if not any(gr == g for gr in groups): continue
-            newm = float(np.clip(mult[g] * math.exp(float(du[g])), 0.35, 2.8))
-            mult[g] = newm
-        d0 = _bands_of(make(mult), tag)
-    err = float(np.sqrt(np.mean((target - d0) ** 2)))
-    write(f'{base}_v{k}', make(mult))
-    print(f'  {base}_v{k} shaped err {err:.2f} dB mult ' + ' '.join(f'{m:.2f}' for m in mult))
+    def dist(d): return float(np.sqrt(np.mean((target - d) ** 2)))
+    for it in range(iters):
+        if dist(d0) < 0.06: break
+        J = np.zeros((24, NG))
+        for g in range(NG):
+            tgt = mult.copy(); tgt[g] *= 1.08; tgt = norm(tgt)
+            dg = _bands_of(make(tgt), tag)
+            J[:, g] = (dg - d0) / math.log(tgt[g] / mult[g])
+        res = target - d0; lam = 0.01; accepted = False
+        for trial in range(8):
+            A = J.T @ J + lam * np.eye(NG) + 1e-9 * np.eye(NG)
+            du = np.linalg.solve(A, J.T @ res)
+            du = np.clip(du, -1.2, 1.2); du -= np.mean(du)
+            new = [float(np.clip(mult[g] * math.exp(float(du[g])),
+                                 *((0.02, 20.0) if is_sh[g] else (0.25, 4.0)))) for g in range(NG)]
+            new = norm(new)
+            dn = _bands_of(make(new), tag)
+            if dist(dn) < dist(d0):
+                mult = new; d0 = dn; lam = max(lam * 0.4, 1e-5); accepted = True; break
+            lam *= 5.0
+        if not accepted: break
+    out = make(mult)
+    write(f'{base}_v{k}', out)
+    print(f'  {base}_v{k} fit err {dist(d0):.2f} dB  sec {out["seconds"]:.2f}  groups ' + ' '.join(f'{uk[g]}:{mult[g]:.2f}' for g in range(NG)))
 
+# ---------------------------------------------------------------------------
 def make_wall_fall():
-    # blocks (count, times, pitches, gains order); len; balance (w low, b bright, c crack, p pitch, dust)
     V = [
-      dict(seconds=2.30, times=[0.09, 0.42, 0.86, 1.40], hz=[92, 74, 104, 66], gains=[0.90, 0.72, 0.82, 0.62],
-           pan=[-0.15, 0.20, -0.25, 0.28], w=1.42, b=0.60, p=1.00, c=0.85, dust=1.1),
-      dict(seconds=3.35, times=[0.10, 0.34, 0.62, 0.98, 1.42, 1.92, 2.48], hz=[112, 96, 128, 84, 120, 76, 104],
-           gains=[0.80, 0.92, 0.66, 1.0, 0.72, 0.60, 0.85], pan=[0.12, -0.2, 0.26, -0.08, 0.3, -0.3, 0.15],
-           w=0.66, b=1.45, p=1.00, c=1.30, dust=1.3),
-      dict(seconds=2.12, times=[0.11, 0.55, 1.02], hz=[124, 106, 88], gains=[0.92, 0.78, 0.64],
-           pan=[-0.1, 0.22, -0.24], w=0.86, b=0.86, p=1.28, c=0.75, dust=0.85),
-      dict(seconds=2.95, times=[0.08, 0.30, 0.66, 1.12, 1.74], hz=[104, 80, 118, 92, 70],
-           gains=[0.88, 0.70, 0.96, 0.76, 0.62], pan=[0.16, -0.22, 0.06, -0.28, 0.24],
-           w=1.24, b=1.20, p=1.00, c=1.15, dust=1.0),
-      dict(seconds=3.05, times=[0.16, 0.38, 0.64, 1.06, 1.52, 2.14], hz=[72, 88, 66, 96, 76, 84],
-           gains=[0.70, 0.84, 0.64, 0.92, 0.74, 0.58], pan=[-0.26, 0.12, 0.3, -0.16, 0.2, -0.06],
-           w=0.92, b=0.92, p=0.79, c=0.70, dust=0.7),
-      dict(seconds=2.58, times=[0.09, 0.40, 0.84, 1.94], late=3, hz=[98, 82, 116, 72],
-           gains=[0.86, 0.72, 0.94, 0.66], pan=[0.06, -0.26, 0.24, 0.10],
-           w=1.05, b=1.52, p=1.04, c=1.05, dust=1.15),
-      dict(seconds=2.22, times=[0.06, 0.24, 0.44, 0.68, 0.96, 1.28, 1.64], hz=[88, 108, 76, 118, 94, 68, 102],
-           gains=[0.78, 0.62, 0.94, 0.70, 0.86, 0.58, 0.76], pan=[-0.3, 0.1, 0.28, -0.12, 0.2, -0.22, 0.04],
-           w=0.60, b=1.12, p=1.22, c=1.35, dust=0.9),
-      dict(seconds=3.40, times=[0.10, 0.36, 0.70, 1.12, 2.44], late=4, hz=[108, 90, 74, 114, 80],
-           gains=[0.82, 0.96, 0.70, 0.62, 0.90], pan=[0.14, -0.18, 0.26, -0.3, -0.08],
-           w=1.36, b=0.68, p=0.96, c=0.90, dust=1.2),
+      dict(seconds=3.15, times=[0.07, 0.48, 1.45, 2.55], hz=[92, 74, 104, 66], gains=[0.90, 0.72, 0.82, 0.62],
+           pan=[-0.15, 0.20, -0.25, 0.28], w=1.36, b=0.82, p=1.00, c=1.08, dust=1.15),
+      dict(seconds=3.38, times=[0.05, 0.22, 0.40, 2.10, 2.26, 2.68, 2.87], hz=[106, 94, 118, 86, 112, 78, 100],
+           gains=[0.82, 0.92, 0.68, 1.0, 0.74, 0.62, 0.86], pan=[0.12, -0.2, 0.26, -0.08, 0.3, -0.3, 0.15],
+           w=0.80, b=1.26, p=1.02, c=1.12, dust=1.2),
+      dict(seconds=3.35, times=[0.22, 2.15, 2.95], hz=[100, 86, 74], gains=[0.92, 0.78, 0.64],
+           pan=[-0.1, 0.22, -0.24], w=1.30, b=0.72, p=1.04, c=0.52, dust=1.50),
+      dict(seconds=3.40, times=[0.08, 0.33, 0.82, 1.19, 2.28], late=4, hz=[104, 88, 76, 110, 82],
+           gains=[0.86, 0.96, 0.72, 0.64, 0.90], pan=[0.14, -0.18, 0.26, -0.3, -0.08],
+           w=0.72, b=0.76, p=0.96, c=1.45, dust=0.65),
     ]
     for ki, s in enumerate(V):
         k = ki + 1
@@ -145,15 +155,13 @@ def make_wall_fall():
         for j, (t, hz, g, pan) in enumerate(zip(s['times'], s['hz'], s['gains'], s['pan'])):
             late = (s.get('late') == j)
             gg = g * (1.18 if late else 1.0)
-            Ls.append(L(t, r(gg * 0.92), pan, strike(0.48, 2.8, 4.6), modes('plate', 'stone', hz, 0.9, 22, 1.45), dur=1.1))
+            Ls.append(L(t, r(gg * 0.92 * (0.60 + 0.40 * w)), pan, strike(0.48, 2.8, 4.6), modes('plate', 'stone', hz, 0.9, 22, 1.45), dur=1.1))
             Ls.append(L(t, r(gg * 0.30 * w), pan, thump(r(hz * 0.86), 0.85, 0.09, 0.003), dur=0.8))
             Ls.append(L(t, r(gg * 0.86 * (0.55 + 0.45 * w)), pan, noise(r(220 * (0.85 + 0.15 * p)), r(1500 * b ** 0.4), 0.05, 0.0014, 2, 0.11, 0.16), dur=0.8))
             Ls.append(L(t, r(gg * 0.62 * b), pan + 0.1, noise(r(900 * (0.85 + 0.2 * b)), r(min(4200 * (0.8 + 0.2 * b), 8000)), 0.022, 0.0008, 2), dur=0.3))
             Ls.append(L(t + 0.006, r(gg * 0.42 * b), pan, grit(230, 0.008, 0.9, 0.10, 0.5), laws={"dirt": 0.22}, dur=0.7))
-        # rubble and small stones running down after
         Ls.append(L(0.18, r(0.95 * (0.55 + 0.45 * b)), 0.0, grit(300, 0.010, 0.9, 0.48, 0.5), laws={"dirt": 0.25}, dur=max(0.5, sec - 0.45)))
         Ls.append(L(0.45, r(0.68 * (0.55 + 0.45 * b)), 0.3, grit(230, 0.016, 1.0, 0.55, 0.45), laws={"dirt": 0.2}, dur=max(0.4, sec - 0.65)))
-        # small ticks scattered over the fall
         nt = 5 + (ki % 3)
         for j in range(nt):
             tt = 0.20 + (sec - 0.55) * ((j + 0.37 + 0.13 * ki) / nt)
@@ -161,24 +169,19 @@ def make_wall_fall():
             pan = -0.3 + 0.6 * (((j * 5 + ki) % 7) / 6.0)
             Ls.append(L(r(tt), r(g), r(pan), noise(r(760 * (0.85 + 0.2 * b)), r(min(2900 * b ** 0.4, 7000)), 0.012, 0.0006, 2), dur=0.09))
             Ls.append(L(r(tt), r(g * 0.6), r(pan), thump(r((180 + 60 * g / 0.25) * p), 0.6, 0.016, 0.0014), dur=0.08))
-        # dust rolling out
         Ls.append(L(0.15, r(0.36 * d * (0.7 + 0.4 * w)), 0.0, noise(r(170 * p), r(900 * (0.8 + 0.2 * b)), max(0.3, sec * 0.2), 0.12, 1), dur=max(0.5, sec - 0.35)))
         Ls.append(L(0.3, r(0.34 * d * b), 0.12, noise(r(600 * (0.8 + 0.2 * b)), r(3000 * b ** 0.4), max(0.25, sec * 0.15), 0.10, 1), dur=max(0.4, sec - 0.6)))
         src = json.load(open(os.path.join(PATCHES, 'wall_fall.json')))
         out = {kk: copy.deepcopy(vv) for kk, vv in src.items() if kk != 'layers'}
         out['seed'] = 211 + 101 * k; out['seconds'] = sec; out['layers'] = Ls
-        shape_and_write('wall_fall', k, out)
+        fit_and_write('wall_fall', k, out)
 
 def make_wall_crack():
     V = [
-      dict(seconds=1.00, p=1.00, w=1.40, b=1.00, c=0.80, ticks=[0.16, 0.29, 0.44], dust=1.0),
-      dict(seconds=1.18, p=0.84, w=0.70, b=1.45, c=1.25, ticks=[0.14, 0.28, 0.42, 0.58, 0.74, 0.92], dust=1.1),
-      dict(seconds=0.80, p=1.28, w=1.00, b=0.72, c=1.00, ticks=[0.15, 0.30], dust=0.8),
-      dict(seconds=1.08, p=1.10, w=0.78, b=1.22, c=0.75, ticks=[0.18, 0.34, 0.52, 0.70], dust=1.25),
-      dict(seconds=0.90, p=0.90, w=1.25, b=0.88, c=1.35, ticks=[0.13, 0.24, 0.38, 0.52], dust=0.7),
-      dict(seconds=1.22, p=1.00, w=0.72, b=0.78, c=0.65, ticks=[0.18, 0.44, 0.76], dust=1.3),
-      dict(seconds=0.84, p=1.18, w=1.12, b=1.35, c=1.15, ticks=[0.12, 0.24, 0.38, 0.52, 0.66], dust=0.9),
-      dict(seconds=1.14, p=0.80, w=1.45, b=0.66, c=0.90, ticks=[0.24], dust=1.15),
+      dict(seconds=1.00, p=0.99, w=1.20, b=0.84, c=0.90, ticks=[0.16, 0.29, 0.44], dust=1.0),
+      dict(seconds=1.18, p=1.02, w=0.88, b=1.18, c=1.06, ticks=[0.14, 0.28, 0.42, 0.58, 0.74, 0.92], dust=1.1),
+      dict(seconds=0.82, p=1.01, w=1.04, b=0.95, c=0.98, ticks=[0.15, 0.30], dust=0.8),
+      dict(seconds=1.20, p=1.00, w=0.90, b=1.16, c=1.30, ticks=[0.18, 0.38, 0.60, 0.84], dust=0.7),
     ]
     for ki, s in enumerate(V):
         k = ki + 1; sec = s['seconds']; p = s['p']; w = s['w']; b = s['b']; c = s['c']
@@ -201,19 +204,14 @@ def make_wall_crack():
         src = json.load(open(os.path.join(PATCHES, 'wall_crack.json')))
         out = {kk: copy.deepcopy(vv) for kk, vv in src.items() if kk != 'layers'}
         out['seed'] = 223 + 101 * k; out['seconds'] = sec; out['layers'] = Ls
-        shape_and_write('wall_crack', k, out)
+        fit_and_write('wall_crack', k, out)
 
 def make_ram_hit():
-    # iron: steel bar + partials + strap rattle; splinter: wood crack / high wood noise / grit; weight low
     V = [
-      dict(seconds=1.95, pw=1.00, pi=1.00, w=1.00, iron=1.00, spl=1.00, gro=1.00, th=1.00),
-      dict(seconds=1.88, pw=0.86, pi=1.00, w=1.25, iron=1.55, spl=0.62, gro=0.85, th=1.45),
-      dict(seconds=1.96, pw=1.12, pi=1.00, w=0.80, iron=0.52, spl=1.60, gro=1.15, th=0.72),
-      dict(seconds=1.78, pw=0.92, pi=1.22, w=0.95, iron=1.28, spl=0.80, gro=1.35, th=1.10),
-      dict(seconds=1.94, pw=1.20, pi=0.84, w=1.05, iron=0.68, spl=1.30, gro=0.70, th=0.90),
-      dict(seconds=1.90, pw=0.80, pi=1.10, w=0.72, iron=1.10, spl=1.15, gro=1.25, th=0.68),
-      dict(seconds=1.82, pw=1.05, pi=0.90, w=1.40, iron=0.85, spl=0.72, gro=0.95, th=1.55),
-      dict(seconds=1.92, pw=0.96, pi=1.00, w=0.90, iron=0.55, spl=1.42, gro=0.80, th=0.86),
+      dict(seconds=1.90, pw=1.00, pi=1.00, w=1.22, iron=1.42, spl=0.76, gro=0.90, th=1.15, lufs=-16.6),
+      dict(seconds=1.96, pw=1.02, pi=0.98, w=0.80, iron=0.62, spl=1.42, gro=1.10, th=0.80),
+      dict(seconds=1.80, pw=0.98, pi=1.01, w=1.28, iron=0.56, spl=0.70, gro=1.40, th=1.28),
+      dict(seconds=1.94, pw=1.01, pi=0.99, w=0.78, iron=1.45, spl=1.38, gro=0.68, th=0.78, lufs=-16.35),
     ]
     for ki, s in enumerate(V):
         k = ki + 1; sec = s['seconds']; pw = s['pw']; pi = s['pi']; w = s['w']; iron = s['iron']; spl = s['spl']; gro = s['gro']; th = s['th']
@@ -234,29 +232,26 @@ def make_ram_hit():
             L(0.18, r(0.3 * w * 0.8), 0.0, noise(r(210 * pw), r(1100 * (0.8 + 0.2 * spl)), 0.36, 0.05, 1), dur=min(dur - 0.18, 1.4)),
             L(0.52, r(0.24 * spl), 0.0, grit(160, 0.009, 0.8, 0.16, 0.5), laws={"dirt": 0.18}, dur=min(dur - 0.52, 0.85)),
         ]
-        # splinter extras: quick sharp wood-tear noise after the blow
-        if spl > 1.0:
+        if spl > 1.05:
             Ls.append(L(0.03, r(0.42 * (spl - 0.75)), 0.1, noise(780, r(3200 * spl ** 0.4), 0.008, 0.0005, 2), dur=0.22))
             Ls.append(L(0.09, r(0.26 * (spl - 0.75)), -0.1, noise(1000, 2800, 0.005, 0.0004, 2), dur=0.14))
-        # more iron: extra steel partials higher up and a second rattle
-        if iron > 1.0:
+        if iron > 1.05:
             Ls.append(L(0.01, r(0.55 * (iron - 0.75)), 0.12, partials([(r(2140 * pi), .7, .03), (r(2860 * pi), .5, .02), (r(3650 * pi), .35, .014)]), dur=0.3))
             Ls.append(L(0.06, r(0.4 * (iron - 0.75)), 0.1, noise(1200, 5200, 0.03, 0.003, 2, gate_hz=47, gate=0.5), dur=0.4))
+        if iron > 1.2:
+            Ls.append(L(0.0, r(0.34 * (iron - 0.9)), 0.08, noise(1100, 5200, 0.006, 0.0004, 2), dur=0.12))
         src = json.load(open(os.path.join(PATCHES, 'ram_hit.json')))
         out = {kk: copy.deepcopy(vv) for kk, vv in src.items() if kk != 'layers'}
         out['seed'] = 227 + 101 * k; out['seconds'] = sec; out['layers'] = Ls
-        shape_and_write('ram_hit', k, out)
+        if 'lufs' in s: out['lufs'] = s['lufs']
+        fit_and_write('ram_hit', k, out)
 
 def make_ladder_set():
     V = [
-      dict(seconds=1.25, p=1.00, w=1.00, b=1.00, sc=1.00, bounces=[(0.17, 0.52, 282), (0.29, 0.34, 300)], settle=0.76),
-      dict(seconds=1.02, p=1.24, w=1.38, b=0.70, sc=0.72, bounces=[(0.13, 0.56, 322)], settle=0.70),
-      dict(seconds=1.50, p=0.82, w=0.68, b=1.45, sc=1.30, bounces=[(0.14, 0.50, 244), (0.25, 0.38, 262), (0.37, 0.26, 276), (0.50, 0.16, 288)], settle=0.96),
-      dict(seconds=1.36, p=1.08, w=0.88, b=1.18, sc=1.15, bounces=[(0.19, 0.44, 300), (0.36, 0.30, 318), (0.52, 0.18, 334)], settle=0.84),
-      dict(seconds=0.98, p=0.90, w=1.42, b=0.64, sc=0.80, bounces=[(0.15, 0.60, 252)], settle=0.62),
-      dict(seconds=1.44, p=1.15, w=0.74, b=1.28, sc=1.22, bounces=[(0.12, 0.46, 312), (0.40, 0.28, 336)], settle=0.96),
-      dict(seconds=1.12, p=0.78, w=1.15, b=0.92, sc=0.60, bounces=[(0.16, 0.50, 226), (0.28, 0.30, 244), (0.41, 0.18, 256)], settle=0.74),
-      dict(seconds=1.46, p=1.04, w=1.05, b=1.22, sc=0.92, bounces=[(0.21, 0.42, 292), (0.38, 0.32, 310), (0.56, 0.20, 326), (0.72, 0.12, 340)], settle=0.98),
+      dict(seconds=1.02, p=1.00, w=1.24, b=0.82, sc=0.75, bounces=[(0.13, 0.56, 280)], settle=0.70),
+      dict(seconds=1.50, p=0.99, w=0.80, b=1.28, sc=1.15, bounces=[(0.14, 0.50, 270), (0.25, 0.38, 278), (0.37, 0.26, 284), (0.50, 0.16, 290)], settle=0.96),
+      dict(seconds=1.32, p=1.01, w=1.16, b=1.18, sc=0.65, bounces=[(0.19, 0.44, 282), (0.36, 0.30, 288), (0.52, 0.18, 294)], settle=0.84),
+      dict(seconds=1.08, p=1.05, w=0.50, b=0.55, sc=2.20, bounces=[(0.13, 0.52, 282), (0.24, 0.32, 290)], settle=0.68),
     ]
     for ki, s in enumerate(V):
         k = ki + 1; sec = s['seconds']; p = s['p']; w = s['w']; b = s['b']; sc = s['sc']
@@ -273,7 +268,6 @@ def make_ladder_set():
             Ls.append(L(t, r(g), pan, strike(0.52 - 0.01 * j, 2.0, 1.2), modes('bar', 'wood', hz, 0.38, 16, 2.3), dur=0.35))
             Ls.append(L(t, r(g * 0.88 * b), pan, noise(r(620 * (0.85 + 0.15 * b)), r(min(2800 * b ** 0.4, 7000)), 0.014, 0.0008, 2), dur=0.18))
             Ls.append(L(t, r(g * 0.42 * w), pan, thump(r(hz * 0.5), 0.6, 0.04, 0.002)))
-        # scrape and settle
         t_sc = min(0.26, s['bounces'][-1][0] + 0.02)
         Ls.append(L(r(t_sc), r(0.42 * sc), -0.06, rub(0.52, r(560 * p), r(250 * p), slip=88, slip_depth=0.62, q=0.3, attack=0.035), dur=min(sec * 0.85, 1.0)))
         Ls.append(L(r(t_sc + 0.02), r(0.36 * sc * b), -0.04, grit(150, 0.006, 0.85, 0.2, 0.5), laws={"dirt": 0.2}, dur=min(sec * 0.7, 0.85)))
@@ -282,35 +276,22 @@ def make_ladder_set():
         src = json.load(open(os.path.join(PATCHES, 'ladder_set.json')))
         out = {kk: copy.deepcopy(vv) for kk, vv in src.items() if kk != 'layers'}
         out['seed'] = 229 + 101 * k; out['seconds'] = sec; out['layers'] = Ls
-        shape_and_write('ladder_set', k, out)
+        fit_and_write('ladder_set', k, out)
 
 def make_ladder_fall():
-    # landings: (time, gain, hz, pan, flesh gain)
     V = [
-      dict(seconds=1.50, p=1.00, w=1.00, b=1.00, sc=1.00,
-           land=[(0.12, 1.0, 172, 0.0, 0.36), (0.34, 0.82, 194, 0.14, 0.30), (0.52, 0.56, 212, -0.12, 0.0)],
-           clack=[(0.24, 0.58, 286, 0.10), (0.42, 0.55, 318, 0.20), (0.68, 0.46, 248, -0.18)]),
-      dict(seconds=1.22, p=1.24, w=1.36, b=0.68, sc=0.75,
-           land=[(0.09, 1.0, 214, 0.0, 0.40), (0.28, 0.70, 238, 0.18, 0.26)],
-           clack=[(0.18, 0.52, 350, 0.14), (0.44, 0.40, 306, -0.16)]),
-      dict(seconds=1.82, p=0.82, w=0.68, b=1.45, sc=1.25,
-           land=[(0.14, 0.92, 142, 0.0, 0.32), (0.36, 1.0, 158, -0.16, 0.42), (0.60, 0.78, 174, 0.16, 0.30), (0.86, 0.54, 188, -0.12, 0.0)],
-           clack=[(0.25, 0.56, 236, 0.12), (0.47, 0.52, 262, -0.2), (0.72, 0.48, 288, 0.18), (0.98, 0.42, 252, -0.1), (1.16, 0.34, 302, 0.08)]),
-      dict(seconds=1.64, p=1.08, w=0.86, b=1.18, sc=1.12,
-           land=[(0.11, 1.0, 186, 0.0, 0.34), (0.30, 0.74, 208, 0.14, 0.28), (0.55, 0.88, 172, -0.18, 0.24), (0.74, 0.50, 228, 0.1, 0.0)],
-           clack=[(0.21, 0.60, 310, 0.16), (0.43, 0.54, 274, -0.14), (0.66, 0.50, 342, 0.2), (0.9, 0.38, 296, -0.12)]),
-      dict(seconds=1.16, p=0.90, w=1.40, b=0.62, sc=0.85,
-           land=[(0.10, 1.0, 154, 0.0, 0.42), (0.31, 0.62, 176, 0.16, 0.22)],
-           clack=[(0.22, 0.48, 256, 0.1), (0.46, 0.36, 288, -0.16)]),
-      dict(seconds=1.74, p=1.16, w=0.74, b=1.30, sc=1.20,
-           land=[(0.08, 0.95, 200, 0.0, 0.30), (0.26, 0.80, 222, 0.16, 0.36), (0.48, 0.64, 190, -0.14, 0.22), (0.70, 0.48, 244, 0.1, 0.0)],
-           clack=[(0.18, 0.58, 334, 0.12), (0.38, 0.50, 296, -0.2), (0.60, 0.46, 366, 0.18), (0.84, 0.40, 318, -0.1)]),
-      dict(seconds=1.38, p=0.78, w=1.06, b=0.94, sc=0.62,
-           land=[(0.13, 0.90, 134, 0.0, 0.34), (0.38, 1.0, 150, -0.14, 0.32), (0.60, 0.56, 164, 0.16, 0.0)],
-           clack=[(0.26, 0.54, 222, 0.1), (0.50, 0.48, 254, -0.18), (0.78, 0.40, 206, 0.14)]),
-      dict(seconds=1.86, p=1.04, w=1.04, b=1.22, sc=0.95,
-           land=[(0.15, 1.0, 178, 0.0, 0.38), (0.40, 0.70, 196, 0.16, 0.26), (0.66, 0.58, 214, -0.16, 0.0)],
-           clack=[(0.27, 0.56, 296, 0.12), (0.52, 0.52, 330, 0.2), (0.80, 0.46, 260, -0.18), (1.04, 0.38, 310, 0.1)]),
+        dict(seconds=1.26, p=1.00, w=1.32, b=0.77, sc=0.66,
+             land=[(0.09, 1.0, 176, 0.0, 0.36), (0.28, 0.72, 196, 0.16, 0.26)],
+             clack=[(0.18, 0.52, 288, 0.12), (0.44, 0.40, 250, -0.16)]),
+        dict(seconds=1.82, p=0.99, w=0.68, b=1.38, sc=1.22,
+             land=[(0.14, 0.92, 166, 0.0, 0.32), (0.36, 1.0, 174, -0.16, 0.40), (0.60, 0.78, 182, 0.16, 0.30), (0.86, 0.54, 190, -0.12, 0.0)],
+             clack=[(0.25, 0.54, 260, 0.12), (0.47, 0.50, 276, -0.2), (0.72, 0.46, 290, 0.18), (0.98, 0.40, 270, -0.1), (1.16, 0.32, 300, 0.08)]),
+        dict(seconds=1.62, p=1.01, w=1.28, b=1.26, sc=0.52,
+             land=[(0.11, 1.0, 170, 0.0, 0.34), (0.34, 0.78, 184, 0.14, 0.28), (0.62, 0.58, 192, -0.18, 0.0)],
+             clack=[(0.22, 0.56, 292, 0.16), (0.48, 0.52, 274, -0.14), (0.86, 0.40, 286, -0.12)]),
+        dict(seconds=1.22, p=0.99, w=0.66, b=0.75, sc=1.55,
+             land=[(0.13, 0.90, 162, 0.0, 0.34), (0.38, 1.0, 174, -0.14, 0.32), (0.60, 0.56, 182, 0.16, 0.0)],
+             clack=[(0.26, 0.52, 256, 0.1), (0.50, 0.46, 272, -0.18), (0.78, 0.38, 248, 0.14)]),
     ]
     for ki, s in enumerate(V):
         k = ki + 1; sec = s['seconds']; p = s['p']; w = s['w']; b = s['b']; sc = s['sc']
@@ -334,26 +315,18 @@ def make_ladder_fall():
         src = json.load(open(os.path.join(PATCHES, 'ladder_fall.json')))
         out = {kk: copy.deepcopy(vv) for kk, vv in src.items() if kk != 'layers'}
         out['seed'] = 233 + 101 * k; out['seconds'] = sec; out['layers'] = Ls
-        shape_and_write('ladder_fall', k, out)
+        fit_and_write('ladder_fall', k, out)
 
 def make_tower_bridge():
     V = [
-      dict(seconds=1.40, ts=0.36, p=1.00, w=1.00, b=1.00, ch=1.00, sl=1.00,
-           links=[(0.055, 0.40), (0.11, 0.34), (0.17, 0.30), (0.23, 0.26)]),
-      dict(seconds=1.26, ts=0.28, p=1.22, w=1.38, b=0.68, ch=0.75, sl=1.15,
-           links=[(0.05, 0.44), (0.11, 0.36), (0.17, 0.30)]),
-      dict(seconds=1.72, ts=0.50, p=0.84, w=0.68, b=1.42, ch=1.35, sl=0.90,
+      dict(seconds=1.28, ts=0.28, p=1.00, w=1.26, b=0.80, ch=0.75, sl=1.10,
+           links=[(0.05, 0.42), (0.11, 0.34), (0.17, 0.28)]),
+      dict(seconds=1.72, ts=0.50, p=0.99, w=0.88, b=1.26, ch=1.20, sl=0.90,
            links=[(0.05, 0.38), (0.11, 0.34), (0.18, 0.30), (0.26, 0.28), (0.34, 0.24), (0.42, 0.20)]),
-      dict(seconds=1.54, ts=0.42, p=1.08, w=0.88, b=1.18, ch=1.10, sl=0.92,
+      dict(seconds=1.55, ts=0.42, p=1.01, w=1.28, b=1.24, ch=1.42, sl=0.86,
            links=[(0.06, 0.42), (0.13, 0.34), (0.21, 0.30), (0.30, 0.24), (0.36, 0.20)]),
-      dict(seconds=1.18, ts=0.24, p=0.90, w=1.42, b=0.62, ch=0.85, sl=1.20,
+      dict(seconds=1.20, ts=0.24, p=0.99, w=0.86, b=0.84, ch=1.35, sl=1.05,
            links=[(0.04, 0.40), (0.10, 0.32), (0.17, 0.26)]),
-      dict(seconds=1.64, ts=0.46, p=1.14, w=0.74, b=1.30, ch=1.55, sl=0.78,
-           links=[(0.05, 0.42), (0.11, 0.36), (0.18, 0.32), (0.25, 0.28), (0.32, 0.24), (0.39, 0.20)]),
-      dict(seconds=1.34, ts=0.32, p=0.78, w=1.06, b=0.92, ch=0.65, sl=1.00,
-           links=[(0.06, 0.40), (0.14, 0.32), (0.22, 0.26), (0.28, 0.22)]),
-      dict(seconds=1.50, ts=0.40, p=1.04, w=1.05, b=1.22, ch=0.92, sl=0.68,
-           links=[(0.05, 0.40), (0.12, 0.34), (0.20, 0.28), (0.28, 0.24), (0.35, 0.20)]),
     ]
     for ki, s in enumerate(V):
         k = ki + 1; sec = s['seconds']; ts = s['ts']; p = s['p']; w = s['w']; b = s['b']; ch = s['ch']; sl = s['sl']
@@ -366,7 +339,6 @@ def make_tower_bridge():
             pan = 0.06 if jj % 2 == 0 else -0.05
             Ls.append(L(t, r(g * ch * b), pan, noise(r(1400 * (0.85 + 0.15 * b)), r(min(5600 * b ** 0.35, 9000)), 0.008, 0.0004, 2), dur=0.06))
             Ls.append(L(t, r(g * ch * 0.6), pan, partials([(r((640 + 90 * (t * 100 % 3)) * p), .9, .04), (r(1080 * p), .6, .03)]), dur=0.1))
-        # air as the bridge swings down: ends just before the slam
         w0 = max(0.05, ts - 0.36)
         Ls.append(L(r(w0), r(0.34 * (0.6 + 0.4 * ch)), 0.0, whoosh(r(ts - 0.05), 0.14, r(100 * p), r(360 * p), q=0.48), dur=min(0.55, ts + 0.05)))
         Ls.append(L(ts, r(0.95 * sl * (0.72 + 0.28 * w)), 0.0, strike(0.5, 3.0, 5.6), modes('plate', 'wood', r(96 * p), 1.05, 28, 1.65)))
@@ -380,7 +352,7 @@ def make_tower_bridge():
         src = json.load(open(os.path.join(PATCHES, 'tower_bridge.json')))
         out = {kk: copy.deepcopy(vv) for kk, vv in src.items() if kk != 'layers'}
         out['seed'] = 241 + 101 * k; out['seconds'] = sec; out['layers'] = Ls
-        shape_and_write('tower_bridge', k, out)
+        fit_and_write('tower_bridge', k, out)
 
 if __name__ == '__main__':
     which = sys.argv[1:] or ['wall_fall', 'wall_crack', 'ram_hit', 'ladder_set', 'ladder_fall', 'tower_bridge']

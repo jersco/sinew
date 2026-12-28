@@ -52,7 +52,7 @@ def add_shapers(p, sub_gain=0.01, air_gain=0.004):
                         "exciter": {"type": "noise", "lo": 8500.0, "hi": 16000.0, "order": 2, "attack": 0.004, "tau": 0.025}})
     return p
 
-def optimize(canon_patch, variants, target_c=2.45, target_v=3.45, iters=6, tag='o', verbose=True, bounds=(0.3, 3.2)):
+def optimize(canon_patch, variants, target_c=2.45, target_v=3.45, iters=12, tag='o', verbose=True, bounds=(0.15, 6.0)):
     """variants: list of patch dicts (4). Returns (optimized patches, band vectors, pair matrix)."""
     canon_bands = bands_of_patch(canon_patch, tag + '_canon')
     vs = []
@@ -132,12 +132,14 @@ def optimize(canon_patch, variants, target_c=2.45, target_v=3.45, iters=6, tag='
             step = -np.linalg.solve(A, Jr.T @ r)
             # trust region
             mx = np.max(np.abs(step))
-            if mx > 0.5: step *= 0.5 / mx
+            if mx > 1.0: step *= 1.0 / mx
             # apply
             old = [v['mult'].copy() for v in vs]
             for i, v in enumerate(vs):
                 s = step[offs[i]:offs[i + 1]]
-                v['mult'] = np.clip(v['mult'] * np.exp(s), bounds[0], bounds[1])
+                nm = np.clip(v['mult'] * np.exp(s), bounds[0], bounds[1])
+                nm = nm / np.exp(np.mean(np.log(nm)))
+                v['mult'] = nm
             nds = eval_all(vs)
             nr = residuals(nds)
             nE = float(np.sum(nr * nr))
@@ -146,7 +148,7 @@ def optimize(canon_patch, variants, target_c=2.45, target_v=3.45, iters=6, tag='
                 break
             for i, v in enumerate(vs):
                 v['mult'] = old[i]
-            lam = min(lam * 4.0, 50.0)
+            lam = min(lam * 4.0, 200.0)
         if verbose:
             print(f'  [{tag}] outer {outer} E {E:.3f} max res {np.max(np.abs(r)):.2f} lam {lam:.3g} ok {accepted}')
         if not accepted: break

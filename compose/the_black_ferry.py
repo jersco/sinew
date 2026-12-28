@@ -1,32 +1,36 @@
 """The Black Ferry: the dead row themselves over. No words: low men hum, open into a dark choir, and grunt at the oars.
-B flat minor (written in D), 12/8 (a beat here is a third of a stroke), about 82 strokes a minute. python3 the_black_ferry.py OUT.wav CAPTURE_CLI ENS_CLI TMP      (OUT '-' only checks the notes)
-Strokes (4 bars) | one man hums (8) | all hum (8) | the choir opens (8) | drums and grunts (4) | the tune, dirty (8) | tune and choir at once (8) | the last chord (3) | one man (4)."""
+B minor with a flat second (written in D: the chord of E flat falls home), eighths in 3+3+2, a limping stroke. python3 the_black_ferry.py OUT.wav CAPTURE_CLI ENS_CLI TMP      (OUT '-' only checks the notes)
+The seed: three uneven steps (3 3 2), then a drop of a fourth. The choir sings the same drop higher. (The first tune, in old/, was Row Your Boat in minor.)
+Strokes (4 bars) | one man calls, the gang answers (8) | all hum (8) | the choir opens (8) | drums and grunts (4) | the tune, dirty (8) | tune and choir at once (8) | the last chord (4) | one man (4)."""
 from tavern import *; from throats import gang,grunts,dirt
-rng=np.random.default_rng(13); at=tempo_map([(0,236),(144,244),(336,250),(384,256),(576,262),(600,236),(612,200),(624,206),(660,196)],.003); B=12; DOWN=-4
-I0,V1,V2,C1,BR,V3,C2,LAST,OUT,END=[B*b for b in(0,4,12,20,28,32,40,48,51,55)]
-VERSE='D3!:6 D3:3 E3:3 | F3!:5 E3:1 D3:5.4 -:.6 | F3!:6 F3:3 G3:3 | G3!:5 F3:1 E3:5.4 -:.6 | A3!:6 A3:3 G3:3 | F3!:5 G3:1 A3:5.4 -:.6 | G3!:4 F3:2 E3:4 C3:2 | D3!:10 -:2'
-CHOIR='A3!:12 | Bb3!:6 D4:6 | C4!:9 Bb3:3 | G3!:10.6 -:1.4 | A3!:6 D4:6 | C4!:6 A3:6 | G3!:4 F3:2 E3:6 | D3!:10.6 -:1.4'
-UNDER='D3!:12 | F3!:12 | F3!:12 | C3!:10.6 -:1.4 | D3!:6 F3:6 | F3!:12 | C3!:12 | D3!:10.6 -:1.4'
-END1,END2='C4!:14 Bb3:6 A3:10 | D3!:22','G3!:14 F3:6 E3:10 | D3!:22'; T=lambda t,u,v: tune(t,u,v,DOWN)
-CH='D Bb F C D F C D'.split(); BASS=dict(D=38,Bb=34,F=41,C=36); ROOT=dict(D=38,Bb=46,F=41,C=36)
+rng=np.random.default_rng(13); B=8; DOWN=-3
+I0,V1,V2,C1,BR,V3,C2,LAST,OUT,END=[B*b for b in(0,4,12,20,28,32,40,48,52,57)]
+at=tempo_map([(0,146),(V2,150),(C1,154),(BR,160),(V3,160),(C2,164),(LAST,150),(LAST+12,128),(OUT,132),(END,118)],.003)
+CALL1,ANS1,CALL2,ANS2='D3!:3 F3:3 E3:2 | D3!:3 A2:4.4 -:.6','D3!:3 F3:3 G3:2 | A3!:3 G3:4.4 -:.6','Bb3!:3 A3:3 G3:2 | A3!:3 F3:4.4 -:.6','G3!:3 Eb3:3 C3:2 | D3!:7.2 -:.8'
+VERSE=' | '.join((CALL1,ANS1,CALL2,ANS2))
+CHOIR='D4!:6 Eb4:2 | D4!:3 A3:4.4 -:.6 | C4!:6 D4:2 | C4!:3 G3:4.4 -:.6 | D4!:3 F4:3 Eb4:2 | D4!:7.4 -:.6 | Bb3!:6 C4:2 | D4!:7.2 -:.8'
+UNDER='F3!:8 | F3!:3 E3:4.4 -:.6 | F3!:8 | F3!:3 E3:4.4 -:.6 | F3!:6 G3:2 | F3!:7.4 -:.6 | G3!:8 | A3!:7.2 -:.8'
+END1,END2='Eb4!:6 C4:6 | D4!:20','G3!:12 | A3!:20'; T=lambda t,u,v: tune(t,u,v,DOWN)
+CH=[(0,8,'D'),(8,3,'D'),(11,5,'A'),(16,8,'F'),(24,3,'F'),(27,5,'C'),(32,3,'Bb'),(35,3,'F'),(38,2,'Eb'),(40,8,'D'),(48,6,'Eb'),(54,2,'C'),(56,8,'D')]; BASS=dict(D=38,A=33,F=41,C=36,Bb=34,Eb=39); ROOT=dict(D=38,A=45,F=41,C=36,Bb=46,Eb=39)
 def mouth(line,*pts): b,o=zip(*pts); return [(a,l,p,v,float(np.interp(a,b,o))) for a,l,p,v in line]                # 0 hum, 1 oh, 2 ah
-one=mouth(T(VERSE,V1,.8),(V1,.16),(V1+48,.2),(V1+72,.55),(V2,.2))+mouth(T('G3!:5 F3:2 E3:5 C3:2 D3:20',OUT+1,.66),(OUT,.5),(OUT+14,.16))
-hum=[(I0+24,10.6,38+12+DOWN,.55,.15),(I0+36,10.6,38+12+DOWN,.62,.15)]+mouth(T(VERSE,V2,.76),(V2,.22),(V2+40,.35),(V2+72,.95),(V2+96,1.))
-tun=mouth(T(VERSE,V3,.84),(V3,.8),(V3+60,1.3),(C2,1.1))+mouth(T(VERSE,C2,.74),(C2,.9),(LAST,.9)); AH=((0,1.),(12,1.),(18,1.7),(36,1.4),(60,1.8),(72,1.5),(95,1.))
-top=[n for s,v in((C1,.84),(C2,.95)) for n in mouth(T(CHOIR,s,v),*[(s+a,o) for a,o in AH])]+mouth(T(END1,LAST,.98),(LAST,1.9),(LAST+30,1.))
-und=[n for s,v in((C1,.7),(C2,.8)) for n in mouth(T(UNDER,s,v),(s,1.),(s+96,1.))]+mouth(T(END2,LAST,.85),(LAST,1.3),(LAST+30,1.))
-bas=[(s+B*i,11.4,ROOT[c]+DOWN,v,.9) for s,v in((C1,.8),(C2,.9)) for i,c in enumerate(CH)]+[(LAST,14,36+DOWN,.9,1.),(LAST+14,30,38+DOWN,.95,1.)]
-thr=[(BR,47,38+DOWN,.8,1.)]+[(V3+24*i,23,(38,41,38,36)[i]+DOWN,.7,.9) for i in range(4)]
-hoh=[(BR+q,p+DOWN+2,v) for q,p,v in((0,53,1.),(6,53,1.),(12,53,.9),(15,53,.9),(18,50,1.05),(24,53,1.),(30,53,1.),(36,53,.95),(39,53,.95),(42,50,1.1))]+[(b*B+q,52+DOWN,v) for b in range(32,40) for q,v in((0,.62),(6,.5))]+[(LAST,50+DOWN,1.)]
-bars=[(s+B*i,c,k) for s,k in((V1,0),(V2,1),(C1,2),(V3,2),(C2,3)) for i,c in enumerate(CH)]
-low=[(I0,V1,38,.4),(I0,V1,45,.28)]+[(s,B,BASS[c]+d,(.36,.5,.62,.74)[k]-(.1 if d else 0)) for s,c,k in bars for d in((0,7) if k else (0,))]+[(BR,48,38,.5),(BR,48,45,.36),(LAST,14,36,.75),(LAST+14,36,38,.62),(LAST+14,36,45,.4)]
-ost=[(s+3*q+o,l,BASS[c]+12+(7 if (q,o)==(3,2) else 0),.5+.12*(q==0)+.1*(k==3)+.02*q) for s,c,k in bars if s>=V3 for q in range(4) for o,l in((0,1.6),(2,.8))]
+one=mouth(T(CALL1,V1,.8)+T(CALL2,V1+32,.86),(V1,.16),(V1+48,.4))+mouth(T('D3!:3 F3:3 E3:2 | D3!:3 A2:5 | C3:4 Eb3:4 | D3:12',OUT+2,.95),(OUT,.5),(OUT+20,.16))
+hum=[(I0+16,7.4,50+DOWN,.55,.15),(I0+24,7.4,50+DOWN,.62,.15)]+mouth(T(ANS1,V1+16,.6)+T(ANS2,V1+48,.66),(V1,.18),(V2,.22))+mouth(T(VERSE,V2,.76),(V2,.22),(V2+24,.35),(V2+44,.95),(V2+64,1.))
+tun=mouth(T(VERSE,V3,.84),(V3,.8),(V3+40,1.3),(C2,1.1))+mouth(T(VERSE,C2,.74),(C2,.9),(LAST,.9)); AH=((0,1.),(6,1.),(8,1.7),(24,1.3),(35,1.9),(48,1.4),(63,1.1))
+top=[n for s,v in((C1,.84),(C2,.95)) for n in mouth(T(CHOIR,s,v),*[(s+a,o) for a,o in AH])]+mouth(T(END1,LAST,.98),(LAST,1.9),(LAST+26,1.))
+und=[n for s,v in((C1,.7),(C2,.8)) for n in mouth(T(UNDER,s,v),(s,1.),(s+64,1.))]+mouth(T(END2,LAST,.85),(LAST,1.3),(LAST+26,1.))
+bas=[(s+a,l-.35,ROOT[c]+DOWN,v,.9) for s,v in((C1,.8),(C2,.9)) for a,l,c in CH]+[(LAST,6,39+DOWN,.9,1.),(LAST+6,6,36+DOWN,.9,1.),(LAST+12,20,38+DOWN,.95,1.)]
+thr=[(BR,31,38+DOWN,.8,1.)]+[(V3+a,l-.5,p+DOWN,.7,.9) for a,l,p in((0,16,38),(16,16,41),(32,16,38),(48,8,39),(56,8,38))]
+HIT=(0,3,6,8,16,19,22,24,27,30); hoh=[(BR+q,(53,53,54,50,53,53,54,50,53,55)[i]+DOWN+2,(1.,.9,1.,1.1,1.,.9,1.,1.05,.95,1.1)[i]) for i,q in enumerate(HIT)]+[(b*B+q,52+DOWN,v) for b in range(32,48) for q,v in((0,.62),(6,.5))]+[(LAST,51+DOWN,1.),(LAST+12,50+DOWN,1.)]
+bars=[(s+a,l,c,k) for s,k in((V1,0),(V2,1),(C1,2),(V3,2),(C2,3)) for a,l,c in CH]
+low=[(I0,V1,38,.4),(I0,V1,45,.28)]+[(s,l,BASS[c]+d,(.36,.5,.62,.74)[k]-(.1 if d else 0)) for s,l,c,k in bars for d in((0,7) if k else (0,))]+[(BR,32,38,.5),(BR,32,45,.36),(LAST,6,39,.75),(LAST+6,6,36,.75),(LAST+12,28,38,.62),(LAST+12,28,45,.4)]
+chord=lambda u,s: next(c for a,l,c in CH if s+a<=u<s+a+l)
+ost=[(s+B*b+q,l,BASS[chord(s+B*b+q,s)]+(24 if BASS[chord(s+B*b+q,s)]<36 else 12)+(7 if q==5 else 0),.5+.12*(q in(0,3,6))+.1*(s==C2)+.015*q) for s in(V3,C2) for b in range(8) for q,l in((0,1.6),(2,.8),(3,1.6),(5,.8),(6,.8),(7,.8))]
 horn=[(a,l,p-12-DOWN,.55+.3*(a>=C2)) for a,l,p,v,o in top]
 full=[b*B for b in range(12,28)]+[b*B for b in range(32,48)]
-boom=[(b*B,3,38,.62) for b in range(12)]+[(b*B+6,2,38,.34) for b in range(2,12)]+[(b+q,2,38,v) for b in full for q,v in((0,.86),(6,.62),(9,.4),(11,.44))]+[(BR+q,2,38,v) for q,v in((0,.95),(6,.95),(12,.9),(15,.85),(18,.95),(24,.95),(30,.95),(36,.9),(39,.9),(42,.95))]+[(C1-3+k*.5,.5,38,.4+.07*k) for k in range(6)]+[(C2-6+k*.5,.5,38,.34+.05*k) for k in range(12)]+[(LAST,3,38,.95),(LAST+6,2,38,.7),(LAST+14,4,38,1.)]
-slam=[(b*B,2,2,.55) for b in range(4)]+[(b*B,2,2,.4) for b in range(4,12)]+[(b,2,2,.85 if b<C1 else 1.) for b in full]+[(b+6,1,1,.5) for b in full]+[(BR+q,2,2,1.) for q in(0,6,12,18,24,30,42)]+[(LAST,2,2,1.),(LAST+14,2,2,1.1)]
-feet=[(b+q,v) for b in full for q,v in((3,.8),(9,.9))]+[(BR+q,1.) for q in(3,9,21,27,33)]+[(b*B+6,.4) for b in range(4,12)]
-bell=[(u,20,50+DOWN,v) for u,v in((I0,.45),(C1,.6),(BR,.4),(C2,.7),(LAST+14,.6),(OUT+30,.35))]
+boom=[(b*B,3,38,.62) for b in range(12)]+[(b*B+3,2,38,.32) for b in range(2,12)]+[(b+q,2,38,v) for b in full for q,v in((0,.88),(3,.58),(6,.68),(7,.4))]+[(BR+q,2,38,.95) for q in HIT]+[(C1-3+k*.5,.5,38,.4+.07*k) for k in range(6)]+[(C2-1.5+k*.5,.5,38,.6+.1*k) for k in range(3)]+[(LAST,3,38,.95),(LAST+6,2,38,.8),(LAST+12,4,38,1.)]
+slam=[(b*B,2,2,.55) for b in range(4)]+[(b*B,2,2,.4) for b in range(4,12)]+[(b,2,2,.85 if b<C1 else 1.) for b in full]+[(b+6,1,1,.5) for b in full]+[(BR+q,2,2,1.) for q in(0,6,8,16,22,24,30)]+[(LAST,2,2,1.),(LAST+6,2,2,.8),(LAST+12,2,2,1.1)]
+feet=[(b+q,v) for b in full for q,v in((3,.8),(6,.9))]+[(BR+q,1.) for q in(3,11,19,27)]+[(b*B+3,.4) for b in range(4,12)]
+bell=[(u,14,50+DOWN,v) for u,v in((I0,.45),(C1,.6),(BR,.4),(C2,.7),(LAST+12,.6),(OUT+24,.35))]
 s=lambda v,loose=.006: seconds(v,at,rng,loose); dn=lambda v:[(a,l,p+DOWN,q) for a,l,p,q in v]; four=lambda v:[n[:4] for n in v]
 P=dict(one=s(four(one),0),hum=s(four(hum),0),tun=s(four(tun),0),top=s(four(top),0),und=s(four(und),0),bas=s(four(bas),0),low=s(dn(low),0),ost=s(dn(ost),.004),horn=s(dn(horn),0),bell=s(bell,0))
 NAMED=dict(strokes=I0,one=V1,all=V2,choir=C1,grunts=BR,dirty=V3,both=C2,last=LAST,alone=OUT,end=END)

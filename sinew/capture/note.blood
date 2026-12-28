@@ -10,16 +10,23 @@ pub struct NoteGuess { pub root: f64, pub family: str, pub pitch_sure: f32, pub 
 const NOTE_T: f64 = 1.0
 const NOTE_HSIG: f64 = 0.03
 const NOTE_HREF: f64 = 4.0
+const NOTE_ONE_HZ: f64 = 4500.0
+const NOTE_ONE_CLUSTER: f64 = 0.04
+const NOTE_ONE_MIN_MODES: u64 = 8
+const NOTE_ONE_REL_SHARE: f64 = 0.42
+// -2 dB as a loudness ratio: the relaxed one-tone cluster only needs the next mode 2 dB down
+const NOTE_ONE_REL_NEXT: f64 = 0.630957344480193
 
 fn eval_family(name: str, hz: [f64], w: [f64], tot: f64, ratios: [f64], priors: [f64],
                tol: f64, minr: u64, sigmin: u64, sigshare: f64, is_harmonic: bool,
-               accept: f64) -> (f64, f64, str, f64) {
+               accept: f64) -> (f64, f64, str, f64, f64) {
     let n = hz.len()
     let nr = ratios.len()
     let mut_best_score: f64 = 0.0
     let mut_best_f: f64 = 0.0
     let mut_best_fam: str = ""
-    if n == 0 || nr == 0 || tot <= 0.0 { return (mut_best_score, mut_best_f, mut_best_fam, accept) }
+    let mut_any_score: f64 = 0.0
+    if n == 0 || nr == 0 || tot <= 0.0 { return (mut_best_score, mut_best_f, mut_best_fam, accept, mut_any_score) }
     // candidates from every mode and every template ratio, sorted for stable dedup
     let cands: Vec<f64> = []
     for i in 0..n {
@@ -129,13 +136,16 @@ fn eval_family(name: str, hz: [f64], w: [f64], tot: f64, ratios: [f64], priors: 
         let sc0 = cov * (0.35 + 0.65 * pred) * (0.5 + 0.5 * qual)
         // slight preference for a specific partial family over the general harmonic one
         let sc = if is_harmonic { sc0 } else { sc0 * 1.05 }
+        // keep the best candidate even below the acceptance line: a dominant partial cluster with
+        // any structural partial-family support is weaker evidence of a real note than a full fit
+        if sc > mut_any_score { mut_any_score = sc }
         if sc >= accept && sc > mut_best_score {
             mut_best_score = sc
             mut_best_f = f
             mut_best_fam = name.clone()
         }
     }
-    (mut_best_score, mut_best_f, mut_best_fam, accept)
+    (mut_best_score, mut_best_f, mut_best_fam, accept, mut_any_score)
 }
 
 /// The heard note of a struck body from its learned modes.
@@ -169,31 +179,63 @@ pub fn analyze_note(modes: [Mode]) -> NoteGuess {
     let bf: f64 = 0.0
     let bfam: str = ""
     let bthr: f64 = 1.0
-    let (s1, f1, n1, t1) = eval_family("harmonic", h, ww, tot, r_harm, p_harm, 0.015, 2, 0, 0.0, true, 0.50)
+    let any_s: f64 = 0.0
+    let (s1, f1, n1, t1, a1) = eval_family("harmonic", h, ww, tot, r_harm, p_harm, 0.015, 2, 0, 0.0, true, 0.50)
     if s1 > bs { bs = s1; bf = f1; bfam = n1; bthr = t1 }
-    let (s2, f2, n2, t2) = eval_family("bar", h, ww, tot, [1.0, 2.756, 5.404], [1.0, 0.65, 0.4], 0.02, 3, 2, 0.03, false, 0.50)
+    if a1 > any_s { any_s = a1 }
+    let (s2, f2, n2, t2, a2) = eval_family("bar", h, ww, tot, [1.0, 2.756, 5.404], [1.0, 0.65, 0.4], 0.02, 3, 2, 0.03, false, 0.50)
     if s2 > bs { bs = s2; bf = f2; bfam = n2; bthr = t2 }
-    let (s3, f3, n3, t3) = eval_family("marimba", h, ww, tot, [1.0, 4.0, 10.0], [1.0, 0.6, 0.35], 0.02, 2, 2, 0.05, false, 0.65)
+    if a2 > any_s { any_s = a2 }
+    let (s3, f3, n3, t3, a3) = eval_family("marimba", h, ww, tot, [1.0, 4.0, 10.0], [1.0, 0.6, 0.35], 0.02, 2, 2, 0.05, false, 0.65)
     if s3 > bs { bs = s3; bf = f3; bfam = n3; bthr = t3 }
-    let (s4, f4, n4, t4) = eval_family("tubular chime", h, ww, tot, [2.0, 3.0, 4.0], [0.5, 1.0, 0.8], 0.03, 3, 3, 0.05, false, 0.30)
+    if a3 > any_s { any_s = a3 }
+    let (s4, f4, n4, t4, a4) = eval_family("tubular chime", h, ww, tot, [2.0, 3.0, 4.0], [0.5, 1.0, 0.8], 0.03, 3, 3, 0.05, false, 0.30)
     if s4 > bs { bs = s4; bf = f4; bfam = n4; bthr = t4 }
-    let (s5, f5, n5, t5) = eval_family("church bell", h, ww, tot, [0.5, 1.0, 1.2, 1.5, 2.0], [0.5, 1.0, 0.8, 0.6, 1.0], 0.02, 4, 4, 0.03, false, 0.58)
+    if a4 > any_s { any_s = a4 }
+    let (s5, f5, n5, t5, a5) = eval_family("church bell", h, ww, tot, [0.5, 1.0, 1.2, 1.5, 2.0], [0.5, 1.0, 0.8, 0.6, 1.0], 0.02, 4, 4, 0.03, false, 0.58)
     if s5 > bs { bs = s5; bf = f5; bfam = n5; bthr = t5 }
-    let (s6, f6, n6, t6) = eval_family("handbell", h, ww, tot, [1.0, 3.0], [1.0, 0.6], 0.015, 2, 2, 0.05, false, 0.50)
+    if a5 > any_s { any_s = a5 }
+    let (s6, f6, n6, t6, a6) = eval_family("handbell", h, ww, tot, [1.0, 3.0], [1.0, 0.6], 0.015, 2, 2, 0.05, false, 0.50)
     if s6 > bs { bs = s6; bf = f6; bfam = n6; bthr = t6 }
+    if a6 > any_s { any_s = a6 }
     if bs > 0.0 && bf > 0.0 {
         let span = if 1.0 - bthr > 1e-6 { 1.0 - bthr } else { 1.0 }
         let ps = clampf(0.72 + 0.23 * (bs - bthr) / span, 0.72, 0.95)
         NoteGuess { root: midi_of(bf), family: bfam, pitch_sure: ps.to_f32(), score: bs }
     } else {
-        // no family fits: keep the loudest partial and a low certainty
+        // No family fits. Look at the loudest mode and every mode within 0.04 octave of it.
         let bi: u64 = 0
         let bw: f64 = -1.0
         for i in 0..h.len() {
             if ww[i] > bw { bw = ww[i]; bi = i }
         }
-        let share = clamp01(bw / tot)
-        let ps = clampf(0.25 + 0.15 * share, 0.25, 0.45)
+        let h0 = h[bi]
+        let cw: f64 = 0.0
+        let nextw: f64 = 0.0
+        for i in 0..h.len() {
+            if (h[i] / h0).ln().abs() <= NOTE_ONE_CLUSTER * LN2 {
+                cw += ww[i]
+            } else if ww[i] > nextw {
+                nextw = ww[i]
+            }
+        }
+        let share = clamp01(cw / tot)
+        if h.len() >= NOTE_ONE_MIN_MODES && h0 < NOTE_ONE_HZ {
+            // one clear tone: the cluster holds almost all loudness and the next mode is 10 dB down
+            if share >= 0.85 && nextw <= 0.1 * bw {
+                let ps = clampf(0.72 + 0.23 * (share - 0.85) / 0.15, 0.72, 0.95)
+                return NoteGuess { root: midi_of(h0), family: "one tone", pitch_sure: ps.to_f32(), score: share }
+            }
+            // relaxed one tone: a still-dominant cluster that also has a structural partial-family
+            // candidate (even below its acceptance line), e.g. a weak harmonic ladder around it
+            if share >= NOTE_ONE_REL_SHARE && nextw <= NOTE_ONE_REL_NEXT * bw && any_s > 0.0 {
+                let ps = clampf(0.72 + 0.23 * (share - NOTE_ONE_REL_SHARE) / (1.0 - NOTE_ONE_REL_SHARE), 0.72, 0.95)
+                return NoteGuess { root: midi_of(h0), family: "one tone", pitch_sure: ps.to_f32(), score: share }
+            }
+        }
+        // no confident note: keep the loudest partial and a low certainty
+        let loud_share = clamp01(bw / tot)
+        let ps = clampf(0.25 + 0.15 * loud_share, 0.25, 0.45)
         NoteGuess { root: midi_of(h[bi]), family: "loudest partial", pitch_sure: ps.to_f32(), score: 0.0 }
     }
 }

@@ -221,6 +221,51 @@ test "heard note follows the known pitch families and pitch_sure says how sure" 
     assert gn.family == "none" && gn.pitch_sure < 0.5f32 && gn.root == 60.0
 }
 
+test "one tone keeps a clean dominant cluster and refuses a sparse dense-metal body" {
+    // strict one tone: 440/445 Hz hold almost all loudness and the next mode is far down
+    let ot: [Mode; 10] = [
+        Mode { hz: 440.0, t60: 2.0, gain: 0.40, phase: 0.0 },
+        Mode { hz: 445.0, t60: 1.8, gain: 0.16, phase: 0.0 },
+        Mode { hz: 660.0, t60: 1.0, gain: 0.010, phase: 0.0 },
+        Mode { hz: 880.0, t60: 1.0, gain: 0.010, phase: 0.0 },
+        Mode { hz: 1100.0, t60: 1.0, gain: 0.010, phase: 0.0 },
+        Mode { hz: 1320.0, t60: 1.0, gain: 0.010, phase: 0.0 },
+        Mode { hz: 1540.0, t60: 1.0, gain: 0.010, phase: 0.0 },
+        Mode { hz: 1760.0, t60: 1.0, gain: 0.010, phase: 0.0 },
+        Mode { hz: 1980.0, t60: 1.0, gain: 0.010, phase: 0.0 },
+        Mode { hz: 2200.0, t60: 1.0, gain: 0.010, phase: 0.0 },
+    ]
+    let go = analyze_note(ot)
+    assert go.family == "one tone" && go.pitch_sure > 0.85f32
+    assert cents_octave(hz(go.root), 440.0).abs() < 5.0
+    assert go.score > 0.98
+    // relaxed one tone: 220/223 hold 0.69 of loudness (next 300 is only 3.7 dB down) and a weak
+    // harmonic candidate (220 + tiny 2200) exists below acceptance
+    let rt: [Mode; 9] = [
+        Mode { hz: 220.0, t60: 2.0, gain: 0.20, phase: 0.0 },
+        Mode { hz: 223.0, t60: 2.0, gain: 0.08, phase: 0.0 },
+        Mode { hz: 300.0, t60: 2.0, gain: 0.13, phase: 0.0 },
+        Mode { hz: 2200.0, t60: 2.0, gain: 0.045, phase: 0.0 },
+        Mode { hz: 5000.0, t60: 1.0, gain: 0.003, phase: 0.0 },
+        Mode { hz: 5200.0, t60: 1.0, gain: 0.003, phase: 0.0 },
+        Mode { hz: 5400.0, t60: 1.0, gain: 0.003, phase: 0.0 },
+        Mode { hz: 5600.0, t60: 1.0, gain: 0.003, phase: 0.0 },
+        Mode { hz: 5800.0, t60: 1.0, gain: 0.003, phase: 0.0 },
+    ]
+    let gr = analyze_note(rt)
+    assert gr.family == "one tone" && gr.pitch_sure > 0.7f32 && gr.pitch_sure < 0.9f32
+    assert cents_octave(hz(gr.root), 220.0).abs() < 5.0
+    // a sparse 4-mode body (the dense tam-tam) is not enough modal evidence for one tone
+    let tt: [Mode; 4] = [
+        Mode { hz: 126.7, t60: 6.0, gain: 0.000123, phase: 0.0 },
+        Mode { hz: 128.96, t60: 61.65, gain: 0.002315, phase: 0.0 },
+        Mode { hz: 173.74, t60: 0.108, gain: 0.000626, phase: 0.0 },
+        Mode { hz: 196.98, t60: 65.46, gain: 0.000208, phase: 0.0 },
+    ]
+    let gt = analyze_note(tt)
+    assert gt.family == "loudest partial" && gt.pitch_sure < 0.5f32
+}
+
 test "a fast-decaying hit after pre-roll starts at the hit" {
     let n: u64 = (1.6f64 * 48000.0).round().to_u64()
     let x: Vec<f32> = Vec.with_capacity(n)

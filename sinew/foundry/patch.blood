@@ -94,6 +94,10 @@ pub struct PartialsCfg { pub partials: Vec<PartialSpec>, pub attack: CV, pub det
 
 pub struct ThumpCfg { pub hz: CV, pub drop: CV, pub drop_tau: CV, pub tau: CV, pub rise: CV, pub am_hz: CV, pub am_depth: CV, pub buzz_hz: CV, pub buzz_depth: CV, pub vary_pitch: CV, pub norm: bool }
 
+pub struct SquelchCfg { pub dur: CV, pub rate: CV, pub lo: CV, pub hi: CV, pub bright: CV, pub tail: CV, pub drive: CV, pub bias: CV }
+
+pub struct SprayCfg { pub count: u32, pub dur: CV, pub spread: CV, pub peak: CV, pub lo: CV, pub hi: CV, pub norm: bool }
+
 pub enum Exciter {
     Strike(StrikeCfg)
     Scrape(ScrapeCfg)
@@ -109,6 +113,8 @@ pub enum Exciter {
     Pops(PopsCfg)
     Partials(PartialsCfg)
     Thump(ThumpCfg)
+    Squelch(SquelchCfg)
+    Spray(SprayCfg)
 }
 
 pub struct ModesCfg { pub shape: Shape, pub material: Material, pub size: CV, pub hz: CV, pub modes: u32, pub damp: CV, pub bend: CV, pub bend_fall: CV }
@@ -573,6 +579,52 @@ priv fn read_thump(ms: Vec<JMember>) -> ThumpCfg fails { PatchError } {
     ThumpCfg { hz, drop, drop_tau, tau, rise, am_hz, am_depth, buzz_hz, buzz_depth, vary_pitch, norm }
 }
 
+priv fn read_squelch(ms: Vec<JMember>) -> SquelchCfg fails { PatchError } {
+    let dur = CV.const(0.4)
+    let rate = CV.const(160.0)
+    let lo = CV.const(350.0)
+    let hi = CV.const(1500.0)
+    let bright = CV.const(1.0)
+    let tail = CV.const(0.4)
+    let drive = CV.const(3.2)
+    let bias = CV.const(0.1)
+    for m in ms {
+        if m.key == "type" {
+        } else if m.key == "dur" { dur = read_cv(m.val, "squelch dur")? }
+        else if m.key == "rate" { rate = read_cv(m.val, "squelch rate")? }
+        else if m.key == "lo" { lo = read_cv(m.val, "squelch lo")? }
+        else if m.key == "hi" { hi = read_cv(m.val, "squelch hi")? }
+        else if m.key == "bright" { bright = read_cv(m.val, "squelch bright")? }
+        else if m.key == "tail" { tail = read_cv(m.val, "squelch tail")? }
+        else if m.key == "drive" { drive = read_cv(m.val, "squelch drive")? }
+        else if m.key == "bias" { bias = read_cv(m.val, "squelch bias")? }
+        else { fail p_fail(m.val, "unknown field \"${m.key}\" in exciter squelch") }
+    }
+    SquelchCfg { dur, rate, lo, hi, bright, tail, drive, bias }
+}
+
+priv fn read_spray(ms: Vec<JMember>) -> SprayCfg fails { PatchError } {
+    let count: u32 = 120
+    let dur = CV.const(0.5)
+    let spread = CV.const(0.11)
+    let peak = CV.const(0.05)
+    let lo = CV.const(1800.0)
+    let hi = CV.const(6000.0)
+    let norm = true
+    for m in ms {
+        if m.key == "type" {
+        } else if m.key == "count" { count = jint(m.val, "spray count", 0, 400)?.to_u32() }
+        else if m.key == "dur" { dur = read_cv(m.val, "spray dur")? }
+        else if m.key == "spread" { spread = read_cv(m.val, "spray spread")? }
+        else if m.key == "peak" { peak = read_cv(m.val, "spray peak")? }
+        else if m.key == "lo" { lo = read_cv(m.val, "spray lo")? }
+        else if m.key == "hi" { hi = read_cv(m.val, "spray hi")? }
+        else if m.key == "norm" { norm = jbool(m.val, "spray norm")? }
+        else { fail p_fail(m.val, "unknown field \"${m.key}\" in exciter spray") }
+    }
+    SprayCfg { count, dur, spread, peak, lo, hi, norm }
+}
+
 pub fn read_exciter(v: JVal, where_: str) -> Exciter fails { PatchError } {
     let ms = jobj(v, "${where_}: exciter")?
     let kind = ""
@@ -583,7 +635,7 @@ pub fn read_exciter(v: JVal, where_: str) -> Exciter fails { PatchError } {
             found = true
         }
     }
-    if !found { fail p_fail(v, "${where_}: exciter needs a type (strike, scrape, blast, flow, grit, throat, bubbles, chatter, rub, whoosh, noise, pops, partials, thump)") }
+    if !found { fail p_fail(v, "${where_}: exciter needs a type (strike, scrape, blast, flow, grit, throat, bubbles, chatter, rub, whoosh, noise, pops, partials, thump, squelch, spray)") }
     if kind == "strike" { return .Strike(read_strike(ms)?) }
     if kind == "scrape" { return .Scrape(read_scrape(ms)?) }
     if kind == "blast" { return .Blast(read_blast(ms)?) }
@@ -598,7 +650,9 @@ pub fn read_exciter(v: JVal, where_: str) -> Exciter fails { PatchError } {
     if kind == "pops" { return .Pops(read_pops(ms)?) }
     if kind == "partials" { return .Partials(read_partials(ms)?) }
     if kind == "thump" { return .Thump(read_thump(ms)?) }
-    fail p_fail(v, "${where_}: unknown exciter type \"${kind}\" (strike, scrape, blast, flow, grit, throat, bubbles, chatter, rub, whoosh, noise, pops, partials, thump)")
+    if kind == "squelch" { return .Squelch(read_squelch(ms)?) }
+    if kind == "spray" { return .Spray(read_spray(ms)?) }
+    fail p_fail(v, "${where_}: unknown exciter type \"${kind}\" (strike, scrape, blast, flow, grit, throat, bubbles, chatter, rub, whoosh, noise, pops, partials, thump, squelch, spray)")
 }
 
 // ---------------------------------------------------------------------------
