@@ -37,13 +37,13 @@ CONFIG = {
     'river':        dict(target=[2, 7, 19, 40, 26, 5], q=0.42, family='drop', lim_ev=10, lim_move=20),
     'rain':         dict(target=[0, 14, 37, 21, 23, 6], q=0.42, family='drop', lim_ev=10, lim_move=20),
     'wind_hill':    dict(target=[1, 27, 33, 25, 13, 1], q=0.50, family='air', lim_ev=10, lim_move=20),
-    'storm':        dict(target=[33, 34, 32, 1, 0, 0], q=0.52, family='air', lim_ev=16, lim_move=26),
+    'storm':        dict(target=[33, 34, 32, 1, 0, 0], q=0.52, family='air', lim_ev=16, lim_move=26, rate_mask=[1.2, 1.0, 1.0, 0.3, 0.15, 0.1], pop_rate_mul=2.4),
     'forest_day':   dict(target=[0, 12, 54, 23, 10, 1], q=0.48, family='drop', lim_ev=10, lim_move=20),
     'forest_night': dict(target=[0, 25, 33, 8, 28, 5], q=0.46, family='drop', lim_ev=10, lim_move=20),
     'swamp':        dict(target=[0, 43, 31, 7, 16, 2], q=0.46, family='drop', lim_ev=10, lim_move=20),
     'city_day':     dict(target=[1, 34, 50, 9, 5, 1], q=0.48, family='thud', lim_ev=10, lim_move=20),
     'city_night':   dict(target=[6, 53, 33, 4, 2, 1], q=0.46, family='thud', lim_ev=10, lim_move=20),
-    'horde':        dict(target=[23, 62, 13, 2, 0, 0], q=0.48, family='thud', lim_ev=10, lim_move=20),
+    'horde':        dict(target=[23, 62, 13, 2, 0, 0], q=0.48, family='thud', lim_ev=10, lim_move=20, rate_mask=[1.2, 1.1, 1.0, 0.9, 0.3, 0.0]),
 }
 ORDER = ['fire', 'river', 'rain', 'wind_hill', 'storm', 'forest_day', 'forest_night', 'swamp', 'city_day', 'city_night', 'horde']
 
@@ -149,7 +149,7 @@ def build(name, cfg, base_patch):
     floor_gains = gains * scale_f
     # unit poppers, rendered alone to learn each band's peak frame energy per unit gain
     base_rates = np.array(BASELINE_EVENTS[name], float)
-    pop_rates = base_rates * cfg.get('pop_rate_mul', 2.8) + np.array(cfg.get('extra_rates', [0.0] * 6), float)
+    pop_rates = (base_rates * cfg.get('pop_rate_mul', 2.8) + np.array(cfg.get('extra_rates', [0.0] * 6), float)) * np.array(cfg.get('rate_mask', [1.0] * 6), float)
     snr = np.array(cfg.get('snr', 12.0), float); snr = np.array([snr] * 6 if snr.ndim == 0 else snr, float)
     unit = make_poppers(name, np.random.default_rng(seed + 17), S, cfg['family'], pop_rates, np.ones(6), snr)
     pp = copy.deepcopy(p); pp['layers'] = unit

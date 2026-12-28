@@ -16,7 +16,7 @@ for a,t in sec: d.text((X+a*S+8,128),t,font=F(28),fill=(190,176,160)); d.line((X
 D,E_=np.asarray(dim).copy(),np.asarray(lit); used=[k for k in COL if any(n[4]==k for n in N)]; top=Image.new('RGB',(Wd,Ht)); t=ImageDraw.Draw(top); t.text((48,26),title,font=F(56),fill=(226,214,196)); t.text((52,92),sub,font=A(17),fill=(140,124,128)); xx=52
 for k in used: t.rectangle((xx,660,xx+14,674),fill=COL[k]); t.text((xx+22,655),k.capitalize(),font=A(17),fill=(170,158,150)); xx+=50+int(t.textlength(k,font=A(17)))+16
 T=np.asarray(top); mask=T.any(2); en=np.abs(x).max(1)
-p=subprocess.Popen(['ffmpeg','-v','error','-y','-f','rawvideo','-pix_fmt','rgb24','-s',f'{Wd}x{Ht}','-r',str(FPS),'-i','-','-i',wav,'-af','loudnorm=I=-16:TP=-1.5:LRA=11','-ar','48000','-c:v','libx264','-preset','veryfast','-crf','20','-pix_fmt','yuv420p','-c:a','aac','-b:a','256k','-movflags','+faststart','-shortest',out],stdin=subprocess.PIPE)
+p=subprocess.Popen(['ffmpeg','-v','error','-y','-f','rawvideo','-pix_fmt','rgb24','-s',f'{Wd}x{Ht}','-r',str(FPS),'-i','-','-i',wav,'-af',os.environ.get('AF','loudnorm=I=-16:TP=-1.5:LRA=11'),'-ar','48000','-c:v','libx264','-preset','veryfast','-crf','20','-pix_fmt','yuv420p','-c:a','aac','-b:a','256k','-movflags','+faststart','-shortest',out],stdin=subprocess.PIPE)
 S_=sorted(N); act=lambda s:[n for n in N if n[0]<=s<n[0]+n[1]]
 for f in range(int(L*FPS)):
     s=f/FPS; o=int(s*S); im=D[:,o:o+Wd].copy()

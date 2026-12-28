@@ -26,6 +26,51 @@ function capTranspose(cap, keyMidi) {
   return keyMidi + (root - home)
 }
 
+/** A scene's tempo: its bpm and optional piecewise-linear points [[beat, bpm], ...], as the engine reads them
+ *  (f32 values, bpm linear in beats between points, constant outside them). */
+function readTempo(sc) {
+  const bpm = Math.fround(Number(sc.bpm) || 100)
+  const pts = []
+  if (Array.isArray(sc.tempo)) {
+    for (const p of sc.tempo) {
+      if (!Array.isArray(p) || p.length < 2) continue
+      const beat = Number(p[0]), v = Number(p[1])
+      if (Number.isFinite(beat) && Number.isFinite(v) && v > 0) pts.push([Math.fround(beat), Math.fround(v)])
+    }
+  }
+  pts.sort((a, b) => a[0] - b[0])
+  return { bpm, pts }
+}
+
+function segSeconds(a, e, va, vb, bEnd) {
+  const span = bEnd - a
+  if (span <= 0 || e <= a) return 0
+  const k = (vb - va) / span
+  if (Math.abs(k) < 1e-12) return 60 * (e - a) / va
+  const re = va + k * (e - a)
+  return (60 / k) * Math.log(re / va)
+}
+
+/** Seconds from beat 0 to `beat` under a scene's tempo (the integral of 60 / bpm), as the engine computes it. */
+function tempoSeconds(t, beat) {
+  const pts = t.pts
+  if (!pts.length) return beat * (60 / t.bpm)
+  if (beat <= 0) return 0
+  const v0 = pts[0][1], b0 = pts[0][0]
+  if (beat <= b0) return 60 * beat / v0
+  let total = 60 * b0 / v0
+  let curB = b0, curV = v0
+  for (let i = 1; i < pts.length; i++) {
+    const nb = pts[i][0], nv = pts[i][1]
+    const to = beat < nb ? beat : nb
+    if (to > curB) total += segSeconds(curB, to, curV, nv, nb)
+    if (beat <= nb) return total
+    curB = nb; curV = nv
+  }
+  if (beat > curB) total += 60 * (beat - curB) / curV
+  return total
+}
+
 function readPiece(text) {
   const j = JSON.parse(text)
   const scenes = []
@@ -34,10 +79,12 @@ function readPiece(text) {
   const src = Array.isArray(j.scenes) ? j.scenes : []
   for (let i = 0; i < src.length; i++) {
     const s = src[i] || {}
-    const bpm = Number(s.bpm) || 100
+    const tempo = readTempo(s)
+    const bpm = tempo.bpm
     const bpb = Number(s.beats_per_bar) || 4
     const bars = Number(s.bars) || 0
-    const dur = (bars * bpb * 60) / bpm
+    // A scene's length follows its tempo curve (bpm alone when it has none), as the engine's Scene.frames does.
+    const dur = tempoSeconds(tempo, bars * bpb)
     const parts = []
     const stems = INSTRUMENTS.map(() => ({ on: false, c0: 0.5, c1: 0.5, c2: 0.5 }))
     for (let k = 0; k < (Array.isArray(s.parts) ? s.parts.length : 0); k++) {
@@ -77,21 +124,27 @@ function readPiece(text) {
         }
       }
     }
-    scenes.push({ index: i, name: String(s.name ?? 'Scene ' + (i + 1)), about: String(s.about ?? ''), color: String(s.color ?? '8fa3c4'), bpm, bpb, bars, start: t, dur, parts, stems, frames: Math.round(dur * SR) })
+    scenes.push({ index: i, name: String(s.name ?? 'Scene ' + (i + 1)), about: String(s.about ?? ''), color: String(s.color ?? '8fa3c4'), bpm, tempo, bpb, bars, start: t, dur, parts, stems, frames: Math.round(dur * SR) })
     t += dur
   }
   const piece = { title: String(j.title ?? 'Untitled'), subtitle: String(j.subtitle ?? ''), seed: j.seed ?? 0, room: j.room ?? null, scenes, caps, capCount: caps.length, length: t }
   // What each captured body needs to render, worked out once: its notes as [[at_s, dur_s, midi, vel], ...] at the
   // scene's tempo, and its change JSON.
   for (const cap of caps) {
-    const sc = scenes[cap.scene]; const bpm = sc ? sc.bpm : 100
+    const sc = scenes[cap.scene]
+    const tempo = sc ? sc.tempo : { bpm: 100, pts: [] }
     cap.root = Number(cap.body.root) || 60
     cap.homeKey = cap.home !== null ? cap.home : cap.root
     cap.bodyText = JSON.stringify(cap.body)
-    // The one place key notes become body notes: body note = key + (root - home).
-    cap.notesJson = JSON.stringify(cap.notes.map((n) => [Number(n[0]) * 60 / bpm, Number(n[1]) * 60 / bpm, capTranspose(cap, Number(n[2])), Number(n[3])]))
+    // The one place key notes become body notes: body note = key + (root - home); beats become seconds through the
+    // scene's tempo curve (its bpm when it has none).
+    cap.notesJson = JSON.stringify(cap.notes.map((n) => {
+      const b0 = Number(n[0]), b1 = b0 + Number(n[1])
+      const t0 = tempoSeconds(tempo, b0), t1 = tempoSeconds(tempo, b1)
+      return [t0, t1 - t0, capTranspose(cap, Number(n[2])), Number(n[3])]
+    }))
     cap.changeJson = JSON.stringify(cap.change || {})
-    cap.key = JSON.stringify(['cap', sc ? sc.bpm : 100, cap.body, cap.change || {}, cap.notes, cap.homeKey])
+    cap.key = JSON.stringify(['cap', sc ? sc.tempo : null, cap.body, cap.change || {}, cap.notes, cap.homeKey])
   }
   return piece
 }
@@ -143,7 +196,7 @@ function capChange(o) {
 
 /** What a part sounds like: everything in the score that changes its samples. Equal keys are never rendered twice. */
 function partKey(piece, scene, part) {
-  return JSON.stringify([piece.seed, piece.room, scene.bpm, scene.bpb, scene.bars, part.part])
+  return JSON.stringify([piece.seed, piece.room, scene.tempo, scene.bpb, scene.bars, part.part])
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -902,7 +955,9 @@ function loopBuffers(scene) {
   // With learned bodies: the engine's loop of the table's instruments plus the folded bodies, one gain over both.
   const piece = S.piece, frames = info.frames, engineText = stripCaptured(S.scoreText)
   return (async () => {
+    console.log('DBG loopBuffers caps', caps.length, frames, engineText.length)
     const [res, entries] = await Promise.all([runJob('loop', { score: engineText, scene, instrument: -1, frames }), Promise.all(caps.map((c) => capFull(piece, c)))])
+    console.log('DBG loopBuffers jobs done', res.frames, entries.length)
     const left = new Float32Array(frames), right = new Float32Array(frames)
     const el = new Float32Array(res.left), er = new Float32Array(res.right)
     const n = Math.min(res.frames, frames)
@@ -936,12 +991,16 @@ function loopStemBuffers(scene) {
     const out = []
     for (const p of list) {
       if (p.cap !== undefined) {
+        console.log('DBG cap stem', p.cap)
         const e = await capFull(piece, piece.caps[p.cap])
+        console.log('DBG cap stem got', e.frames)
         const f = foldToLoop(e, info.frames)
         if (compact < 1) scaleBuf(f, compact)
         out.push({ instrument: p.instrument, left: f.left, right: f.right, frames: info.frames })
       } else {
+        console.log('DBG stem job start', p.instrument, info.frames)
         const res = await runJob('loop', { score: engineText, scene, instrument: p.instrument, frames: info.frames })
+        console.log('DBG stem job done', p.instrument, res.frames)
         const b = { left: new Float32Array(res.left), right: new Float32Array(res.right), frames: res.frames }
         if (compact < 1) scaleBuf(b, compact)
         out.push({ instrument: p.instrument, left: b.left, right: b.right, frames: b.frames })
@@ -959,8 +1018,10 @@ function instSlug(slot) {
 }
 
 async function exportFile({ what, scene }) {
+  console.log('DBG exportFile', what, scene)
   if (!S.piece || S.status !== 'ready') throw new Failure('unavailable', 'There is no rendered score to export yet.')
   if (S.renderPromise) await S.renderPromise
+  console.log('DBG renderPromise done')
   if (!S.piece || S.status !== 'ready' || !S.buffers.size) throw new Failure('unavailable', 'There is no rendered score to export yet.')
   const base = slug(S.piece.title, 'sinew')
   const kind = String(what || 'mix')
@@ -996,6 +1057,7 @@ async function exportFile({ what, scene }) {
       type = 'audio/wav'
     } else {
       const stems = await loopStemBuffers(sc)
+      console.log('DBG stems done', stems.length)
       const dir = base + '_loop_' + sname + '_stems/'
       const files = stems.map((st) => ({ name: dir + String(st.instrument + 1).padStart(2, '0') + '_' + instSlug(st.instrument) + '.wav', bytes: wavBytes(st.left, st.right, st.frames, 1, true) }))
       files.sort((a, b) => (a.name < b.name ? -1 : 1))
@@ -2160,7 +2222,7 @@ async function captureControl({ slot, change }) {
   cap.changeJson = JSON.stringify(ch)
   if (S.piece && S.piece.scenes[cap.scene]) {
     const sc = S.piece.scenes[cap.scene]
-    cap.key = JSON.stringify(['cap', sc.bpm, cap.body, cap.change, cap.notes, cap.homeKey])
+    cap.key = JSON.stringify(['cap', sc.tempo, cap.body, cap.change, cap.notes, cap.homeKey])
   }
   try {
     const j = JSON.parse(S.scoreText)

@@ -4,9 +4,9 @@ from tavern import *
 rng=np.random.default_rng(21); base=tempo_map([(0,126),(208,130),(239,130),(240,133),(303,140),(310,138)]); at=lambda b: base(np.floor(b)+(lambda f: f*1.16 if f<=.5 else .58+(f-.5)*.84)(b-np.floor(b)))
 CALL='E4!:1 E4:.5 D4:.5 C4:.5 D4:.5 E4:1 | D4:1 C4:.5 B3:.5 A3:1.5 -:.5 | -:8 | E4!:1 E4:.5 D4:.5 C4:.5 D4:.5 E4:1 | F4:1 E4:.5 D4:.5 C4:1.5 -:.5 | -:8'
 ANSW='-:8 | G3!:1 A3:1 B3:1.7 -:.3 | C4:1 B3:1 A3:1.5 -:.5 | -:8 | D4!:1 C4:1 B3:1.7 -:.3 | B3:1 G#3:1 A3:1.5 -:.5'
-CHOR='A3!:1 A3:.5 B3:.5 C4:1 A3:1 | B3!:1 B3:.5 A3:.5 G3:1.5 -:.5 | C4!:1 C4:.5 D4:.5 E4:1 C4:1 | D4!:1 D4:.5 C4:.5 B3:1.5 -:.5 | F4!:1 E4:.5 D4:.5 C4:1 D4:1 | E4!:1 D4:.5 C4:.5 C4:1 A3:1 | B3!:1 B3:.5 C4:.5 D4:1 B3:1 | A3!:2 -:2'
+CHOR='A3!:1 A3:.5 B3:.5 C4:1 A3:1 | B3!:1 B3:.5 A3:.5 G3:1.5 -:.5 | C4!:1 C4:.5 D4:.5 E4:1 C4:1 | D4!:1 D4:.5 C4:.5 B3:1.5 -:.5 | F4!:1 F4:.5 E4:.5 D4:1 F4:1 | E4!:1 E4:.5 D4:.5 C4:1.5 -:.5 | A3!:1 A3:.5 B3:.5 C4:1 B3:1 | A3!:2 -:2'
 RIFF='A4!:.5 B4:.5 C5:.5 A4:.5 B4:.5 G4:.5 E4:1 | A4!:.5 B4:.5 C5:.5 B4:.5 A4:.5 G4:.5 E4:1 | G4!:.5 A4:.5 B4:.5 G4:.5 A4:.5 B4:.5 D5:1 | C5!:.5 B4:.5 A4:.5 G4:.5 A4:1.5 -:.5 | A4!:.5 B4:.5 C5:.5 A4:.5 B4:.5 G4:.5 E4:1 | F4!:.5 G4:.5 A4:.5 B4:.5 C5:.5 A4:.5 F4:1 | G4!:.5 A4:.5 B4:.5 D5:.5 B4:.5 A4:.5 G4:1 | B4!:.5 A4:.5 G#4:.5 B4:.5 A4:1.5 -:.5'
-CH=dict(V='Am Am G Am Am F G E/Am',C='Am G C G F C E Am',R='Am Am G Am Am F G E/Am'); CH={k:v.split() for k,v in CH.items()}
+CH=dict(V='Am Am G Am Am F G E/Am',C='Am G C G F C Am/E Am',R='Am Am G Am Am F G E/Am'); CH={k:v.split() for k,v in CH.items()}
 T={'Am':('A2','E3',(57,60,64)),'G':('G2','D3',(55,59,62)),'C':('C3','G3',(55,60,64)),'F':('F2','C3',(57,60,65)),'E':('E2','B2',(56,59,64))}
 I,R1,V1,C1,R2,V2,C2,H_,C3,C4,END=0,16,48,80,112,144,176,208,240,272,304
 def harm(s,kind,up=0):
@@ -23,7 +23,7 @@ solo=shape(tune(CALL,V1,.6),V1+16,.1)+shape(tune(CALL,V2,.64),V2+16,.1); answ=tu
 ch=[tune(CHOR,C1,.72),tune(CHOR,C2,.76),tune(CHOR,C3,.82,2),tune(CHOR,C4,.86,2)]; MINOR=(9,11,0,2,4,5,7); thirds=up3(tune(CHOR,C2,.7),MINOR)+up3(tune(CHOR,C3,.8,2),[(p+2)%12 for p in MINOR])+up3(tune(CHOR,C4,.84,2),[(p+2)%12 for p in MINOR])
 riff=tune(RIFF,R1,.6)+tune(RIFF,R2,.7); shawm=tune(RIFF,R2,.6)+[(a,l,p+12,v-.1) for a,l,p,v in tune(CHOR,C3,.62,2)+tune(CHOR,C4,.68,2)]
 rec=[(a,l,p,v) for a,l,p,v in up3(tune(RIFF,R2,.5),MINOR)]+[(a,l,p+12,.5) for a,l,p,v in up3(tune(CHOR,C4,.5,2),[(p+2)%12 for p in MINOR])]+tune('-:8 | -:.5 E5:.5 D5:.5 C5:.5 B4:1 -:1 | -:.5 E5:.5 D5:.5 C5:.5 A4:1 -:1 | -:8 | -:.5 B4:.5 C5:.5 D5:.5 G4:1 -:1',V2,.46)
-drone=[(8,8,45,.4),(R1,32,45,.5),(R2,32,45,.5)]+[(s+4*i,4,45+u,.42) for s,k,u,_ in songs if k=='C' for i in(0,2,4,5,7)]
+drone=[(8,8,57,.4),(R1,28,57,.5),(R2,28,57,.5)]+[(s+4*i,4,57+u,.42) for s,k,u,_ in songs if k=='C' for i in(0,2,4,5,7)]
 bar=lambda a,b: range(a,b,4); full=[*bar(R1,V1),*bar(C1,V2),*bar(C2,H_),*bar(C3,END)]; soft_=[*bar(I,R1),*bar(V1,C1),*bar(V2,C2),*bar(H_,C3-4)]
 stomp=[(b+q,v) for b in full for q,v in((0,1),(2,.85),(3.5,.5))]+[(b+q,v*(.6+.4*(b-H_)/32 if b>=H_ else .8)) for b in soft_ for q,v in((0,1),(2,.85))]+[(END,1.2),(END+1,.9),(END+1.5,.9),(END+2,1.3)]
 clap=[(b+q,v) for b in full for q,v in((1,.9),(3,1))]+[(b+q,.65) for b in soft_ if b>=8 for q in(1,3)]

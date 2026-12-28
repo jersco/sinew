@@ -167,10 +167,10 @@ def make(name, fn):
     for k in range(8):
         a, b, c = pts[k]
         rng = np.random.default_rng(7700 + 31 * k + len(name))
-        j = rng.uniform(-1, 1, 8) * 0.15
+        j = np.zeros(8)
         p = copy.deepcopy(src)
         fn(p, a, b, c, j)
-        p['name'] = src['name']; p['seed'] = int(src['seed']) + 1 + k
+        p['name'] = src['name']
         with open(os.path.join(PATCHES, f'{name}_v{k + 1}.json'), 'w') as f:
             json.dump(p, f, separators=(',', ':')); f.write('\n')
     print(name, 'variants written')
