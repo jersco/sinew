@@ -25,6 +25,6 @@ repository as OGG; `foundry_cli pack` makes them again, with WAV.
 
 ## Licence
 
-MIT, see `LICENSE`. Sounds and music here are free to use under the same licence. `reference/bloodshot` holds parts of Bloodshot (MIT, see
+MIT, see `LICENSE`, except the singers in `compose/voices/` (VocalSet, Wilkins, Seetharaman, Wahl and Pardo 2018, CC BY 4.0): `music/the-black-ferry.opus` is built from their voices, so keep that credit when you use it. Sounds and music here are free to use under the same licence. `reference/bloodshot` holds parts of Bloodshot (MIT, see
 the licence there). Fonts: SIL Open Font License. Some instruments were fitted to CC0 recordings (`reference/real/SOURCES.json`); no
 recording is inside.

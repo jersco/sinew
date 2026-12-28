@@ -92,7 +92,7 @@ def ev50(wav):
     e = np.array([np.sqrt((y[i:i + w] ** 2).mean() + 1e-18) for i in range(0, len(y) - w + 1, hop)])
     db = 20 * np.log10(e + 1e-12); return float(db.max() - np.median(db))
 
-def make_poppers(name, rng, S, family, rates, gains, snr):
+def make_poppers(name, rng, S, family, rates, gains, snr, air_w=1.0):
     Ls = []
     for b, (lo, hi) in enumerate(BANDS):
         rate = rates[b]
@@ -104,7 +104,7 @@ def make_poppers(name, rng, S, family, rates, gains, snr):
             g = gains[b] * float(0.4 + 0.6 * (rng.random() ** 0.75))
             f_lo, f_hi = lo * 1.06, max(hi * 0.94, lo * 1.3)
             if family == 'air':
-                width = float(rng.uniform(0.007, 0.011))
+                width = float(rng.uniform(0.007, 0.011)) * air_w
                 exc = {"type": "whoosh", "center": round(width * 2.0, 4), "width": round(width, 4),
                        "f0": round(f_lo, 1), "f1": round(f_hi, 1), "q": 0.42}
                 dur = round(width * 7.0 + 0.03, 3)
@@ -170,7 +170,7 @@ def build(name, cfg, base_patch):
     lim_ev = cfg['lim_ev']; lim_mv = cfg['lim_move']
     best = None
     for it in range(cfg.get('fb_iters', 9)):
-        pops = make_poppers(name, np.random.default_rng(seed + 17), S, cfg['family'], pop_rates, pop_g, snr)
+        pops = make_poppers(name, np.random.default_rng(seed + 17), S, cfg['family'], pop_rates, pop_g, snr, cfg.get('air_w', 1.0))
         Ls = floor_layers(np.random.default_rng(seed), S, floor_gains, depth)
         out = copy.deepcopy(p); out['layers'] = sorted(Ls + ev + pops, key=lambda l: l['at'])
         path = os.path.join(TMP, name + '_it.json'); wav = os.path.join(TMP, name + '_it.wav')

@@ -8,15 +8,47 @@
    "set": "fight",
    "patch": "patches/sword_clash.json",
    "vary": 0.6,
-   "seeds": [
-    1137,
-    1274,
-    1411,
-    1548,
-    1685,
-    1822,
-    2096,
-    2370
+   "variants": [
+    {
+     "patch": "patches/sword_clash_v1.json",
+     "seed": 21,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/sword_clash_v2.json",
+     "seed": 21,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/sword_clash_v3.json",
+     "seed": 21,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/sword_clash_v4.json",
+     "seed": 21,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/sword_clash_v5.json",
+     "seed": 21,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/sword_clash_v6.json",
+     "seed": 21,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/sword_clash_v7.json",
+     "seed": 21,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/sword_clash_v8.json",
+     "seed": 21,
+     "vary": 0.0
+    }
    ]
   },
   {
@@ -42,15 +74,47 @@
    "set": "fight",
    "patch": "patches/sword_flesh.json",
    "vary": 0.6,
-   "seeds": [
-    1137,
-    1274,
-    1411,
-    1548,
-    1685,
-    1822,
-    2096,
-    2370
+   "variants": [
+    {
+     "patch": "patches/sword_flesh_v1.json",
+     "seed": 17,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/sword_flesh_v2.json",
+     "seed": 17,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/sword_flesh_v3.json",
+     "seed": 17,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/sword_flesh_v4.json",
+     "seed": 17,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/sword_flesh_v5.json",
+     "seed": 17,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/sword_flesh_v6.json",
+     "seed": 17,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/sword_flesh_v7.json",
+     "seed": 17,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/sword_flesh_v8.json",
+     "seed": 17,
+     "vary": 0.0
+    }
    ]
   },
   {
@@ -121,15 +185,47 @@
    "set": "fight",
    "patch": "patches/arrow_hit.json",
    "vary": 0.6,
-   "seeds": [
-    1137,
-    1274,
-    1411,
-    1548,
-    1685,
-    1822,
-    2096,
-    2370
+   "variants": [
+    {
+     "patch": "patches/arrow_hit_v1.json",
+     "seed": 23,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/arrow_hit_v2.json",
+     "seed": 23,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/arrow_hit_v3.json",
+     "seed": 23,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/arrow_hit_v4.json",
+     "seed": 23,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/arrow_hit_v5.json",
+     "seed": 23,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/arrow_hit_v6.json",
+     "seed": 23,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/arrow_hit_v7.json",
+     "seed": 23,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/arrow_hit_v8.json",
+     "seed": 23,
+     "vary": 0.0
+    }
    ]
   },
   {
@@ -313,12 +409,47 @@
    "set": "creatures",
    "patch": "patches/wolf.json",
    "vary": 0.6,
-   "seeds": [
-    1137,
-    1274,
-    1411,
-    1548,
-    1685
+   "variants": [
+    {
+     "patch": "patches/wolf_1.json",
+     "seed": 102,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/wolf_2.json",
+     "seed": 103,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/wolf_3.json",
+     "seed": 104,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/wolf_4.json",
+     "seed": 105,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/wolf_5.json",
+     "seed": 106,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/wolf_6.json",
+     "seed": 107,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/wolf_7.json",
+     "seed": 108,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/wolf_8.json",
+     "seed": 109,
+     "vary": 0.0
+    }
    ]
   },
   {
@@ -419,13 +550,47 @@
    "set": "building",
    "patch": "patches/build_place_small.json",
    "vary": 0.6,
-   "seeds": [
-    1959,
-    3055,
-    3466,
-    3740,
-    4151,
-    4288
+   "variants": [
+    {
+     "patch": "patches/build_place_small_v1.json",
+     "seed": 13,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/build_place_small_v2.json",
+     "seed": 13,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/build_place_small_v3.json",
+     "seed": 13,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/build_place_small_v4.json",
+     "seed": 13,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/build_place_small_v5.json",
+     "seed": 13,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/build_place_small_v6.json",
+     "seed": 13,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/build_place_small_v7.json",
+     "seed": 13,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/build_place_small_v8.json",
+     "seed": 13,
+     "vary": 0.0
+    }
    ]
   },
   {
@@ -748,6 +913,259 @@
    "title": "Arrow flesh",
    "set": "fight",
    "patch": "patches/arrow_flesh.json",
+   "vary": 0.6,
+   "variants": [
+    {
+     "patch": "patches/arrow_flesh_v1.json",
+     "seed": 47,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/arrow_flesh_v2.json",
+     "seed": 47,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/arrow_flesh_v3.json",
+     "seed": 47,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/arrow_flesh_v4.json",
+     "seed": 47,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/arrow_flesh_v5.json",
+     "seed": 47,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/arrow_flesh_v6.json",
+     "seed": 47,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/arrow_flesh_v7.json",
+     "seed": 47,
+     "vary": 0.0
+    },
+    {
+     "patch": "patches/arrow_flesh_v8.json",
+     "seed": 47,
+     "vary": 0.0
+    }
+   ]
+  },
+  {
+   "name": "shield_block",
+   "title": "Shield block",
+   "set": "fight",
+   "patch": "patches/shield_block.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685,
+    1822,
+    2096,
+    2370
+   ]
+  },
+  {
+   "name": "armor_hit",
+   "title": "Armor hit",
+   "set": "fight",
+   "patch": "patches/armor_hit.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685,
+    1822,
+    2096,
+    2370
+   ]
+  },
+  {
+   "name": "bone_break",
+   "title": "Bone break",
+   "set": "fight",
+   "patch": "patches/bone_break.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685,
+    1822,
+    2096,
+    2370
+   ]
+  },
+  {
+   "name": "blood_splat",
+   "title": "Blood splat",
+   "set": "fight",
+   "patch": "patches/blood_splat.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685,
+    1822,
+    2096,
+    2370
+   ]
+  },
+  {
+   "name": "body_fall",
+   "title": "Body fall",
+   "set": "fight",
+   "patch": "patches/body_fall.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685,
+    1822,
+    2096,
+    2370
+   ]
+  },
+  {
+   "name": "axe_chop_wood",
+   "title": "Axe chop wood",
+   "set": "fight",
+   "patch": "patches/axe_chop_wood.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685,
+    1822,
+    2096,
+    2370
+   ]
+  },
+  {
+   "name": "gate_break",
+   "title": "Gate break",
+   "set": "fight",
+   "patch": "patches/gate_break.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685,
+    1822,
+    2096,
+    2370
+   ]
+  },
+  {
+   "name": "footstep_mud",
+   "title": "Footstep mud",
+   "set": "fight",
+   "patch": "patches/footstep_mud.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685,
+    1822,
+    2096,
+    2370
+   ]
+  },
+  {
+   "name": "footstep_stone",
+   "title": "Footstep stone",
+   "set": "fight",
+   "patch": "patches/footstep_stone.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685,
+    1822,
+    2096,
+    2370
+   ]
+  },
+  {
+   "name": "ui_open",
+   "title": "UI open",
+   "set": "city",
+   "patch": "patches/ui_open.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685,
+    1822,
+    2096,
+    2370
+   ]
+  },
+  {
+   "name": "ui_close",
+   "title": "UI close",
+   "set": "city",
+   "patch": "patches/ui_close.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685,
+    1822,
+    2096,
+    2370
+   ]
+  },
+  {
+   "name": "ui_confirm",
+   "title": "UI confirm",
+   "set": "city",
+   "patch": "patches/ui_confirm.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685,
+    1822,
+    2096,
+    2370
+   ]
+  },
+  {
+   "name": "ui_deny",
+   "title": "UI deny",
+   "set": "city",
+   "patch": "patches/ui_deny.json",
    "vary": 0.6,
    "seeds": [
     1137,

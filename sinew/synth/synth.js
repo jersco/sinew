@@ -75,16 +75,19 @@ function readPiece(text) {
   const j = JSON.parse(text)
   const scenes = []
   const caps = []
-  let t = 0
+  let frameAt = 0
   const src = Array.isArray(j.scenes) ? j.scenes : []
   for (let i = 0; i < src.length; i++) {
     const s = src[i] || {}
     const tempo = readTempo(s)
     const bpm = tempo.bpm
-    const bpb = Number(s.beats_per_bar) || 4
+    const bpb = Math.fround(Number(s.beats_per_bar) || 4)
     const bars = Number(s.bars) || 0
-    // A scene's length follows its tempo curve (bpm alone when it has none), as the engine's Scene.frames does.
-    const dur = tempoSeconds(tempo, bars * bpb)
+    // A scene's length follows its tempo curve (bpm alone when it has none), in whole frames, as the engine's
+    // Scene.frames does; scene starts are the sum of those frames.
+    const frames = Math.round(tempoSeconds(tempo, bars * bpb) * SR)
+    const dur = frames / SR
+    const start = frameAt / SR
     const parts = []
     const stems = INSTRUMENTS.map(() => ({ on: false, c0: 0.5, c1: 0.5, c2: 0.5 }))
     for (let k = 0; k < (Array.isArray(s.parts) ? s.parts.length : 0); k++) {
@@ -124,9 +127,10 @@ function readPiece(text) {
         }
       }
     }
-    scenes.push({ index: i, name: String(s.name ?? 'Scene ' + (i + 1)), about: String(s.about ?? ''), color: String(s.color ?? '8fa3c4'), bpm, tempo, bpb, bars, start: t, dur, parts, stems, frames: Math.round(dur * SR) })
-    t += dur
+    scenes.push({ index: i, name: String(s.name ?? 'Scene ' + (i + 1)), about: String(s.about ?? ''), color: String(s.color ?? '8fa3c4'), bpm, tempo, bpb, bars, start, dur, parts, stems, frames })
+    frameAt += frames
   }
+  const t = frameAt / SR
   const piece = { title: String(j.title ?? 'Untitled'), subtitle: String(j.subtitle ?? ''), seed: j.seed ?? 0, room: j.room ?? null, scenes, caps, capCount: caps.length, length: t }
   // What each captured body needs to render, worked out once: its notes as [[at_s, dur_s, midi, vel], ...] at the
   // scene's tempo, and its change JSON.
@@ -656,35 +660,58 @@ function solo({ instrument, on }) {
 // Loops
 // ---------------------------------------------------------------------------------------------------------------
 
+/** Raw (unscaled) folded stems of one scene: engine instruments through each one's own raw loop (fast: only that
+ *  instrument is rendered), learned bodies through Capture rendered whole and folded. Map instrument -> buffer. */
+async function sceneRawStems(scene) {
+  const piece = S.piece, info = piece.scenes[scene], frames = info.frames
+  const engineText = stripCaptured(S.scoreText)
+  const seen = new Set()
+  const out = new Map()
+  const jobs = []
+  for (const p of info.parts) {
+    if (seen.has(p.instrument)) continue
+    seen.add(p.instrument)
+    if (p.cap !== undefined) {
+      jobs.push(capFull(piece, piece.caps[p.cap]).then((entry) => { out.set(p.instrument, foldToLoop(entry, frames)) }))
+    } else {
+      jobs.push(runJob('loopRaw', { score: engineText, scene, instrument: p.instrument, frames }).then((res) => {
+        if (res.frames > 0) out.set(p.instrument, { left: new Float32Array(res.left), right: new Float32Array(res.right), frames: res.frames })
+      }))
+    }
+  }
+  await Promise.all(jobs)
+  return out
+}
+
+/** Sums raw stems over `frames` and finds the one gain that keeps the loop under -1 dB. */
+function sumStems(stems, frames) {
+  const left = new Float32Array(frames), right = new Float32Array(frames)
+  for (const b of stems.values()) {
+    const n = Math.min(b.frames, frames)
+    for (let i = 0; i < n; i++) { left[i] += b.left[i]; right[i] += b.right[i] }
+  }
+  let peak = 0
+  for (let i = 0; i < frames; i++) { const l = Math.abs(left[i]), r = Math.abs(right[i]); if (l > peak) peak = l; if (r > peak) peak = r }
+  return { left, right, frames, scale: peak > MINUS_ONE_DB ? MINUS_ONE_DB / peak : 1 }
+}
+
 function prepareLoop(scene) {
   const piece = S.piece
   if (!piece || !piece.scenes[scene]) return Promise.resolve()
   if (S.loops.has(scene)) return Promise.resolve()
   const info = piece.scenes[scene]
-  const score = S.scoreText
   const frames = info.frames
-  const map = new Map()
-  const jobs = []
-  const engineText = stripCaptured(score)
-  for (const p of info.parts) {
-    if (map.has(p.instrument)) continue
-    map.set(p.instrument, null)
-    if (p.cap !== undefined) {
-      // A learned body: rendered whole through Capture, then its tail folded onto its start like the engine's loops.
-      jobs.push(capFull(piece, piece.caps[p.cap]).then((entry) => { if (entry.frames > 0) map.set(p.instrument, foldToLoop(entry, frames)) }))
-    } else {
-      jobs.push(runJob('loop', { score: engineText, scene, instrument: p.instrument, frames }).then((res) => {
-        if (res.frames > 0) map.set(p.instrument, { left: new Float32Array(res.left), right: new Float32Array(res.right), frames: res.frames })
-      }))
-    }
-  }
   S.loops.set(scene, null)
-  return Promise.all(jobs).then(() => {
-    if (S.piece === piece) {
-      for (const [k, v] of [...map]) if (!v) map.delete(k)
-      S.loops.set(scene, map)
-      S.loopDur = frames / SR
+  return sceneRawStems(scene).then((stems) => {
+    if (S.piece !== piece) return
+    const mix = sumStems(stems, frames)
+    const map = new Map()
+    for (const [inst, b] of stems) {
+      if (mix.scale < 1) scaleBuf(b, mix.scale)
+      map.set(inst, b)
     }
+    S.loops.set(scene, map)
+    S.loopDur = frames / SR
   }).catch((e) => { S.loops.delete(scene); throw e })
 }
 
@@ -937,77 +964,29 @@ function scaleBuf(b, k) { for (let i = 0; i < b.left.length; i++) { b.left[i] *=
 function loopBuffers(scene) {
   // The loop of a whole scene, mixed with its own one gain so that it repeats without a seam, cached per scene.
   if (S.loopAll.has(scene)) return Promise.resolve(S.loopAll.get(scene))
-  const info = S.piece.scenes[scene]
-  const caps = []
-  const seen = new Set()
-  for (const p of info.parts) {
-    if (p.cap === undefined || seen.has(p.instrument)) continue
-    seen.add(p.instrument)
-    caps.push(S.piece.caps[p.cap])
-  }
-  if (!caps.length) {
-    return runJob('loop', { score: S.scoreText, scene, instrument: -1, frames: info.frames }).then((res) => {
-      const data = { left: new Float32Array(res.left), right: new Float32Array(res.right), frames: res.frames }
-      if (S.piece && S.piece.scenes[scene] === info) S.loopAll.set(scene, data)
-      return data
-    })
-  }
-  // With learned bodies: the engine's loop of the table's instruments plus the folded bodies, one gain over both.
-  const piece = S.piece, frames = info.frames, engineText = stripCaptured(S.scoreText)
-  return (async () => {
-    console.log('DBG loopBuffers caps', caps.length, frames, engineText.length)
-    const [res, entries] = await Promise.all([runJob('loop', { score: engineText, scene, instrument: -1, frames }), Promise.all(caps.map((c) => capFull(piece, c)))])
-    console.log('DBG loopBuffers jobs done', res.frames, entries.length)
-    const left = new Float32Array(frames), right = new Float32Array(frames)
-    const el = new Float32Array(res.left), er = new Float32Array(res.right)
-    const n = Math.min(res.frames, frames)
-    for (let i = 0; i < n; i++) { left[i] += el[i]; right[i] += er[i] }
-    for (const e of entries) { const f = foldToLoop(e, frames); for (let i = 0; i < frames; i++) { left[i] += f.left[i]; right[i] += f.right[i] } }
-    let peak = 0
-    for (let i = 0; i < frames; i++) { const l = Math.abs(left[i]), r = Math.abs(right[i]); if (l > peak) peak = l; if (r > peak) peak = r }
-    const scale = peak > MINUS_ONE_DB ? MINUS_ONE_DB / peak : 1
-    if (scale < 1) for (let i = 0; i < frames; i++) { left[i] *= scale; right[i] *= scale }
-    const data = { left, right, frames, scale }
-    if (S.piece && S.piece.scenes[scene] === info) S.loopAll.set(scene, data)
+  const piece = S.piece, info = piece.scenes[scene], frames = info.frames
+  return sceneRawStems(scene).then((stems) => {
+    const mix = sumStems(stems, frames)
+    if (mix.scale < 1) { for (let i = 0; i < frames; i++) { mix.left[i] *= mix.scale; mix.right[i] *= mix.scale } }
+    const data = { left: mix.left, right: mix.right, frames, scale: mix.scale }
+    if (S.piece === piece && S.piece.scenes[scene] === info) S.loopAll.set(scene, data)
     return data
-  })()
+  })
 }
 
 function loopStemBuffers(scene) {
   const info = S.piece.scenes[scene]
-  const piece = S.piece
-  const hasCaps = info.parts.some((p) => p.cap !== undefined)
-  const seen = new Set()
-  const list = []
-  for (const p of info.parts) { if (seen.has(p.instrument)) continue; seen.add(p.instrument); list.push(p) }
-  if (!hasCaps) {
-    return Promise.all(list.map((p) => runJob('loop', { score: S.scoreText, scene, instrument: p.instrument, frames: info.frames }).then((res) => ({ instrument: p.instrument, left: new Float32Array(res.left), right: new Float32Array(res.right), frames: res.frames }))))
-  }
-  return (async () => {
-    const engineText = stripCaptured(S.scoreText)
-    // The mixed loop first: its one gain over engine and bodies together is the same for every stem.
-    const mix = await loopBuffers(scene)
-    const compact = mix.scale || 1
+  const frames = info.frames
+  return sceneRawStems(scene).then((stems) => {
+    const mix = sumStems(stems, frames)
+    const g = mix.scale
     const out = []
-    for (const p of list) {
-      if (p.cap !== undefined) {
-        console.log('DBG cap stem', p.cap)
-        const e = await capFull(piece, piece.caps[p.cap])
-        console.log('DBG cap stem got', e.frames)
-        const f = foldToLoop(e, info.frames)
-        if (compact < 1) scaleBuf(f, compact)
-        out.push({ instrument: p.instrument, left: f.left, right: f.right, frames: info.frames })
-      } else {
-        console.log('DBG stem job start', p.instrument, info.frames)
-        const res = await runJob('loop', { score: engineText, scene, instrument: p.instrument, frames: info.frames })
-        console.log('DBG stem job done', p.instrument, res.frames)
-        const b = { left: new Float32Array(res.left), right: new Float32Array(res.right), frames: res.frames }
-        if (compact < 1) scaleBuf(b, compact)
-        out.push({ instrument: p.instrument, left: b.left, right: b.right, frames: b.frames })
-      }
+    for (const [inst, b] of stems) {
+      if (g < 1) scaleBuf(b, g)
+      out.push({ instrument: inst, left: b.left, right: b.right, frames })
     }
     return out
-  })()
+  })
 }
 
 /** The name an instrument's stem file carries: its id in the table, or `captured_<name>` for a learned body. */
@@ -1018,10 +997,8 @@ function instSlug(slot) {
 }
 
 async function exportFile({ what, scene }) {
-  console.log('DBG exportFile', what, scene)
   if (!S.piece || S.status !== 'ready') throw new Failure('unavailable', 'There is no rendered score to export yet.')
   if (S.renderPromise) await S.renderPromise
-  console.log('DBG renderPromise done')
   if (!S.piece || S.status !== 'ready' || !S.buffers.size) throw new Failure('unavailable', 'There is no rendered score to export yet.')
   const base = slug(S.piece.title, 'sinew')
   const kind = String(what || 'mix')
@@ -1057,7 +1034,6 @@ async function exportFile({ what, scene }) {
       type = 'audio/wav'
     } else {
       const stems = await loopStemBuffers(sc)
-      console.log('DBG stems done', stems.length)
       const dir = base + '_loop_' + sname + '_stems/'
       const files = stems.map((st) => ({ name: dir + String(st.instrument + 1).padStart(2, '0') + '_' + instSlug(st.instrument) + '.wav', bytes: wavBytes(st.left, st.right, st.frames, 1, true) }))
       files.sort((a, b) => (a.name < b.name ? -1 : 1))
@@ -1266,11 +1242,12 @@ function runLiveControl(inst) {
   renderLiveControl(inst, ask).then(done, done)
 }
 
-/** One control line ([[beat, value], ...] in the original tempo) as [[second * bpb, value], ...] for a chunk that
- *  starts at `t0` seconds of the scene and is `dur` seconds long, ending at beat `newTotal`. */
-function shiftLine(line, bpm, t0, dur, bpb, newTotal) {
+/** One control line ([[beat, value], ...] in the score's beats) as [[second * bpb, value], ...] for a chunk that
+ *  starts at `t0` seconds of the scene and is `dur` seconds long, ending at beat `newTotal`. Beats become seconds
+ *  through the scene's tempo curve, as the engine reads them. */
+function shiftLine(line, tempo, t0, dur, bpb, newTotal) {
   const pts = []
-  for (const p of line || []) if (Array.isArray(p) && p.length >= 2 && Number.isFinite(Number(p[0]))) pts.push([Number(p[0]) * 60 / bpm, Number(p[1])])
+  for (const p of line || []) if (Array.isArray(p) && p.length >= 2 && Number.isFinite(Number(p[0]))) pts.push([tempoSeconds(tempo, Number(p[0])), Number(p[1])])
   if (!pts.length) return [[0, 0.5], [newTotal, 0.5]]
   pts.sort((x, y) => x[0] - y[0])
   const valAt = (t) => {
@@ -1289,18 +1266,19 @@ function shiftLine(line, bpm, t0, dur, bpb, newTotal) {
  *  room and seed are the piece's, so it renders like the part it replaces. */
 function chunkScore(j, sceneIdx, inst, a, b, lookback) {
   const src = j.scenes[sceneIdx]
-  const bpm = Number(src.bpm) || 100, bpb = Number(src.beats_per_bar) || 4
+  const tempo = readTempo(src), bpb = Number(src.beats_per_bar) || 4
   const part = (src.parts || []).find((p) => p && p.instrument === INSTRUMENTS[inst])
   if (!part) return null
   const t0 = a - lookback, dur = (b - a) + lookback
   const bars = Math.max(1, Math.ceil(dur - 1e-6)), newTotal = bars * bpb, sbpm = bpb * 60
   const controls = {}
-  for (const [name, line] of Object.entries(part.controls || {})) controls[name] = shiftLine(line, bpm, t0, dur, bpb, newTotal)
+  for (const [name, line] of Object.entries(part.controls || {})) controls[name] = shiftLine(line, tempo, t0, dur, bpb, newTotal)
   const notes = []
   for (const n of part.notes || []) {
-    const onset = Number(n[0]) * 60 / bpm
+    const beat = Number(n[0]) || 0, len = Number(n[1]) || 0
+    const onset = tempoSeconds(tempo, beat), off = tempoSeconds(tempo, beat + len)
     if (onset < t0 - 1e-3 || onset > t0 + dur + 1e-3) continue
-    notes.push([Math.max(0, (onset - t0) * bpb), (Number(n[1]) * 60 / bpm) * bpb, n[2], n[3]])
+    notes.push([Math.max(0, (onset - t0) * bpb), Math.max(0.02, (off - onset) * bpb), n[2], n[3]])
   }
   return { title: 'live', subtitle: '', seed: j.seed, room: j.room, scenes: [{ name: 'live', about: '', color: src.color, bpm: sbpm, beats_per_bar: bpb, bars, parts: [{ instrument: INSTRUMENTS[inst], gain: part.gain ?? 1, pan: part.pan ?? 0, controls, notes }] }] }
 }
@@ -1808,7 +1786,7 @@ async function playSound({ name, dry }) {
   } catch (e) {
     const msg = String((e && e.message) || e)
     if (typeof console !== 'undefined') console.warn('Sinew sound: ' + msg)
-    if (/decode|ogg|vorbis|audio/i.test(msg) || (e && e.name === 'EncodingError')) emit({ failed: { code: 'unavailable', words: OGG_WORDS } })
+    if (/decode|ogg|vorbis|audio/i.test(msg) || (e && e.name === 'EncodingError')) emit({ failed: new Failure('unavailable', OGG_WORDS) })
   }
 }
 

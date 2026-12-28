@@ -107,6 +107,17 @@ function loop(score, scene, instrument, frames) {
   }
 }
 
+/** One instrument's raw (unscaled) loop of a scene, folded to its exact length: fast, renders only that instrument. */
+function loopRaw(score, scene, instrument, frames) {
+  if (typeof E.sinew_loop_raw !== 'function') throw new Error('engine.wasm has no sinew_loop_raw.')
+  const [sp, len] = putScore(score)
+  try {
+    return render(frames, (lp, rp, n) => E.sinew_loop_raw(sp, len, scene, instrument, lp, n, rp, n))
+  } finally {
+    E.blood_free(sp, Math.max(1, len))
+  }
+}
+
 function note({ instrument, midi, velocity, seconds, a, b, c }) {
   const frames = Math.max(1, Math.round(seconds * SR))
   return render(frames, (lp, rp, n) => E.sinew_note(instrument, midi, velocity, seconds, a, b, c, lp, n, rp, n))
@@ -163,6 +174,8 @@ function handle(job) {
       return { out: part(job.score, job.scene, job.instrument), transfer: ['left', 'right'] }
     case 'loop':
       return { out: loop(job.score, job.scene, job.instrument, job.frames), transfer: ['left', 'right'] }
+    case 'loopRaw':
+      return { out: loopRaw(job.score, job.scene, job.instrument, job.frames), transfer: ['left', 'right'] }
     case 'note':
       return { out: note(job), transfer: ['left', 'right'] }
     case 'capPart':

@@ -33,7 +33,7 @@ def pair_d(M):
     return np.array(ds)
 
 def loss(d):
-    return float(np.sum(np.maximum(0, 2.10 - d) ** 2 + np.maximum(0, d - 4.80) ** 2) + 0.03 * np.sum((d - 3.3) ** 2))
+    return float(np.sum(3.0 * np.maximum(0, 2.12 - d) ** 2 + 3.0 * np.maximum(0, d - 4.82) ** 2) + 0.015 * np.sum((d - 3.3) ** 2))
 
 def main():
     names = sys.argv[1:] or ['sword_clash', 'sword_flesh', 'arrow_hit', 'arrow_flesh', 'build_place_small']
@@ -56,7 +56,7 @@ def main():
                 Q = P[i] * rng.uniform(0.75, 1.25)
             else:
                 Q = P[i] + rng.normal(0, scale, 3)
-            Q = np.clip(Q, -1.0, 1.0)
+            Q = np.clip(Q, -float(os.environ.get('HIT_BOUND','1.0')), float(os.environ.get('HIT_BOUND','1.0')))
             v = render_vec(name, fn, src, i, Q, None)
             old = V[i]; V[i] = v
             dd = pair_d(V); l = loss(dd)

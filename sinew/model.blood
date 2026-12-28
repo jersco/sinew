@@ -73,6 +73,43 @@ pub struct Meta {
     pub caps: Vec<CapInfo> = []
 }
 
+/// One point of a scene's tempo curve: bpm at a beat (both as the engine stores them, f32).
+pub struct TempoPt { pub beat: f64 = 0.0, pub bpm: f64 = 100.0 }
+
+fn seg_seconds(a: f64, e: f64, va: f64, vb: f64, b_end: f64) -> f64 {
+    let span = b_end - a
+    if span <= 0.0 || e <= a { return 0.0 }
+    let k = (vb - va) / span
+    if k.abs() < 1.0e-12 { return 60.0 * (e - a) / va }
+    let re = va + k * (e - a)
+    (60.0 / k) * (re / va).ln()
+}
+
+/// Seconds from beat 0 to `beat` under a scene's tempo (its bpm alone when it has no points): the same integral the
+/// engine uses, so scene starts and lengths match the music in the synth.
+pub fn tempo_seconds(pts: Vec<TempoPt>, bpm: f64, beat: f64) -> f64 {
+    if pts.len() == 0u64 { return beat * (60.0 / bpm) }
+    if beat <= 0.0 { return 0.0 }
+    let p0 = pts[0]
+    let v0 = p0.bpm
+    let b0 = p0.beat
+    if beat <= b0 { return 60.0 * beat / v0 }
+    let total = 60.0 * b0 / v0
+    let cur_b = b0
+    let cur_v = v0
+    for i in 1..pts.len() {
+        let nb = pts[i].beat
+        let nv = pts[i].bpm
+        let to = if beat < nb { beat } else { nb }
+        if to > cur_b { total += seg_seconds(cur_b, to, cur_v, nv, nb) }
+        if beat <= nb { return total }
+        cur_b = nb
+        cur_v = nv
+    }
+    if beat > cur_b { total += 60.0 * (beat - cur_b) / cur_v }
+    total
+}
+
 /// Parses what the page shows from a score's text; .None when the text is not JSON or not shaped like a score.
 pub fn parse_meta(text: str) -> Option<Meta> {
     let bytes = std.bytes.of_str(text)
@@ -85,7 +122,7 @@ pub fn parse_meta(text: str) -> Option<Meta> {
     let scenes = root.get_field("scenes") catch { _ => return .None }
     let .Some(scenes) = scenes else { return .None }
     let cursor = scenes
-    let at: f64 = 0.0
+    let at_frames = 0u64
     loop {
         let el = cursor.next_elem() catch { _ => return .None }
         let .Some(el) = el else { break }
@@ -94,13 +131,29 @@ pub fn parse_meta(text: str) -> Option<Meta> {
         if (el.opt_str("name") catch { _ => return .None }) is .Some(v) { si.name = v }
         if (el.opt_str("about") catch { _ => return .None }) is .Some(v) { si.about = v }
         if (el.opt_str("color") catch { _ => return .None }) is .Some(v) { si.color = v }
-        si.bpm = el.opt_f64("bpm") catch { _ => return .None } ?? 100.0
-        si.beats_per_bar = el.opt_f64("beats_per_bar") catch { _ => return .None } ?? 4.0
+        si.bpm = (el.opt_f64("bpm") catch { _ => return .None } ?? 100.0).to_f32().to_f64()
+        si.beats_per_bar = (el.opt_f64("beats_per_bar") catch { _ => return .None } ?? 4.0).to_f32().to_f64()
         si.bars = el.opt_f64("bars") catch { _ => return .None } ?? 4.0
         if !(si.bpm > 0.0) { si.bpm = 100.0 }
-        si.start = at
-        si.dur = si.bars * si.beats_per_bar * 60.0 / si.bpm
-        at += si.dur
+        // The optional tempo curve [[beat, bpm], ...] (bpm linear in beats between points), read as the engine reads it.
+        let pts: Vec<TempoPt> = []
+        let tz = el.get_field("tempo") catch { _ => .None }
+        if tz is .Some(tz) {
+            let ts = tz
+            loop {
+                let te = ts.next_elem() catch { _ => break }
+                let .Some(te) = te else { break }
+                let bv = te.index(0) catch { _ => continue }
+                let vv = te.index(1) catch { _ => continue }
+                let bf = bv.as_f64() catch { _ => continue }
+                let vf = vv.as_f64() catch { _ => continue }
+                if bf == bf && vf == vf && vf > 0.0 { pts.push(TempoPt { beat: bf.to_f32().to_f64(), bpm: vf.to_f32().to_f64() }) }
+            }
+        }
+        si.start = at_frames.to_f64() / 48000.0
+        let frames = (tempo_seconds(pts, si.bpm, si.bars * si.beats_per_bar) * 48000.0 + 0.5).floor().to_u64()
+        si.dur = frames.to_f64() / 48000.0
+        at_frames += frames
         let parts = el.get_field("parts") catch { _ => return .None }
         if parts is .Some(parts) {
             let ps = parts
@@ -213,7 +266,7 @@ pub fn parse_meta(text: str) -> Option<Meta> {
         }
         m.scenes.push(si)
     }
-    m.seconds = at
+    m.seconds = at_frames.to_f64() / 48000.0
     .Some(m)
 }
 

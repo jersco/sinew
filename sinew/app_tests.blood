@@ -58,7 +58,7 @@ test "first start: the default starter Blood Vigil is shown" {
     assert p.sees("Vigil")
     assert p.sees("Heartbeat, 0:00")
     assert p.sees("The vigil, 0:15")
-    assert p.sees("Ashes, 1:52")
+    assert p.sees("Ashes, 1:49")
     assert p.sees("00:00.0 / 00:40.5 · 64 BPM")
     assert p.sees(testing.containing("SCENE 01 / 06"))
 }
