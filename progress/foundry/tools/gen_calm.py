@@ -89,6 +89,86 @@ def calibrate_touches():
         print(f'touch_{kind}: lufs target {lufs:.2f} -> report lufs {d["lufs"]:.2f} rms.4 {m["rms"]:.2f} dBFS peak {m["peak"]:.3f} ({20*np.log10(m["peak"]+1e-12):.1f} dBFS) 2-6k {m["share26"]:.1f}% sec {m["seconds"]:.2f} crest {d["crest150"]:.1f} head {d["head_db"]:.1f} clicks {d["clicks"]} viol {d["violations"]}')
         write(f'touch_{kind}', p)
 
+def build_battle_calm(seed=501, voice_gain=1.0, iron_gain=0.70, wood_gain=0.51, feet_gain=0.284, air_gain=0.238,
+                      room=0.55, lp=2600.0, iron_rate=16.0, wood_rate=13.0, ev_dur=0.45, ev_attack=1.0,
+                      slave=0.8, iron_th=0.34, iron_nz=0.86, wood_th=0.50, wood_nz=0.64,
+                      voice_shelf_hz=500.0, voice_shelf=0.35):
+    """Crowd bed after reference/battle_bed_sketch.py: two 620-voice crowd exciter layers (men), smoothed low
+    iron and wood clouds, low feet and air, periodic slow waves on a 24 s ring (+1.5 s loop crossfade), room."""
+    rng = np.random.default_rng(seed)
+    S = 24.0
+    Ls = []
+    def wave_fn(per, depth, phase):
+        tt = np.linspace(0, S, 481)
+        yy = sum(np.sin(2 * np.pi * (k * tt / S) + phase * k) / np.sqrt(k) for k in range(1, per + 1))
+        amp = np.abs(yy).max()
+        def f(t):
+            y = sum(np.sin(2 * np.pi * (k * t / S) + phase * k) / np.sqrt(k) for k in range(1, per + 1))
+            return 10.0 ** (depth * y / amp / 20.0)
+        return f
+    def curve(fn, gain, step=0.5):
+        ts = np.arange(0.0, S + 1e-6, step)
+        pts = [[round(float(t), 3), round(float(gain * fn(t)), 5)] for t in ts]
+        pts[-1][1] = pts[0][1]
+        return pts
+    # voices: 620 throats each side (sketch men(620)); loudest layer
+    wv = wave_fn(5, 2.2 * slave, 0.4)
+    for side in (-0.85, 0.85):
+        layer = L(0.0, 1.0, side, {"type": "crowd", "count": 620, "dur_lo": 0.35, "dur_hi": 1.1,
+                                   "pitch_lo": 95.0, "pitch_hi": 215.0, "form_lo": 420.0, "form_hi": 640.0,
+                                   "bw_lo": 0.72, "bw_hi": 1.5, "bend": 0.16, "walk": 0.02, "cut": 1300.0,
+                                   "shelf_hz": voice_shelf_hz, "shelf": voice_shelf})
+        layer["gain"] = curve(wv, voice_gain)
+        Ls.append(layer)
+    def cloud_times(rate):
+        ts = []
+        t = rng.uniform(0.0, 1.0 / rate)
+        while t < S - 0.01:
+            ts.append(t)
+            t += rng.exponential(1.0 / rate) + 0.005
+        return ts
+    # iron cloud: dull low clanks, smooth attacks/tails so no single blow stands out
+    wi = wave_fn(6, 2.0 * slave, 1.7)
+    for t0 in cloud_times(iron_rate):
+        g = rng.uniform(0.5, 1.0) * wi(t0)
+        pan = rng.uniform(-0.9, 0.9)
+        hz = rng.uniform(125.0, 185.0)
+        dur = ev_dur * rng.uniform(0.85, 1.15)
+        att = ev_attack * rng.uniform(0.008, 0.02)
+        Ls.append(L(round(t0, 3), round(iron_gain * g * iron_th, 4), round(pan, 2),
+                    thump(round(hz, 1), round(rng.uniform(0.35, 0.6), 2), round(rng.uniform(0.05, 0.085), 3), round(att, 4)), dur=round(dur, 3)))
+        Ls.append(L(round(t0, 3), round(iron_gain * g * iron_nz, 4), round(pan * 0.85, 2),
+                    noise(round(hz * 2.6, 0), round(rng.uniform(1300, 1750), 0), round(rng.uniform(0.045, 0.085), 3), round(att * 1.3, 4), 1), dur=round(dur, 3)))
+    # wood / flesh cloud
+    ww = wave_fn(4, 2.0 * slave, 2.6)
+    for t0 in cloud_times(wood_rate):
+        g = rng.uniform(0.5, 1.0) * ww(t0)
+        pan = rng.uniform(-0.9, 0.9)
+        hz = rng.uniform(112.0, 170.0)
+        dur = ev_dur * rng.uniform(0.85, 1.15)
+        att = ev_attack * rng.uniform(0.012, 0.028)
+        Ls.append(L(round(t0, 3), round(wood_gain * g * wood_th, 4), round(pan, 2),
+                    thump(round(hz, 1), round(rng.uniform(0.35, 0.6), 2), round(rng.uniform(0.06, 0.10), 3), round(att, 4)), dur=round(dur, 3)))
+        Ls.append(L(round(t0, 3), round(wood_gain * g * wood_nz, 4), round(pan * 0.85, 2),
+                    noise(round(hz * 1.5, 0), round(rng.uniform(380, 520), 0), round(rng.uniform(0.045, 0.085), 3), round(att * 1.3, 4), 1), dur=round(dur, 3)))
+    # feet: low earth wave, breathing (slow 9 s, 2 dB)
+    wf = wave_fn(9, 2.0 * slave, 0.8)
+    for side in (-0.55, 0.55):
+        layer = L(0.0, 1.0, side, noise(55, 190, 0.0, 0.2, 1), laws={"dirt": 0.04})
+        layer["gain"] = curve(wf, feet_gain)
+        Ls.append(layer)
+    # air: low murmur of distance
+    wa = wave_fn(3, 2.0 * slave, 1.3)
+    for side in (-0.6, 0.6):
+        layer = L(0.0, 1.0, side, noise(250, 1100, 0.0, 0.2, 1), laws={"dirt": 0.04})
+        layer["gain"] = curve(wa, air_gain)
+        Ls.append(layer)
+    p = {"name": "battle_calm", "seconds": S, "seed": int(seed), "lufs": -30.0, "set": "city", "heavy": False,
+         "loop": True, "loop_xfade": True, "dirt": 0.05, "dirt_clean": 0.35, "layers": Ls,
+         "space": {"room": room, "room_decay": 1.7, "width": 2.0}}
+    if lp > 0.0: p["lowpass"] = float(lp)
+    return p
+
 def write_battle():
     p = build_battle_calm()
     write('battle_calm', p)
@@ -103,7 +183,7 @@ if __name__ == '__main__':
 
 # ---------------------------------------------------------------------------
 # battle_calm: a distant fight as one soft mass, 24 s ring (modelled on battle_bed_sketch.py)
-def build_battle_calm(seed=501, ev_scale=1.0, lp=1750.0, room=0.55, verb_decay=1.7, floor_mul=0.85, g0=1.6):
+def build_battle_calm_rumble(seed=501, ev_scale=1.0, lp=1750.0, room=0.55, verb_decay=1.7, floor_mul=0.85, g0=1.6):
     rng = np.random.default_rng(seed)
     S = 24.0
     Ls = []

@@ -98,6 +98,8 @@ pub struct SquelchCfg { pub dur: CV, pub rate: CV, pub lo: CV, pub hi: CV, pub b
 
 pub struct SprayCfg { pub count: u32, pub dur: CV, pub spread: CV, pub peak: CV, pub lo: CV, pub hi: CV, pub norm: bool }
 
+pub struct CrowdCfg { pub count: u32, pub dur_lo: CV, pub dur_hi: CV, pub pitch_lo: CV, pub pitch_hi: CV, pub form_lo: CV, pub form_hi: CV, pub bw_lo: CV, pub bw_hi: CV, pub bend: CV, pub walk: CV, pub cut: CV, pub shelf_hz: CV, pub shelf: CV, pub norm: bool }
+
 pub enum Exciter {
     Strike(StrikeCfg)
     Scrape(ScrapeCfg)
@@ -115,6 +117,7 @@ pub enum Exciter {
     Thump(ThumpCfg)
     Squelch(SquelchCfg)
     Spray(SprayCfg)
+    Crowd(CrowdCfg)
 }
 
 pub struct ModesCfg { pub shape: Shape, pub material: Material, pub size: CV, pub hz: CV, pub modes: u32, pub damp: CV, pub bend: CV, pub bend_fall: CV }
@@ -625,6 +628,44 @@ priv fn read_spray(ms: Vec<JMember>) -> SprayCfg fails { PatchError } {
     SprayCfg { count, dur, spread, peak, lo, hi, norm }
 }
 
+priv fn read_crowd(ms: Vec<JMember>) -> CrowdCfg fails { PatchError } {
+    let count: u32 = 620
+    let dur_lo = CV.const(0.35)
+    let dur_hi = CV.const(1.1)
+    let pitch_lo = CV.const(95.0)
+    let pitch_hi = CV.const(215.0)
+    let form_lo = CV.const(420.0)
+    let form_hi = CV.const(640.0)
+    let bw_lo = CV.const(0.72)
+    let bw_hi = CV.const(1.5)
+    let bend = CV.const(0.16)
+    let walk = CV.const(0.02)
+    let cut = CV.const(1300.0)
+    let shelf_hz = CV.const(0.0)
+    let shelf = CV.const(0.35)
+    let norm = true
+    for m in ms {
+        if m.key == "type" {
+        } else if m.key == "count" { count = jint(m.val, "crowd count", 1, 4000)?.to_u32() }
+        else if m.key == "dur_lo" { dur_lo = read_cv(m.val, "crowd dur_lo")? }
+        else if m.key == "dur_hi" { dur_hi = read_cv(m.val, "crowd dur_hi")? }
+        else if m.key == "pitch_lo" { pitch_lo = read_cv(m.val, "crowd pitch_lo")? }
+        else if m.key == "pitch_hi" { pitch_hi = read_cv(m.val, "crowd pitch_hi")? }
+        else if m.key == "form_lo" { form_lo = read_cv(m.val, "crowd form_lo")? }
+        else if m.key == "form_hi" { form_hi = read_cv(m.val, "crowd form_hi")? }
+        else if m.key == "bw_lo" { bw_lo = read_cv(m.val, "crowd bw_lo")? }
+        else if m.key == "bw_hi" { bw_hi = read_cv(m.val, "crowd bw_hi")? }
+        else if m.key == "bend" { bend = read_cv(m.val, "crowd bend")? }
+        else if m.key == "walk" { walk = read_cv(m.val, "crowd walk")? }
+        else if m.key == "cut" { cut = read_cv(m.val, "crowd cut")? }
+        else if m.key == "shelf_hz" { shelf_hz = read_cv(m.val, "crowd shelf_hz")? }
+        else if m.key == "shelf" { shelf = read_cv(m.val, "crowd shelf")? }
+        else if m.key == "norm" { norm = jbool(m.val, "crowd norm")? }
+        else { fail p_fail(m.val, "unknown field \"${m.key}\" in exciter crowd") }
+    }
+    CrowdCfg { count, dur_lo, dur_hi, pitch_lo, pitch_hi, form_lo, form_hi, bw_lo, bw_hi, bend, walk, cut, shelf_hz, shelf, norm }
+}
+
 pub fn read_exciter(v: JVal, where_: str) -> Exciter fails { PatchError } {
     let ms = jobj(v, "${where_}: exciter")?
     let kind = ""
@@ -635,7 +676,7 @@ pub fn read_exciter(v: JVal, where_: str) -> Exciter fails { PatchError } {
             found = true
         }
     }
-    if !found { fail p_fail(v, "${where_}: exciter needs a type (strike, scrape, blast, flow, grit, throat, bubbles, chatter, rub, whoosh, noise, pops, partials, thump, squelch, spray)") }
+    if !found { fail p_fail(v, "${where_}: exciter needs a type (strike, scrape, blast, flow, grit, throat, bubbles, chatter, rub, whoosh, noise, pops, partials, thump, squelch, spray, crowd)") }
     if kind == "strike" { return .Strike(read_strike(ms)?) }
     if kind == "scrape" { return .Scrape(read_scrape(ms)?) }
     if kind == "blast" { return .Blast(read_blast(ms)?) }
@@ -652,7 +693,8 @@ pub fn read_exciter(v: JVal, where_: str) -> Exciter fails { PatchError } {
     if kind == "thump" { return .Thump(read_thump(ms)?) }
     if kind == "squelch" { return .Squelch(read_squelch(ms)?) }
     if kind == "spray" { return .Spray(read_spray(ms)?) }
-    fail p_fail(v, "${where_}: unknown exciter type \"${kind}\" (strike, scrape, blast, flow, grit, throat, bubbles, chatter, rub, whoosh, noise, pops, partials, thump, squelch, spray)")
+    if kind == "crowd" { return .Crowd(read_crowd(ms)?) }
+    fail p_fail(v, "${where_}: unknown exciter type \"${kind}\" (strike, scrape, blast, flow, grit, throat, bubbles, chatter, rub, whoosh, noise, pops, partials, thump, squelch, spray, crowd)")
 }
 
 // ---------------------------------------------------------------------------

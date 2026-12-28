@@ -927,28 +927,40 @@ All 16 files pass `report` (0 clicks, 0 violations); LUFS targets −29.9..−30
 from 0.06 s (was 0.5 s; previous patches unchanged) and `loudness_lufs` treats a sound under 400 ms as one 400 ms
 block padded with zeros, so the short touches master and report correctly (existing tests pass).
 
-### S3 — `battle_calm`, 24 s loop (`patches/battle_calm.json`, `gen_calm.py`, `battle`)
+### S3 — `battle_calm`, 24 s loop (`patches/battle_calm.json`, `gen_calm.py`, new `crowd` exciter in `crowd.blood`)
 
-One `city` loop, 766 layers, `loop` + `loop_xfade`, `lowpass` 1750 Hz, room 0.55 / decay 1.7, width 2.0:
-four breathing noise floors (55–190, 100–360, 180–760, 250–1100 Hz, doubled left/right with slow periodic waves
-5–9 s), 76 far `throat`→`tube` voices (92–215 Hz, short rising/falling calls, no words), an iron cloud (8.2/s dull
-low thumps 135–255 Hz + 1.5–1.7 kHz noise, occasional very damped steel bar), a wood/flesh cloud (7.0/s thumps
-68–128 Hz + noise) with slow waves (4–6 s), and an opening soft thud in the first 12 ms so the first 150 ms pass
-crest/head. Planned `battle_far` is not made.
+Rebuilt after the owner rejected the first version as a rumble (36/57/6/0/0/0). New exciter **`crowd`** does what
+`men()` in `reference/battle_bed_sketch.py` does: `count` voices, each a short (0.35–1.1 s) rough sign-plus-noise
+tone at 95–215 Hz with a swelling/random-walk pitch, through an open-mouth band-pass (formant centre 420–640 Hz,
+band `0.72..1.5`×centre), wrapped over the buffer, RMS-normalised per voice and summed; then a 1900/1300 Hz-range
+2nd-order low-pass plus 60 Hz high-pass (`cut`, here 1300 Hz) and an optional gentle far tilt (`shelf_hz` 500, `shelf`
+0.35) so the mass sits as low as the sketch's hall reverb does. Two `crowd` layers of 620 voices each (left/right,
+`pan ±0.85`) carry the voices; they are the loudest layer.
+`battle_calm` is one `city` loop, 1288 layers, `loop` + `loop_xfade`, room 0.55 / 1.7 s, width 2.0, `lowpass` 2600:
+- voices: 2 × `crowd` 620, cut 1300, shelf 500/0.35, slow wave 5 s / 2.2 dB;
+- iron cloud: 16/s very smooth dull clanks (thump 125–185 Hz + noise up to 1300–1750 Hz, 0.45 s, long 8–20 ms
+  attacks), slow wave 6 s / 2 dB;
+- wood/flesh cloud: 13/s smooth low thuds (thump 112–170 Hz + noise 160–520 Hz), slow wave 4 s / 2 dB;
+- feet: two 55–190 Hz noise floors, slow wave 9 s / 2 dB; air: two 250–1100 Hz noise floors, slow wave 3 s / 2 dB.
+There is no one-off opening event; every component is a cloud or a periodic wave around the 24 s ring. Raw layer
+energies match the sketch weights exactly: voices 0 dB, iron **−4.04 dB**, wood **−6.02 dB**, feet **−11.00 dB**,
+air −13.02 dB (energy fractions 0.564 / 0.222 / 0.141 / 0.045 / 0.028 vs the sketch's 0.56 / 0.22 / 0.14 / 0.04 / 0.03).
 
 | measure | target | `battle_calm` |
 |---|---|---|
-| length / level | 24 s, −30 LUFS | 24.000 s, **−30.00 LUFS**, peak 0.143 (−16.9 dBFS) |
-| loudest 50 ms over median 50 ms | ≤ 8 dB | **6.46 dB** |
-| energy over 2.5 kHz | ≤ 5 % | **0.0012 %** |
-| bands `<60 / 60–250 / 250–2k / 2–6k / >6k` % | — | 2.02 / 79.19 / 18.78 / 0.01 / 0.0 |
-| seam WAV L / R (step / p99 = ratio) | ≤ own p99 | .00005/.00250 = **0.02**; .00029/.00244 = **0.12** |
-| seam decoded OGG L / R | ≤ own p99, frames equal | .00143/.00252 = **0.57**; .00034/.00242 = **0.14**; 1152000 = 1152000 |
-| `report` | 0 violations | 0 violations, 0 clicks |
+| length / level | 24 s, −30 LUFS | 24.000 s, **−30.00 LUFS**, peak 0.155, 0 violations, 0 clicks |
+| bands 20–120 / 120–350 / 350–1000 / 1000–2500 / 2500–5000 / 5000–10000 Hz (`place.py`) | sketch 10 / 54 / 32 / 3 / 0 / 0, each within 6 | **8 / 55 / 33 / 4 / 0 / 0** (diffs −2 / +1 / +1 / +1 / 0 / 0) |
+| loud bands (A) | sketch 1 / 17 / 66 / 13 / 2 / 1 | 0 / 16 / 65 / 18 / 0 / 0 |
+| `events` per band (`place.py`) | below 1.6 in every band | **1.4 / 0.3 / 0.0 / 0.1 / 0.8 / 0.6** |
+| `move` per band | — | 12 / 9 / 6 / 9 / 13 / 13 dB |
+| loudest 50 ms over median 50 ms | ≤ 8 dB | **5.01 dB** |
+| energy over 2.5 kHz | ≤ 5 % | **0.051 %** |
+| seam WAV L / R (step / p99) | ≤ own p99 | .00038/.00393 = **0.10**; .00061/.00405 = **0.15** |
+| seam decoded OGG L / R, frames | ≤ own p99, same length | .00180/.00397 = **0.45**; .00098/.00397 = **0.25**; 1152000 = 1152000 |
 
-`place.py` on it: bands 36/57/6/0/0/0 %, loud 5/57/33/5/0/0 %, events/s 2.2/1.6/1.3/2.5/3.2/3.7, move
-15/12/10/11/11/11 dB, tone 1.0; against `reference/real/ambience/battle-outdoors.wav` (0/0/44/49/5/2 %) it is duller
-and lower as a distant calm mass.
+Planned `battle_far` still not made. `blood test foundry` passes **42 tests** (adds the crowd exciter test); `blood
+check` passes; full pack exits 0 with 89 sounds, 507 WAVs + 507 OGGs. Not yet heard by a person: this rebuilt
+`battle_calm` is verified by these numbers only.
 
 ### Manifest and pack
 
@@ -957,7 +969,7 @@ entries; soft entries also carry `from`/`soft`). Checked that Studio's reader to
 `@derive(std.Json)` decoder (`std.json.decode`, `deny_unknown_fields` default false) decodes a manifest containing
 `"calm": true` without error (tested in a standalone Blood script). New entries sit in their sets: the eight
 `*_soft` blows in `fight`, the four touches and `battle_calm` in `city`. `blood check` passes, `blood test foundry`
-passes **41 tests** (adds the soft-stage test), and the release `foundry_cli pack sinew/foundry/pack.json -o
+passes **42 tests** (adds the soft-stage and crowd-exciter tests), and the release `foundry_cli pack sinew/foundry/pack.json -o
 sinew/assets/sounds` **exits 0** with **89 sounds, 507 WAVs + 507 OGGs + manifest.json** (unchanged sounds stayed
 cached; only the new files and loops were rendered). Not yet heard by a person: the whole calm set is verified by
 these numbers only.

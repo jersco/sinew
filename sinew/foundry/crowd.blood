@@ -1,0 +1,195 @@
+/// crowd: many throats far off (reference/battle_bed_sketch.py `men()`): each a short rough tone with a
+/// wandering pitch through an open-mouth formant, then the whole mass through a low-pass (and 60 Hz high-pass).
+namespace foundry
+
+priv fn crowd_normal(mut rng: Rng) -> f32 {
+    let a = rng.bip()
+    let b = rng.bip()
+    let c = rng.bip()
+    a + b + c
+}
+
+priv fn crowd_hp(x: [f32], fc: f32, mut y: [f32]) {
+    let w0 = TAU * fc / SRF
+    let cw = w0.cos()
+    let sw = w0.sin()
+    let alpha = sw / (2.0 * 0.70710678)
+    let a0 = 1.0 + alpha
+    let b0 = (1.0 + cw) * 0.5 / a0
+    let b1 = -(1.0 + cw) / a0
+    let b2 = (1.0 + cw) * 0.5 / a0
+    let a1 = -2.0 * cw / a0
+    let a2 = (1.0 - alpha) / a0
+    let x1: f32 = 0.0
+    let x2: f32 = 0.0
+    let y1: f32 = 0.0
+    let y2: f32 = 0.0
+    for i in 0..x.len() {
+        let v = x[i]
+        let o = b0 * v + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+        x2 = x1
+        x1 = v
+        y2 = y1
+        y1 = o
+        y[i] = o
+    }
+}
+
+priv fn crowd_lp(x: [f32], fc: f32, mut y: [f32]) {
+    let w0 = TAU * fc / SRF
+    let cw = w0.cos()
+    let sw = w0.sin()
+    let alpha = sw / (2.0 * 0.70710678)
+    let a0 = 1.0 + alpha
+    let b0 = (1.0 - cw) * 0.5 / a0
+    let b1 = (1.0 - cw) / a0
+    let b2 = (1.0 - cw) * 0.5 / a0
+    let a1 = -2.0 * cw / a0
+    let a2 = (1.0 - alpha) / a0
+    let x1: f32 = 0.0
+    let x2: f32 = 0.0
+    let y1: f32 = 0.0
+    let y2: f32 = 0.0
+    for i in 0..x.len() {
+        let v = x[i]
+        let o = b0 * v + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+        x2 = x1
+        x1 = v
+        y2 = y1
+        y1 = o
+        y[i] = o
+    }
+}
+
+pub fn exc_crowd(cfg: CrowdCfg, n: u64, laws: Laws, mut rng: Rng, vary: f32, mut out: [f32]) {
+    let _ = laws
+    let _ = vary
+    let count = cfg.count
+    let dlo = maxf(cfg.dur_lo.at(0.0), 0.03)
+    let dhi = maxf(cfg.dur_hi.at(0.0), dlo)
+    let plo = maxf(cfg.pitch_lo.at(0.0), 20.0)
+    let phi = maxf(cfg.pitch_hi.at(0.0), plo)
+    let flo = maxf(cfg.form_lo.at(0.0), 80.0)
+    let fhi = maxf(cfg.form_hi.at(0.0), flo)
+    let bwlo = maxf(cfg.bw_lo.at(0.0), 0.2)
+    let bwhi = maxf(cfg.bw_hi.at(0.0), bwlo * 1.05)
+    let bend = cfg.bend.at(0.0)
+    let walk = cfg.walk.at(0.0)
+    let cut = cfg.cut.at(0.0)
+    if n == 0 { return }
+    let raw: Vec<f32> = Vec.filled(n, 0.0)
+    for _v in 0..count {
+        let d = rng.range(dlo, dhi)
+        let m = maxf((d * SRF).round(), 8.0).to_u64()
+        let p = rng.range(plo, phi)
+        let sw = rng.range(0.3, 1.0)
+        let f1 = rng.range(flo, fhi)
+        let f_lo = f1 * bwlo
+        let f_hi = f1 * bwhi
+        // band-pass biquads for this mouth
+        let w0h = TAU * f_lo / SRF
+        let cwh = w0h.cos()
+        let swh = w0h.sin()
+        let ah = swh / (2.0 * 0.70710678)
+        let a0h = 1.0 + ah
+        let hb0 = (1.0 + cwh) * 0.5 / a0h
+        let hb1 = -(1.0 + cwh) / a0h
+        let hb2 = (1.0 + cwh) * 0.5 / a0h
+        let ha1 = -2.0 * cwh / a0h
+        let ha2 = (1.0 - ah) / a0h
+        let w0l = TAU * f_hi / SRF
+        let cwl = w0l.cos()
+        let swl = w0l.sin()
+        let al = swl / (2.0 * 0.70710678)
+        let a0l = 1.0 + al
+        let lb0 = (1.0 - cwl) * 0.5 / a0l
+        let lb1 = (1.0 - cwl) / a0l
+        let lb2 = (1.0 - cwl) * 0.5 / a0l
+        let la1 = -2.0 * cwl / a0l
+        let la2 = (1.0 - al) / a0l
+        let hx1: f32 = 0.0
+        let hx2: f32 = 0.0
+        let hy1: f32 = 0.0
+        let hy2: f32 = 0.0
+        let lx1: f32 = 0.0
+        let lx2: f32 = 0.0
+        let ly1: f32 = 0.0
+        let ly2: f32 = 0.0
+        let tmp: Vec<f32> = Vec.filled(m, 0.0)
+        let phase: f32 = 0.0
+        let wk: f32 = 0.0
+        let inv_sr_sqrt = 3.0 / SRF.sqrt()
+        for i in 0..m {
+            let t = i.to_f32() / SRF
+            wk += inv_sr_sqrt * crowd_normal(mut rng)
+            let q = p * (1.0 + bend * (PI * t / d).sin() * sw) * (1.0 + walk * wk)
+            phase += TAU * q / SRF
+            if phase > TAU { phase -= TAU }
+            let sgn = if phase < PI { 1.0 } else { -1.0 }
+            let x = 0.5 * sgn + 0.5 * crowd_normal(mut rng)
+            // high-pass
+            let yh = hb0 * x + hb1 * hx1 + hb2 * hx2 - ha1 * hy1 - ha2 * hy2
+            hx2 = hx1
+            hx1 = x
+            hy2 = hy1
+            hy1 = yh
+            // low-pass
+            let yl = lb0 * yh + lb1 * lx1 + lb2 * lx2 - la1 * ly1 - la2 * ly2
+            lx2 = lx1
+            lx1 = yh
+            ly2 = ly1
+            ly1 = yl
+            let env = (PI * i.to_f32() / m.to_f32()).sin().pow(1.2)
+            tmp[i] = yl * env
+        }
+        let ms: f32 = 0.0
+        for i in 0..m { ms += tmp[i] * tmp[i] }
+        let sd = (ms / m.to_f32()).sqrt()
+        let g = rng.range(0.4, 1.0) / maxf(sd, 0.000001)
+        let start = (rng.unit() * n.to_f32()).to_u64() % n
+        for i in 0..m {
+            let idx = (start + i) % n
+            raw[idx] += g * tmp[i]
+        }
+    }
+    let shz = cfg.shelf_hz.at(0.0)
+    let sh = clampf(cfg.shelf.at(0.0), 0.0, 1.0)
+    if cut > 1.0 {
+        let a: Vec<f32> = Vec.filled(n, 0.0)
+        crowd_hp(raw, 60.0, mut a)
+        crowd_lp(a, cut, mut out)
+    } else {
+        for i in 0..n { out[i] = raw[i] }
+    }
+    // optional gentle far/hall tilt: two one-pole shelves, high-band gain sh above shz (magnitude (1+sh*r^2)/(1+r^2))
+    if shz > 1.0 && sh < 0.999 {
+        let c = sh.sqrt()
+        let aa = 1.0 - (-TAU * shz / SRF).exp()
+        let b: Vec<f32> = Vec.filled(n, 0.0)
+        let l1: f32 = 0.0
+        let l2: f32 = 0.0
+        for i in 0..n {
+            l1 += aa * (out[i] - l1)
+            let v = l1 + c * (out[i] - l1)
+            l2 += aa * (v - l2)
+            b[i] = l2 + c * (v - l2)
+        }
+        for i in 0..n { out[i] = b[i] }
+    }
+    if cfg.norm {
+        let pk: f32 = 0.0
+        for i in 0..n { let a = out[i].abs(); if a > pk { pk = a } }
+        if pk > 1e-9 { let g = 1.0 / pk; for i in 0..n { out[i] *= g } }
+    }
+}
+
+test "crowd: many voices make a continuous formant mass" {
+    let n: u64 = 48000
+    let out: Vec<f32> = Vec.filled(n, 0.0)
+    let cc = CrowdCfg { count: 40, dur_lo: CV.const(0.2), dur_hi: CV.const(0.3), pitch_lo: CV.const(95.0), pitch_hi: CV.const(215.0), form_lo: CV.const(420.0), form_hi: CV.const(640.0), bw_lo: CV.const(0.72), bw_hi: CV.const(1.5), bend: CV.const(0.16), walk: CV.const(0.02), cut: CV.const(1300.0), shelf_hz: CV.const(0.0), shelf: CV.const(0.35), norm: true }
+    exc_crowd(cc, n, Laws.none(), mut Rng.from(7, 1, 1), 0.0, mut out)
+    let pk: f32 = 0.0
+    let s: f32 = 0.0
+    for i in 0..n { pk = maxf(pk, out[i].abs()); s += out[i] * out[i] }
+    assert pk > 0.95 && pk < 1.05 && s > 10.0
+}
