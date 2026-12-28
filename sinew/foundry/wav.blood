@@ -65,3 +65,123 @@ test "wav: header and size are right" {
     // first right sample -0.25 -> 0xe00000 little endian
     assert b[47] == 0x00 && b[48] == 0x00 && b[49] == 0xe0
 }
+
+/// WAV reader for found sounds: PCM, 48 kHz, stereo, 16 or 24 bit. Returns the file's samples as f32
+/// (s / 32768 or s / 8388608) with no gain, trim or filter; anything else is refused with a plain reason.
+pub struct WavRead {
+    pub ok: bool
+    pub bad: str
+    pub left: Vec<f32>
+    pub right: Vec<f32>
+}
+
+priv fn rd_u16(b: [u8], i: u64) -> u32 {
+    b[i].to_u32() | (b[i + 1].to_u32() << 8)
+}
+
+priv fn rd_u32(b: [u8], i: u64) -> u32 {
+    b[i].to_u32() | (b[i + 1].to_u32() << 8) | (b[i + 2].to_u32() << 16) | (b[i + 3].to_u32() << 24)
+}
+
+priv fn rd_tag(b: [u8], i: u64, t: str) -> bool {
+    if i + 4 > b.len() { return false }
+    b[i] == t.byte(0) && b[i + 1] == t.byte(1) && b[i + 2] == t.byte(2) && b[i + 3] == t.byte(3)
+}
+
+priv fn wav_bad(msg: str) -> WavRead {
+    WavRead { ok: false, bad: msg.clone(), left: [], right: [] }
+}
+
+priv fn pcm16(b: [u8], i: u64) -> f32 {
+    let u = rd_u16(b, i)
+    let v: f32 = if u >= 32768u32 { u.to_f32() - 65536.0 } else { u.to_f32() }
+    v / 32768.0
+}
+
+priv fn pcm24(b: [u8], i: u64) -> f32 {
+    let u = b[i].to_u32() | (b[i + 1].to_u32() << 8) | (b[i + 2].to_u32() << 16)
+    let v: f32 = if u >= 8388608u32 { u.to_f32() - 16777216.0 } else { u.to_f32() }
+    v / 8388608.0
+}
+
+pub fn read_wav(b: [u8]) -> WavRead {
+    let nb = b.len()
+    if nb < 12 || !rd_tag(b, 0, "RIFF") || !rd_tag(b, 8, "WAVE") { return wav_bad("not a RIFF/WAVE file") }
+    let pos: u64 = 12
+    let got_fmt = false
+    let got_data = false
+    let fmt_tag: u32 = 0
+    let ch: u32 = 0
+    let rate: u32 = 0
+    let bits: u32 = 0
+    let dpos: u64 = 0
+    let dlen: u64 = 0
+    while pos + 8 <= nb {
+        let sz = rd_u32(b, pos + 4).to_u64()
+        let body = pos + 8
+        if rd_tag(b, pos, "fmt ") {
+            if sz < 16 || body + 16 > nb { return wav_bad("fmt chunk is too short") }
+            fmt_tag = rd_u16(b, body)
+            ch = rd_u16(b, body + 2)
+            rate = rd_u32(b, body + 4)
+            bits = rd_u16(b, body + 14)
+            got_fmt = true
+        } else if rd_tag(b, pos, "data") {
+            dpos = body
+            dlen = if body + sz > nb { nb - body } else { sz }
+            got_data = true
+        }
+        pos += 8 + sz + (sz & 1)
+    }
+    if !got_fmt { return wav_bad("no fmt chunk") }
+    if !got_data { return wav_bad("no data chunk") }
+    if fmt_tag != 1u32 { return wav_bad("format ${fmt_tag} is not PCM") }
+    if rate != 48000u32 { return wav_bad("sample rate ${rate} Hz, need 48000 Hz") }
+    if ch != 2u32 { return wav_bad("${ch} channel(s), need stereo") }
+    if bits != 16u32 && bits != 24u32 { return wav_bad("${bits}-bit samples, need 16 or 24 bit PCM") }
+    let bps: u64 = if bits == 16u32 { 2u64 } else { 3u64 }
+    let fb = bps * 2u64
+    if dlen < fb { return wav_bad("no audio frames") }
+    if dlen % fb != 0u64 { return wav_bad("data chunk is not whole frames") }
+    let frames = dlen / fb
+    let left: Vec<f32> = Vec.with_capacity(frames)
+    let right: Vec<f32> = Vec.with_capacity(frames)
+    for i in 0..frames {
+        let p = dpos + i * fb
+        if bits == 16u32 {
+            left.push(pcm16(b, p))
+            right.push(pcm16(b, p + 2))
+        } else {
+            left.push(pcm24(b, p))
+            right.push(pcm24(b, p + 3))
+        }
+    }
+    WavRead { ok: true, bad: "", left, right }
+}
+
+test "wav: reader gives the exact 16-bit samples and refuses a wrong rate or mono" {
+    let b: Vec<u8> = Vec.with_capacity(56)
+    put_tag(mut b, "RIFF"); put_u32(mut b, 36 + 12); put_tag(mut b, "WAVE")
+    put_tag(mut b, "fmt "); put_u32(mut b, 16)
+    put_u16(mut b, 1); put_u16(mut b, 2); put_u32(mut b, 48000); put_u32(mut b, 48000 * 4)
+    put_u16(mut b, 4); put_u16(mut b, 16)
+    put_tag(mut b, "data"); put_u32(mut b, 12)
+    put_u16(mut b, 0); put_u16(mut b, 32767)
+    put_u16(mut b, 1234); put_u16(mut b, 32768)
+    put_u16(mut b, 65536 - 1234); put_u16(mut b, 100)
+    let r = read_wav(b.clone())
+    assert r.ok
+    assert r.left.len() == 3 && r.right.len() == 3
+    assert r.left[0] == 0.0 && r.right[0] == 32767.0 / 32768.0
+    assert r.left[1] == 1234.0 / 32768.0 && r.right[1] == -1.0
+    assert r.left[2] == -1234.0 / 32768.0 && r.right[2] == 100.0 / 32768.0
+    // a wrong sample rate is refused
+    let q = b.clone()
+    q[24] = 0xac; q[25] = 0x44; q[26] = 0; q[27] = 0 // 44100 Hz
+    let bad = read_wav(q)
+    assert !bad.ok
+    // mono is refused too
+    let m = b.clone()
+    m[22] = 1; m[23] = 0
+    assert !read_wav(m).ok
+}

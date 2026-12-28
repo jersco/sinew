@@ -158,6 +158,19 @@
    "calm": true
   },
   {
+   "name": "body_water",
+   "title": "Body meets water",
+   "set": "fight",
+   "files": ["body_water.wav", "body_water-1.wav", "body_water-2.wav", "body_water-3.wav", "body_water-4.wav"],
+   "length": 1.100,
+   "loudness": -25.0,
+   "peak": 0.44,
+   "seed": 0,
+   "source": "SSE Library (USC Cinema, archive.org), cut and softened",
+   "licence": "CC0 1.0",
+   "calm": true
+  },
+  {
    "name": "bone_break",
    "title": "Bone break",
    "set": "fight",
@@ -266,6 +279,46 @@
    "seed": 23,
    "source": "foundry",
    "licence": "Sinew original, rendered by the Foundry"
+  },
+  {
+   "name": "horse_gallop",
+   "title": "Horse gallop (soft earth)",
+   "set": "fight",
+   "files": ["horse_gallop.wav", "horse_gallop-1.wav", "horse_gallop-2.wav", "horse_gallop-3.wav", "horse_gallop-4.wav"],
+   "length": 4.000,
+   "loudness": -26.0,
+   "peak": 0.33,
+   "seed": 0,
+   "source": "SSE Library (USC Cinema, archive.org), cut and softened",
+   "licence": "CC0 1.0",
+   "loop_points": {"start": 0.0, "end": 4.000},
+   "calm": true
+  },
+  {
+   "name": "house_fall",
+   "title": "Timber house falls",
+   "set": "fight",
+   "files": ["house_fall.wav", "house_fall-1.wav", "house_fall-2.wav", "house_fall-3.wav", "house_fall-4.wav"],
+   "length": 2.400,
+   "loudness": -22.4,
+   "peak": 0.35,
+   "seed": 701,
+   "source": "foundry",
+   "licence": "Sinew original, rendered by the Foundry",
+   "calm": true
+  },
+  {
+   "name": "ice_break",
+   "title": "Ice breaks",
+   "set": "fight",
+   "files": ["ice_break.wav", "ice_break-1.wav", "ice_break-2.wav", "ice_break-3.wav", "ice_break-4.wav"],
+   "length": 1.291,
+   "loudness": -25.5,
+   "peak": 0.36,
+   "seed": 0,
+   "source": "SSE Library (USC Cinema, archive.org), cut and softened",
+   "licence": "CC0 1.0",
+   "calm": true
   },
   {
    "name": "knife_throw",
@@ -665,6 +718,19 @@
    "source": "foundry",
    "licence": "Sinew original, rendered by the Foundry",
    "loop_points": {"start": 0.0, "end": 28.000}
+  },
+  {
+   "name": "horse_neigh",
+   "title": "Horse neigh",
+   "set": "creatures",
+   "files": ["horse_neigh.wav", "horse_neigh-1.wav", "horse_neigh-2.wav", "horse_neigh-3.wav", "horse_neigh-4.wav"],
+   "length": 1.970,
+   "loudness": -21.8,
+   "peak": 0.20,
+   "seed": 0,
+   "source": "SSE Library (USC Cinema, archive.org), cut and softened",
+   "licence": "CC0 1.0",
+   "calm": true
   },
   {
    "name": "kings_call",
