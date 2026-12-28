@@ -18,10 +18,10 @@ def soft(x,ms,cut,length,width=1.):
     x=round_in(press(tilt(x,1500,cut,4200)),ms); n=int(length*R); x=x[:n]; t=np.arange(len(x))/R; x=x*(np.exp(-np.maximum(t-length*.25,0)/(length*.28))*np.clip((length-t)/.04,0,1))[:,None]; m=x.mean(1,keepdims=True); return loud(m+width*(x-m),-27)
 def touch(kind,r):
     t=T_(.24); n=len(t); N=lambda lo,hi,tau,rise=.002: norm(filt(r.normal(size=n),lo,hi)*np.exp(-t/tau)*(1-np.exp(-t/rise))); v=r.uniform(.93,1.08)
-    if kind=='wood': o=.8*thump(t,205*v,.25,.020,.0016)+.45*thump(t,388*v,.15,.012,.0012)+.30*N(300,1700,.008)
-    if kind=='stone': o=.55*thump(t,150*v,.3,.016,.0015)+.55*N(420,2300,.010,.001)+.22*np.r_[np.zeros(int(.028*R)),N(700,2600,.018,.006)][:n]
+    if kind=='wood': o=.55*thump(t,205*v,.25,.018,.0016)+.75*thump(t,430*v,.12,.013,.0012)+.35*thump(t,690*v,.1,.008,.001)+.9*N(350,1700,.007)
+    if kind=='stone': o=.16*thump(t,170*v,.3,.012,.0015)+1.0*N(430,1000,.009,.001)+.45*np.r_[np.zeros(int(.026*R)),N(520,1300,.022,.006)][:n]      # a knock, then the grit under the hand
     if kind=='cloth': o=.9*N(260,1500,.030,.009)+.25*thump(t,120*v,.3,.022,.004)+.35*np.r_[np.zeros(int(.045*R)),N(350,1900,.022,.012)][:n]
-    if kind=='iron': o=.6*thump(t,168*v,.25,.018,.0015)+.30*N(500,2400,.006,.001)+.20*sum(a*np.sin(2*np.pi*f*v*t+r.uniform(0,6))*np.exp(-t/q) for f,a,q in((733,1,.016),(1127,.8,.012),(1741,.6,.009),(2390,.35,.007)))*(1-np.exp(-t/.0012))
+    if kind=='iron': o=.14*thump(t,190*v,.25,.012,.0015)+.45*N(600,2200,.005,.001)+1.1*norm(sum(a*np.sin(2*np.pi*f*v*t+r.uniform(0,6))*np.exp(-t/q) for f,a,q in((521,.7,.018),(733,1,.022),(1127,.9,.017),(1741,.6,.012),(2390,.25,.008)))*(1-np.exp(-t/.0012)))   # five partials that agree on no note, dead in 25 ms
     y=filt(o,70,3400,1); y=np.stack([y,np.roll(y,int(.0003*R))],1)*np.clip((.22-t)/.05,0,1)[:,None]; return loud(y[:int(.22*R)],-33)
 if __name__=='__main__':
     O=sys.argv[1]; os.makedirs(O,exist_ok=True)
