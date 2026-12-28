@@ -578,3 +578,65 @@ test "rules: a click and a hot end are flagged" {
     let (c1, _) = report_clicks(m)
     assert c1 > 0
 }
+
+// ---------------------------------------------------------------------------
+// Loop seam: per channel, the wrap step |x[0] - x[n-1]| against the 99th percentile of the steps
+// |x[i] - x[i-1]| inside the file. A loop whose first sample jumps away from its last by more than
+// its own ordinary sample steps ticks when it repeats.
+
+pub struct SeamInfo {
+    pub ok: bool
+    pub seam_l: f32
+    pub seam_r: f32
+    pub p99_l: f32
+    pub p99_r: f32
+}
+
+priv fn p99_of(x: [f32]) -> f32 {
+    // 99th percentile of |x[i] - x[i-1]| with linear interpolation between ranks (numpy's default)
+    let n = x.len()
+    if n < 2 { return 0.0 }
+    let m = n - 1
+    let steps: Vec<f32> = Vec.with_capacity(m)
+    for i in 1..n {
+        let d = (x[i] - x[i - 1]).abs()
+        steps.push(d)
+    }
+    steps.sort()
+    let rank = 0.99 * (m - 1).to_f32()
+    let lo = rank.floor().to_u64()
+    let frac = rank - lo.to_f32()
+    if lo + 1 >= m { return steps[m - 1] }
+    steps[lo] + (steps[lo + 1] - steps[lo]) * frac
+}
+
+/// Compare each channel's wrap step with its own 99th-percentile step. ok when seam <= p99 on both.
+pub fn seam_check(st: Stereo) -> SeamInfo {
+    let n = st.left.len()
+    if n < 2 { return SeamInfo { ok: true, seam_l: 0.0, seam_r: 0.0, p99_l: 0.0, p99_r: 0.0 } }
+    let seam_l = (st.left[0] - st.left[n - 1]).abs()
+    let seam_r = (st.right[0] - st.right[n - 1]).abs()
+    let p99_l = p99_of(st.left)
+    let p99_r = p99_of(st.right)
+    let ok = seam_l <= p99_l + 1e-7 && seam_r <= p99_r + 1e-7
+    SeamInfo { ok, seam_l, seam_r, p99_l, p99_r }
+}
+
+test "rules: seam check measures each channel against its own step percentile" {
+    let n = 48000u64
+    let l: Vec<f32> = Vec.filled(n, 0.0)
+    let r: Vec<f32> = Vec.filled(n, 0.0)
+    for i in 0..n {
+        l[i] = 0.2 * (TAU * 100.0 * i.to_f32() / SRF).sin()
+        r[i] = 0.15 * (TAU * 150.0 * i.to_f32() / SRF).sin() + 0.01
+    }
+    let good = Stereo { left: l.clone(), right: r.clone() }
+    let a = seam_check(good)
+    assert a.ok
+    // a jump on the right channel only must fail on the right even if the mono mean hides it
+    let r2 = r.clone()
+    r2[0] += 0.25
+    let bad = Stereo { left: l, right: r2 }
+    let b = seam_check(bad)
+    assert !b.ok
+}

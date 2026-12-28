@@ -56,6 +56,9 @@ pub struct Body {
     pub pitch_sure: f32 = 1.0,
     /// True when the noise bands are a dense, full-length bed meant for the STFT noise synthesizer.
     pub dense: bool = false,
+    /// Which partial family gave the learned note ("harmonic", "bar", "marimba", "tubular chime",
+    /// "church bell", "handbell", or "loudest partial"/"none" when none fit).
+    @std.Json(omit_empty) pub family: str = "",
 }
 
 pub fn Body.to_json(b: Body) -> str {

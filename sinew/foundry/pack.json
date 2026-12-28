@@ -1177,6 +1177,116 @@
     2096,
     2370
    ]
+  },
+  {
+   "name": "wall_fall",
+   "title": "Wall fall",
+   "set": "fight",
+   "patch": "patches/wall_fall.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685,
+    1822,
+    2096,
+    2370
+   ]
+  },
+  {
+   "name": "wall_crack",
+   "title": "Wall crack",
+   "set": "fight",
+   "patch": "patches/wall_crack.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685,
+    1822,
+    2096,
+    2370
+   ]
+  },
+  {
+   "name": "ram_hit",
+   "title": "Ram hit",
+   "set": "fight",
+   "patch": "patches/ram_hit.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685,
+    1822,
+    2096,
+    2370
+   ]
+  },
+  {
+   "name": "ladder_set",
+   "title": "Ladder set",
+   "set": "fight",
+   "patch": "patches/ladder_set.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685,
+    1822,
+    2096,
+    2370
+   ]
+  },
+  {
+   "name": "ladder_fall",
+   "title": "Ladder fall",
+   "set": "fight",
+   "patch": "patches/ladder_fall.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685,
+    1822,
+    2096,
+    2370
+   ]
+  },
+  {
+   "name": "tower_roll",
+   "title": "Tower roll",
+   "set": "fight",
+   "patch": "patches/tower_roll.json",
+   "vary": 0.6,
+   "seeds": []
+  },
+  {
+   "name": "tower_bridge",
+   "title": "Tower bridge",
+   "set": "fight",
+   "patch": "patches/tower_bridge.json",
+   "vary": 0.6,
+   "seeds": [
+    1137,
+    1274,
+    1411,
+    1548,
+    1685,
+    1822,
+    2096,
+    2370
+   ]
   }
  ]
 }

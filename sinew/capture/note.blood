@@ -1,0 +1,193 @@
+/// The heard note of a struck body: fit the strong partials (modes) to the known families
+/// (string/harmonic, free-free bar, marimba bar, tubular chime over a missing fundamental, church
+/// bell, handbell), weighted by each mode's loudness over the first second. The family whose fit
+/// explains the most loudness with the right partial pattern wins; when none fits, the loudest
+/// partial is kept and `pitch_sure` is low.
+namespace capture
+
+pub struct NoteGuess { pub root: f64, pub family: str, pub pitch_sure: f32, pub score: f64 }
+
+const NOTE_T: f64 = 1.0
+const NOTE_HSIG: f64 = 0.03
+const NOTE_HREF: f64 = 4.0
+
+fn eval_family(name: str, hz: [f64], w: [f64], tot: f64, ratios: [f64], priors: [f64],
+               tol: f64, minr: u64, sigmin: u64, sigshare: f64, is_harmonic: bool,
+               accept: f64) -> (f64, f64, str, f64) {
+    let n = hz.len()
+    let nr = ratios.len()
+    let mut_best_score: f64 = 0.0
+    let mut_best_f: f64 = 0.0
+    let mut_best_fam: str = ""
+    if n == 0 || nr == 0 || tot <= 0.0 { return (mut_best_score, mut_best_f, mut_best_fam, accept) }
+    // candidates from every mode and every template ratio, sorted for stable dedup
+    let cands: Vec<f64> = []
+    for i in 0..n {
+        for j in 0..nr {
+            let f = hz[i] / ratios[j]
+            if f >= 12.0 && f <= 6000.0 { cands.push(f) }
+        }
+    }
+    let nc = cands.len()
+    for i in 1..nc {
+        let v = cands[i]
+        let j = i
+        while j > 0 && cands[j - 1] > v {
+            cands[j] = cands[j - 1]
+            j -= 1
+        }
+        cands[j] = v
+    }
+    let rw: Vec<f64> = Vec.filled(nr, 0.0)
+    let last: f64 = -1e30
+    for ci in 0..nc {
+        let c = cands[ci]
+        if ci > 0 && (c - last).abs() / (if last > 0.0 { last } else { 1.0 }) < 0.002 { continue }
+        last = c
+        // pass 1: matched loudness and refined frequency
+        let mw: f64 = 0.0
+        let num: f64 = 0.0
+        for j in 0..nr { rw[j] = 0.0 }
+        for i in 0..n {
+            let h = hz[i]
+            let be: f64 = 1e30
+            let bj: u64 = 0
+            for j in 0..nr {
+                let e = (h / (c * ratios[j]) - 1.0).abs()
+                if e < be { be = e; bj = j }
+            }
+            if be <= tol {
+                mw += w[i]
+                rw[bj] += w[i]
+                num += w[i] * (h / ratios[bj])
+            }
+        }
+        if mw <= 0.0 { continue }
+        let present: u64 = 0
+        for j in 0..nr { if rw[j] > 0.0 { present += 1 } }
+        if present < minr { continue }
+        let f = num / mw
+        // pass 2 at the refined frequency
+        let mw2: f64 = 0.0
+        let errsum: f64 = 0.0
+        for j in 0..nr { rw[j] = 0.0 }
+        for i in 0..n {
+            let h = hz[i]
+            let be: f64 = 1e30
+            let bj: u64 = 0
+            for j in 0..nr {
+                let e = (h / (f * ratios[j]) - 1.0).abs()
+                if e < be { be = e; bj = j }
+            }
+            if be <= tol {
+                mw2 += w[i]
+                errsum += w[i] * be
+                rw[bj] += w[i]
+            }
+        }
+        if mw2 <= 0.0 { continue }
+        let cnt: u64 = 0
+        for j in 0..nr { if rw[j] > 0.0 { cnt += 1 } }
+        if cnt < minr { continue }
+        // significant partials and expected-pattern fit
+        let pred: f64 = 0.0
+        if is_harmonic {
+            let nsig: u64 = 0
+            let low: u64 = 0
+            for j in 0..nr {
+                let share = rw[j] / mw2
+                if share >= NOTE_HSIG {
+                    nsig += 1
+                    if ratios[j] <= 4.0 { low += 1 }
+                }
+            }
+            if nsig < minr || low < 1 { continue }
+            pred = clampf(nsig.to_f64() / NOTE_HREF, 0.0, 1.0)
+        } else {
+            let nsig: u64 = 0
+            let psum: f64 = 0.0
+            let ptot: f64 = 0.0
+            for j in 0..nr {
+                ptot += priors[j]
+                if rw[j] / mw2 >= sigshare { nsig += 1 }
+                if rw[j] > 0.0 { psum += priors[j] }
+            }
+            if nsig < sigmin { continue }
+            // a template built on a fundamental (bar, marimba, handbell) needs its fundamental
+            if ratios[0] == 1.0 && rw[0] / mw2 < sigshare { continue }
+            pred = if ptot > 0.0 { psum / ptot } else { 0.0 }
+        }
+        let cov = mw2 / tot
+        let errmean = errsum / mw2
+        let qual = clamp01(1.0 - errmean / tol)
+        let sc0 = cov * (0.35 + 0.65 * pred) * (0.5 + 0.5 * qual)
+        // slight preference for a specific partial family over the general harmonic one
+        let sc = if is_harmonic { sc0 } else { sc0 * 1.05 }
+        if sc >= accept && sc > mut_best_score {
+            mut_best_score = sc
+            mut_best_f = f
+            mut_best_fam = name.clone()
+        }
+    }
+    (mut_best_score, mut_best_f, mut_best_fam, accept)
+}
+
+/// The heard note of a struck body from its learned modes.
+pub fn analyze_note(modes: [Mode]) -> NoteGuess {
+    let nm = modes.len()
+    let hz: Vec<f64> = Vec.with_capacity(nm)
+    let w: Vec<f64> = Vec.with_capacity(nm)
+    let tot: f64 = 0.0
+    for m in modes {
+        if m.hz <= 0.0 || m.t60 <= 0.0 || !finite(m.gain) || !finite(m.hz) || !finite(m.t60) { continue }
+        let sigma = T60_TO_SIGMA / m.t60
+        let wsig = 2.0 * sigma * NOTE_T
+        let ww = if wsig.abs() > 1e-9 {
+            m.gain * m.gain * (1.0 - (-wsig).exp()) / (2.0 * sigma)
+        } else {
+            m.gain * m.gain * NOTE_T
+        }
+        if !finite(ww) || ww <= 0.0 { continue }
+        hz.push(m.hz)
+        w.push(ww)
+        tot += ww
+    }
+    if hz.len() == 0 || tot <= 0.0 {
+        return NoteGuess { root: 60.0, family: "none", pitch_sure: 0.15f32, score: 0.0 }
+    }
+    let h: [f64] = hz
+    let ww: [f64] = w
+    let r_harm: [f64; 14] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0]
+    let p_harm: [f64; 14] = [1.0, 0.6155722066724582, 0.46346305677196975, 0.37892914162759955, 0.32413131933855255, 0.28529497656828423, 0.2561128517887139, 0.23325824788420185, 0.2147980049924181, 0.199526231496888, 0.18664876487807674, 0.17561965827870596, 0.16605029572473692, 0.15765595333275484]
+    let bs: f64 = 0.0
+    let bf: f64 = 0.0
+    let bfam: str = ""
+    let bthr: f64 = 1.0
+    let (s1, f1, n1, t1) = eval_family("harmonic", h, ww, tot, r_harm, p_harm, 0.015, 2, 0, 0.0, true, 0.50)
+    if s1 > bs { bs = s1; bf = f1; bfam = n1; bthr = t1 }
+    let (s2, f2, n2, t2) = eval_family("bar", h, ww, tot, [1.0, 2.756, 5.404], [1.0, 0.65, 0.4], 0.02, 3, 2, 0.03, false, 0.50)
+    if s2 > bs { bs = s2; bf = f2; bfam = n2; bthr = t2 }
+    let (s3, f3, n3, t3) = eval_family("marimba", h, ww, tot, [1.0, 4.0, 10.0], [1.0, 0.6, 0.35], 0.02, 2, 2, 0.05, false, 0.50)
+    if s3 > bs { bs = s3; bf = f3; bfam = n3; bthr = t3 }
+    let (s4, f4, n4, t4) = eval_family("tubular chime", h, ww, tot, [2.0, 3.0, 4.0], [0.5, 1.0, 0.8], 0.03, 3, 3, 0.05, false, 0.30)
+    if s4 > bs { bs = s4; bf = f4; bfam = n4; bthr = t4 }
+    let (s5, f5, n5, t5) = eval_family("church bell", h, ww, tot, [0.5, 1.0, 1.2, 1.5, 2.0], [0.5, 1.0, 0.8, 0.6, 1.0], 0.02, 4, 4, 0.03, false, 0.58)
+    if s5 > bs { bs = s5; bf = f5; bfam = n5; bthr = t5 }
+    let (s6, f6, n6, t6) = eval_family("handbell", h, ww, tot, [1.0, 3.0], [1.0, 0.6], 0.015, 2, 2, 0.05, false, 0.50)
+    if s6 > bs { bs = s6; bf = f6; bfam = n6; bthr = t6 }
+    if bs > 0.0 && bf > 0.0 {
+        let span = if 1.0 - bthr > 1e-6 { 1.0 - bthr } else { 1.0 }
+        let ps = clampf(0.72 + 0.23 * (bs - bthr) / span, 0.72, 0.95)
+        NoteGuess { root: midi_of(bf), family: bfam, pitch_sure: ps.to_f32(), score: bs }
+    } else {
+        // no family fits: keep the loudest partial and a low certainty
+        let bi: u64 = 0
+        let bw: f64 = -1.0
+        for i in 0..h.len() {
+            if ww[i] > bw { bw = ww[i]; bi = i }
+        }
+        let share = clamp01(bw / tot)
+        let ps = clampf(0.25 + 0.15 * share, 0.25, 0.45)
+        NoteGuess { root: midi_of(h[bi]), family: "loudest partial", pitch_sure: ps.to_f32(), score: 0.0 }
+    }
+}

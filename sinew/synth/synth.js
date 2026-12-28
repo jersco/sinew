@@ -1786,7 +1786,10 @@ async function playSound({ name, dry }) {
   } catch (e) {
     const msg = String((e && e.message) || e)
     if (typeof console !== 'undefined') console.warn('Sinew sound: ' + msg)
-    if (/decode|ogg|vorbis|audio/i.test(msg) || (e && e.name === 'EncodingError')) emit({ failed: new Failure('unavailable', OGG_WORDS) })
+    if (/decode|ogg|vorbis|audio/i.test(msg) || (e && e.name === 'EncodingError')) {
+      try { emit({ failed: new Failure('unavailable', OGG_WORDS) }) } catch {}
+      throw new Failure('unavailable', OGG_WORDS)
+    }
   }
 }
 

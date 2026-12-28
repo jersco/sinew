@@ -181,8 +181,8 @@ pub fn apply_space_split(move dry: Stereo, move send: Stereo, sp: Space, seconds
     apply_space_split_ex(dry, send, sp, seconds, false)
 }
 
-pub fn apply_space_split_loop(move dry: Stereo, move send: Stereo, sp: Space, seconds: f32) -> Stereo {
-    apply_space_split_ex(dry, send, sp, seconds, true)
+pub fn apply_space_split_loop(move dry: Stereo, move send: Stereo, sp: Space, seconds: f32, wrap_width: bool) -> Stereo {
+    apply_space_split_ex(dry, send, sp, seconds, wrap_width)
 }
 
 priv fn apply_space_ex(move st: Stereo, sp: Space, seconds: f32, wrap: bool) -> Stereo {
@@ -223,7 +223,11 @@ priv fn apply_space_ex(move st: Stereo, sp: Space, seconds: f32, wrap: bool) -> 
         sy2 = sy1
         sy1 = s_hi
         let tw = if wrap && seconds > 0.0 { t - (t / seconds).floor() * seconds } else { t }
-        let wt = if tw <= 0.05 { 0.0 } else if tw >= 0.15 { 1.0 } else { smooth01((tw - 0.05) / 0.10) }
+        let wt = if !wrap { 1.0 }
+                 else if tw <= 0.05 { 0.0 }
+                 else if tw < 0.15 { smooth01((tw - 0.05) / 0.10) }
+                 else if tw > seconds - 0.15 { smooth01((seconds - tw) / 0.10) }
+                 else { 1.0 }
         let sw = s_hi * wt * w_target
         st3.left[i] = m + sw
         st3.right[i] = m - sw
@@ -265,7 +269,11 @@ priv fn apply_space_split_ex(move dry: Stereo, move send: Stereo, sp: Space, sec
         sy2 = sy1
         sy1 = s_hi
         let tw = if wrap && seconds > 0.0 { t - (t / seconds).floor() * seconds } else { t }
-        let wt = if tw <= 0.05 { 0.0 } else if tw >= 0.15 { 1.0 } else { smooth01((tw - 0.05) / 0.10) }
+        let wt = if !wrap { 1.0 }
+                 else if tw <= 0.05 { 0.0 }
+                 else if tw < 0.15 { smooth01((tw - 0.05) / 0.10) }
+                 else if tw > seconds - 0.15 { smooth01((seconds - tw) / 0.10) }
+                 else { 1.0 }
         let sw = s_hi * wt * w_target
         st3.left[i] = m + sw
         st3.right[i] = m - sw

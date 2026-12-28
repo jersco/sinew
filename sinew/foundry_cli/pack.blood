@@ -105,7 +105,7 @@ priv fn cache_find(c: [CacheLine], file: str) -> Option<CacheLine> {
     .None
 }
 
-struct Emit { file: str, key: str, length: str, loudness: str, peak: str, looped: str, wrote: bool, bad: Vec<str> }
+struct Emit { file: str, key: str, length: str, loudness: str, peak: str, looped: str, wrote: bool, bad: Vec<str>, frames: u64 }
 
 priv fn emit_one(p: foundry.Patch, seed_opt: Option<u64>, seed_key: u64, vary: f32, dry: bool, out_dir: str, file: str, patch_bytes: [u8], cache: [CacheLine], force: bool) -> Emit needs { std.sys.Fs, std.sys.Stdio } {
     let key = cache_key(patch_bytes, seed_key, vary, dry, p.lufs, p.seconds)
@@ -117,7 +117,8 @@ priv fn emit_one(p: foundry.Patch, seed_opt: Option<u64>, seed_key: u64, vary: f
     let loudness = ""
     let peak = ""
     let looped = if p.looped { "1" } else { "0" }
-    if !force && fresh {
+    // loops are always rendered afresh so the seam rule and the decoded-OGG check run on every pack
+    if !force && fresh && !p.looped {
         match old {
             .Some(c) => {
                 if c.key == key {
@@ -132,12 +133,18 @@ priv fn emit_one(p: foundry.Patch, seed_opt: Option<u64>, seed_key: u64, vary: f
     }
     let bad: Vec<str> = []
     if hit {
-        return Emit { file: file.clone(), key, length, loudness, peak, looped: looped.clone(), wrote: false, bad }
+        return Emit { file: file.clone(), key, length, loudness, peak, looped: looped.clone(), wrote: false, bad, frames: 0 }
     }
     let st = if dry { foundry.render_patch_dry(p, seed_opt, vary) } else { foundry.render_patch(p, seed_opt, vary) }
     let r = foundry.make_report(p, st)
     let v = foundry.report_violations(p, r, dry)
     for i in 0..v.len() { bad.push(v[i].clone()) }
+    if p.looped {
+        let sc = foundry.seam_check(st)
+        if !sc.ok {
+            bad.push("loop seam L ${sc.seam_l} vs p99 ${sc.p99_l}, R ${sc.seam_r} vs p99 ${sc.p99_r}")
+        }
+    }
     let frames = st.left.len()
     let len_s = frames.to_f64() / 48000.0
     let len_s_rd = (len_s * 1000.0 + 0.5).floor() / 1000.0
@@ -148,7 +155,7 @@ priv fn emit_one(p: foundry.Patch, seed_opt: Option<u64>, seed_key: u64, vary: f
     std.sys.Fs.write(full, wav) catch { e => {
         std.sys.Stdio.eprintln("foundry pack: cannot write ${full}: ${e}")
     } }
-    Emit { file: file.clone(), key, length: length_s, loudness: loud_s, peak: peak_s, looped: looped.clone(), wrote: true, bad }
+    Emit { file: file.clone(), key, length: length_s, loudness: loud_s, peak: peak_s, looped: looped.clone(), wrote: true, bad, frames }
 }
 
 priv fn try_run(program: str, args: [str]) -> bool needs { std.sys.Process } {
@@ -161,15 +168,88 @@ priv fn try_run(program: str, args: [str]) -> bool needs { std.sys.Process } {
     } catch { _ => false }
 }
 
-priv fn to_ogg(ogg: OggState, wav: str, ogg_path: str) -> OggState needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
-    if !ogg.ok { return ogg }
-    let there = std.sys.Fs.exists(wav) catch { _ => false }
-    if ogg.checked && !there { return ogg }
+priv fn f32_le(b: [u8], i: u64) -> f32 {
+    let u = b[i].to_u32() | (b[i + 1].to_u32() << 8) | (b[i + 2].to_u32() << 16) | (b[i + 3].to_u32() << 24)
+    std.f32.from_bits(u)
+}
+
+struct Decoded { ok: bool, st: foundry.Stereo }
+
+priv fn decode_ogg(oggp: str, pcm: str) -> Decoded needs { std.sys.Fs, std.sys.Process } {
+    let ok = try_run("ffmpeg", ["-y", "-loglevel", "error", "-i", oggp.clone(), "-f", "f32le", "-ac", "2", "-ar", "48000", "-acodec", "pcm_f32le", pcm.clone()])
+    if !ok { return Decoded { ok: false, st: foundry.Stereo { left: [], right: [] } } }
+    let bytes = std.sys.Fs.read(pcm.clone()) catch { _ => { return Decoded { ok: false, st: foundry.Stereo { left: [], right: [] } } } }
+    let _ = std.sys.Fs.remove(pcm.clone()) catch { _ => () }
+    let frames = bytes.len() / 8
+    let l: Vec<f32> = Vec.with_capacity(frames)
+    let r: Vec<f32> = Vec.with_capacity(frames)
+    for i in 0..frames {
+        let j = i * 8
+        l.push(f32_le(bytes, j))
+        r.push(f32_le(bytes, j + 4))
+    }
+    Decoded { ok: true, st: foundry.Stereo { left: l, right: r } }
+}
+
+priv fn encode_ogg_file(wav: str, ogg_path: str) -> bool needs { std.sys.Process } {
     // libvorbis when the build of ffmpeg has it; ffmpeg's own Vorbis encoder (experimental) otherwise
     let ok = try_run("ffmpeg", ["-y", "-loglevel", "error", "-i", wav.clone(), "-c:a", "libvorbis", "-ac", "2", "-q:a", "5", ogg_path.clone()])
     if !ok {
         ok = try_run("ffmpeg", ["-y", "-loglevel", "error", "-i", wav.clone(), "-c:a", "vorbis", "-strict", "-2", "-ac", "2", "-q:a", "5", ogg_path.clone()])
     }
+    ok
+}
+
+/// Check a loop's decoded OGG against its WAV: sample count must match exactly (no encoder padding) and
+/// each channel's wrap step must be at most the decoded file's own 99th-percentile step. Vorbis' last
+/// block can pull the final decoded sample off; when that makes the seam tick, re-encode from a copy
+/// whose final sample is nudged (the WAV itself is not touched) until the decoded loop closes.
+priv fn ensure_ogg_loop(out_dir: str, base_name: str, p: foundry.Patch, seed_opt: Option<u64>, vary: f32, wav_frames: u64) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let errs: Vec<str> = []
+    let oggp = "${out_dir}/${base_name}.ogg"
+    let pcm = "${out_dir}/.oggcheck_${base_name}.pcm"
+    let dec = decode_ogg(oggp.clone(), pcm.clone())
+    if !dec.ok { errs.push("OGG ${base_name}: could not decode for the loop check"); return errs }
+    let sc0 = foundry.seam_check(foundry.Stereo { left: dec.st.left.clone(), right: dec.st.right.clone() })
+    if dec.st.left.len() == wav_frames && sc0.ok { return errs }
+    let orig = foundry.render_patch(p, seed_opt, vary)
+    let inl = orig.left.clone()
+    let inr = orig.right.clone()
+    let n = inl.len()
+    let enc = "${out_dir}/.loopfix_${base_name}.wav"
+    let cur = dec
+    let f: u64 = 0
+    while f < 6 && n >= 2 && cur.st.left.len() >= 2 {
+        let sc = foundry.seam_check(foundry.Stereo { left: cur.st.left.clone(), right: cur.st.right.clone() })
+        if cur.st.left.len() == wav_frames && sc.ok { break }
+        let dl = cur.st.left[0] - cur.st.left[cur.st.left.len() - 1]
+        let dr = cur.st.right[0] - cur.st.right[cur.st.right.len() - 1]
+        inl[n - 1] = inl[n - 1] + dl / 0.62
+        inr[n - 1] = inr[n - 1] + dr / 0.62
+        std.sys.Fs.write(enc.clone(), foundry.wav_bytes(foundry.Stereo { left: inl.clone(), right: inr.clone() })) catch { _ => { break } }
+        let wrote = encode_ogg_file(enc.clone(), oggp.clone())
+        if !wrote { break }
+        cur = decode_ogg(oggp.clone(), pcm.clone())
+        if !cur.ok { break }
+        f += 1
+    }
+    let _ = std.sys.Fs.remove(enc.clone()) catch { _ => () }
+    if !cur.ok { errs.push("OGG ${base_name}: could not decode after loop repair"); return errs }
+    if cur.st.left.len() != wav_frames {
+        errs.push("OGG ${base_name}: decoded ${cur.st.left.len()} frames, WAV has ${wav_frames}")
+    }
+    let sc = foundry.seam_check(foundry.Stereo { left: cur.st.left.clone(), right: cur.st.right.clone() })
+    if !sc.ok {
+        errs.push("OGG ${base_name}: decoded loop seam L ${sc.seam_l} vs p99 ${sc.p99_l}, R ${sc.seam_r} vs p99 ${sc.p99_r}")
+    }
+    errs
+}
+
+priv fn to_ogg(ogg: OggState, wav: str, ogg_path: str) -> OggState needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if !ogg.ok { return ogg }
+    let there = std.sys.Fs.exists(wav) catch { _ => false }
+    if ogg.checked && !there { return ogg }
+    let ok = encode_ogg_file(wav, ogg_path)
     if !ok {
         if !ogg.checked {
             std.sys.Stdio.eprintln("foundry pack: ffmpeg could not write OGG here; writing WAV only")
@@ -291,6 +371,13 @@ pub fn cmd_pack(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
         let seed0 = p.seed
         let canon = emit_one(p, .None, seed0, 0.0, false, out_dir, "${s.name}.wav", pb, cache, force)
         if canon.wrote { ogg = to_ogg(ogg, "${out_dir}/${canon.file}", "${out_dir}/${s.name}.ogg") }
+        if p.looped && ogg.ok && canon.wrote {
+            let oerrs = ensure_ogg_loop(out_dir, s.name.clone(), p, .None, 0.0, canon.frames)
+            for oe in 0..oerrs.len() {
+                std.sys.Stdio.eprintln("  ${s.name}.ogg: ${oerrs[oe]}")
+                failed = 1
+            }
+        }
         new_cache.push(CacheLine { file: canon.file.clone(), key: canon.key.clone(), length: canon.length.clone(), loudness: canon.loudness.clone(), peak: canon.peak.clone(), looped: canon.looped.clone() })
         let nbad = canon.bad.len()
         for b in 0..nbad { std.sys.Stdio.eprintln("  ${s.name}.wav: ${canon.bad[b]}") }
@@ -312,6 +399,10 @@ pub fn cmd_pack(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
                 } }
                 let r = emit_one(vp, .Some(v.seed), v.seed, v.vary, false, out_dir, vname, vpb, cache, force)
                 if r.wrote { ogg = to_ogg(ogg, "${out_dir}/${r.file}", "${out_dir}/${s.name}-${vi + 1}.ogg") }
+                if vp.looped && ogg.ok && r.wrote {
+                    let oerrs = ensure_ogg_loop(out_dir, "${s.name}-${vi + 1}", vp, .Some(v.seed), v.vary, r.frames)
+                    for oe in 0..oerrs.len() { std.sys.Stdio.eprintln("  ${s.name}-${vi + 1}.ogg: ${oerrs[oe]}"); failed = 1 }
+                }
                 new_cache.push(CacheLine { file: r.file.clone(), key: r.key.clone(), length: r.length.clone(), loudness: r.loudness.clone(), peak: r.peak.clone(), looped: r.looped.clone() })
                 for b in 0..r.bad.len() { std.sys.Stdio.eprintln("  ${vname}: ${r.bad[b]}") }
                 if r.bad.len() > 0 { failed = 1 }
@@ -322,6 +413,10 @@ pub fn cmd_pack(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
                 let vname = "${s.name}-${vi + 1}.wav"
                 let r = emit_one(p, .Some(s.seeds[vi]), s.seeds[vi], s.vary, false, out_dir, vname, pb, cache, force)
                 if r.wrote { ogg = to_ogg(ogg, "${out_dir}/${r.file}", "${out_dir}/${s.name}-${vi + 1}.ogg") }
+                if p.looped && ogg.ok && r.wrote {
+                    let oerrs = ensure_ogg_loop(out_dir, "${s.name}-${vi + 1}", p, .Some(s.seeds[vi]), s.vary, r.frames)
+                    for oe in 0..oerrs.len() { std.sys.Stdio.eprintln("  ${s.name}-${vi + 1}.ogg: ${oerrs[oe]}"); failed = 1 }
+                }
                 new_cache.push(CacheLine { file: r.file.clone(), key: r.key.clone(), length: r.length.clone(), loudness: r.loudness.clone(), peak: r.peak.clone(), looped: r.looped.clone() })
                 for b in 0..r.bad.len() { std.sys.Stdio.eprintln("  ${vname}: ${r.bad[b]}") }
                 if r.bad.len() > 0 { failed = 1 }

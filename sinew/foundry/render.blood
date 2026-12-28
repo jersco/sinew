@@ -358,7 +358,7 @@ priv fn render_patch_full(p: Patch, seed_override: Option<u64>, vary_in: f32, co
     }
     let dry = Stereo { left: mixl, right: mixr }
     let send = Stereo { left: sendl, right: sendr }
-    let st = if p.looped { apply_space_split_loop(dry, send, p.space, seconds) } else { apply_space_split(dry, send, p.space, seconds) }
+    let st = if p.looped { apply_space_split_loop(dry, send, p.space, seconds, !p.loop_xfade) } else { apply_space_split(dry, send, p.space, seconds) }
     if p.looped {
         let st2 = if p.loop_xfade { loopify_xfade(st, n_out) } else { loopify(st, n_out) }
         master_loud_loop(mut st2, p.lufs)

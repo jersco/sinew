@@ -18,19 +18,19 @@ def make_wall_fall():
               (76, 1.02, 0.70, 0.3), (92, 1.38, 0.84, -0.16), (70, 1.74, 0.58, 0.18)]
     for hz, t, g, pan in blocks:
         Ls.append(L(t, round(g * 0.92, 3), pan, strike(0.48, 2.8, 4.6), modes('plate', 'stone', hz, 0.9, 22, 1.45), dur=1.1))
-        Ls.append(L(t, round(g * 0.40, 3), pan, thump(round(hz * 0.82, 1), 0.9, 0.10, 0.003), dur=0.8))
+        Ls.append(L(t, round(g * 0.30, 3), pan, thump(round(hz * 0.86, 1), 0.85, 0.09, 0.003), dur=0.8))
         Ls.append(L(t, round(g * 0.86, 3), pan, noise(220, 1500, 0.05, 0.0014, 2, 0.11, 0.16), dur=0.8))
-        Ls.append(L(t, round(g * 0.34, 3), pan + 0.1, noise(900, 3800, 0.02, 0.0008, 2), dur=0.3))
-        Ls.append(L(t + 0.006, round(g * 0.26, 3), pan, grit(230, 0.009, 0.9, 0.10, 0.45), laws={"dirt": 0.22}, dur=0.7))
+        Ls.append(L(t, round(g * 0.62, 3), pan + 0.1, noise(900, 4200, 0.022, 0.0008, 2), dur=0.3))
+        Ls.append(L(t + 0.006, round(g * 0.42, 3), pan, grit(230, 0.008, 0.9, 0.10, 0.5), laws={"dirt": 0.22}, dur=0.7))
     # rubble and small stones running down after
-    Ls.append(L(0.18, 0.80, 0.0, grit(300, 0.012, 0.9, 0.48, 0.4), laws={"dirt": 0.25}, dur=2.3))
-    Ls.append(L(0.45, 0.55, 0.3, grit(230, 0.022, 1.0, 0.55, 0.3), laws={"dirt": 0.2}, dur=2.1))
+    Ls.append(L(0.18, 0.95, 0.0, grit(300, 0.010, 0.9, 0.48, 0.5), laws={"dirt": 0.25}, dur=2.3))
+    Ls.append(L(0.45, 0.68, 0.3, grit(230, 0.016, 1.0, 0.55, 0.45), laws={"dirt": 0.2}, dur=2.1))
     for t, g, pan in ((0.55, 0.22, 0.3), (0.88, 0.27, -0.25), (1.22, 0.2, 0.15), (1.56, 0.25, 0.32), (1.96, 0.17, -0.2), (2.24, 0.14, 0.1)):
         Ls.append(L(t, g, pan, noise(760, 2900, 0.012, 0.0006, 2), dur=0.09))
         Ls.append(L(t, round(g * 0.6, 3), pan, thump(round(180 + 60 * g / 0.25, 1), 0.6, 0.016, 0.0014), dur=0.08))
     # dust rolling out
     Ls.append(L(0.15, 0.36, 0.0, noise(170, 900, 0.55, 0.12, 1), dur=2.4))
-    Ls.append(L(0.3, 0.22, 0.12, noise(600, 2400, 0.4, 0.1, 1), dur=2.1))
+    Ls.append(L(0.3, 0.34, 0.12, noise(600, 3000, 0.4, 0.1, 1), dur=2.1))
     patch('wall_fall', 2.75, -16.0, Ls, heavy=True, dirt=0.24, clean=0.3, room=0.3, decay=1.0, seed=211)
 
 def make_wall_crack():
@@ -53,19 +53,19 @@ def make_wall_crack():
 def make_ram_hit():
     Ls = [
         # the iron head meets the oak gate: huge wood thump
-        L(0.0, 1.0, 0.0, strike(0.46, 3.2, 6.0), modes('plate', 'wood', 78, 1.05, 28, 1.65)),
-        L(0.0, 0.62, 0.0, strike(0.44, 2.8, 4.0), modes('plate', 'wood', 132, 0.9, 24, 1.6)),
-        L(0.0, 0.5, 0.0, thump(66, 0.95, 0.13, 0.0035)),
-        L(0.0, 1.08, 0.0, noise(130, 980, 0.06, 0.0015, 2, 0.12, 0.18)),
-        L(0.0, 0.76, 0.0, noise(520, 2900, 0.018, 0.0007, 2)),
+        L(0.0, 1.0, 0.0, strike(0.5, 3.2, 6.0), modes('plate', 'wood', 124, 0.96, 28, 1.65)),
+        L(0.0, 1.0, 0.0, strike(0.5, 2.8, 4.0), modes('plate', 'wood', 236, 0.8, 24, 1.6)),
+        L(0.0, 0.18, 0.0, thump(86, 0.82, 0.09, 0.0035)),
+        L(0.0, 1.28, 0.0, noise(180, 1300, 0.055, 0.0015, 2, 0.11, 0.18)),
+        L(0.0, 1.45, 0.0, noise(520, 3600, 0.018, 0.0007, 2)),
         # iron head and strap rattle: short iron modes, straps and buckle
         L(0.0, 0.5, 0.05, strike(0.82, 2.2, 0.8), modes('bar', 'steel', 232, 0.2, 14, 2.6)),
-        L(0.004, 0.42, 0.06, partials([(196, 1.0, .15), (318, .82, .12), (506, .6, .09), (790, .4, .06), (1280, .28, .04)])),
+        L(0.004, 0.98, 0.06, partials([(268, 1.0, .14), (436, .84, .11), (690, .64, .08), (1080, .46, .055), (1720, .32, .036)])),
         L(0.016, 0.66, 0.08, grit(250, 0.007, 0.85, 0.17, 0.52), laws={"dirt": 0.22}, dur=1.1),
-        L(0.02, 0.46, -0.06, noise(900, 4300, 0.045, 0.004, 2, gate_hz=29, gate=0.55), dur=0.55),
+        L(0.02, 0.62, -0.06, noise(900, 4600, 0.045, 0.004, 2, gate_hz=29, gate=0.55), dur=0.55),
         # the gate groans and settles
-        L(0.15, 0.46, -0.06, rub(0.72, 96, 58, slip=14, slip_depth=0.86, q=0.24, attack=0.07), dur=1.35),
-        L(0.15, 0.28, -0.06, rub(0.72, 190, 110, slip=20, slip_depth=0.8, q=0.3, attack=0.05), dur=1.35),
+        L(0.15, 0.56, -0.06, rub(0.72, 110, 66, slip=14, slip_depth=0.86, q=0.24, attack=0.07), dur=1.35),
+        L(0.15, 0.36, -0.06, rub(0.72, 215, 125, slip=20, slip_depth=0.8, q=0.3, attack=0.05), dur=1.35),
         L(0.42, 0.3, 0.08, rub(0.5, 124, 76, slip=10, slip_depth=0.82, q=0.26, attack=0.06), dur=1.0),
         L(0.2, 0.3, 0.0, noise(210, 1100, 0.36, 0.05, 1), dur=1.4),
         L(0.55, 0.24, 0.0, grit(160, 0.009, 0.8, 0.16, 0.5), laws={"dirt": 0.18}, dur=0.85),
@@ -79,8 +79,8 @@ def make_ladder_set():
         L(0.0, 0.72, 0.04, partials([(214, 1.0, .075), (368, .86, .058), (620, .62, .042), (990, .42, .028), (1560, .27, .017)])),
         L(0.0, 1.12, 0.0, noise(520, 3400, 0.012, 0.0006, 2, 0.04, 0.14)),
         L(0.0, 0.4, 0.0, thump(122, 0.7, 0.05, 0.0022)),
-        L(0.0, 0.54, 0.0, noise(850, 3800, 0.018, 0.0012, 2)),
-        L(0.0, 0.5, 0.08, grit(220, 0.007, 0.85, 0.08, 0.55), laws={"dirt": 0.2}, dur=0.4),
+        L(0.0, 1.12, 0.0, noise(850, 4200, 0.018, 0.0012, 2)),
+        L(0.0, 0.7, 0.08, grit(220, 0.0065, 0.85, 0.08, 0.55), laws={"dirt": 0.2}, dur=0.4),
         # the bounce, then a smaller second bounce
         L(0.17, 0.52, 0.05, strike(0.52, 2.0, 1.2), modes('bar', 'wood', 282, 0.38, 16, 2.3), dur=0.35),
         L(0.17, 0.46, 0.05, noise(620, 2800, 0.014, 0.0008, 2), dur=0.18),
@@ -103,20 +103,20 @@ def make_ladder_fall():
         L(0.0, 0.48, 0.0, rub(0.28, 460, 190, slip=42, slip_depth=0.82, q=0.3, attack=0.02), dur=0.35),
         L(0.0, 0.34, 0.0, thump(124, 0.7, 0.05, 0.0022)),
         # big first landing of the men+wood, then a second smaller landing and rail slaps
-        L(0.12, 1.0, 0.0, strike(0.5, 2.6, 3.0), modes('plate', 'wood', 138, 0.8, 24, 1.75)),
-        L(0.12, 0.62, 0.0, thump(88, 0.95, 0.075, 0.003)),
-        L(0.12, 0.5, 0.0, strike(0.36, 2.2, 3.6), modes('membrane', 'flesh', 92, 0.55, 10, 1.4)),
-        L(0.12, 0.86, 0.0, noise(220, 1500, 0.045, 0.0014, 2, 0.1, 0.18)),
-        L(0.12, 0.42, 0.0, noise(760, 3400, 0.02, 0.0008, 2)),
-        L(0.34, 0.82, 0.14, strike(0.5, 2.2, 2.4), modes('plate', 'wood', 158, 0.7, 20, 1.9)),
-        L(0.34, 0.5, 0.14, thump(98, 0.8, 0.06, 0.0028)),
-        L(0.34, 0.7, 0.14, noise(240, 1600, 0.035, 0.0012, 2, 0.07, 0.16)),
+        L(0.12, 1.0, 0.0, strike(0.52, 2.6, 3.0), modes('plate', 'wood', 172, 0.78, 24, 1.75)),
+        L(0.12, 0.42, 0.0, thump(96, 0.9, 0.068, 0.003)),
+        L(0.12, 0.36, 0.0, strike(0.36, 2.2, 3.6), modes('membrane', 'flesh', 108, 0.55, 10, 1.4)),
+        L(0.12, 1.1, 0.0, noise(260, 1900, 0.042, 0.0014, 2, 0.1, 0.18)),
+        L(0.12, 0.72, 0.0, noise(760, 3600, 0.02, 0.0008, 2)),
+        L(0.34, 0.82, 0.14, strike(0.5, 2.2, 2.4), modes('plate', 'wood', 194, 0.68, 20, 1.9)),
+        L(0.34, 0.34, 0.14, thump(108, 0.8, 0.055, 0.0028)),
+        L(0.34, 0.9, 0.14, noise(280, 2000, 0.033, 0.0012, 2, 0.07, 0.16)),
         L(0.52, 0.56, -0.12, strike(0.48, 1.8, 1.6), modes('bar', 'wood', 212, 0.5, 16, 2.2), dur=0.4),
         L(0.52, 0.5, -0.12, noise(520, 2400, 0.018, 0.0009, 2), dur=0.2),
-        L(0.24, 0.4, 0.1, partials([(236, 1.0, .07), (402, .8, .05), (660, .55, .035), (1080, .35, .02)]), dur=0.3),
-        L(0.42, 0.38, 0.2, partials([(262, 1.0, .065), (446, .8, .05), (720, .55, .032)]), dur=0.3),
-        L(0.68, 0.32, -0.18, partials([(204, 1.0, .07), (350, .8, .05), (590, .5, .03)]), dur=0.3),
-        L(0.14, 0.66, 0.0, grit(240, 0.008, 0.9, 0.2, 0.5), laws={"dirt": 0.22}, dur=1.1),
+        L(0.24, 0.58, 0.1, partials([(286, 1.0, .065), (486, .8, .048), (790, .56, .032), (1280, .38, .02)]), dur=0.3),
+        L(0.42, 0.55, 0.2, partials([(318, 1.0, .06), (540, .8, .046), (860, .56, .03)]), dur=0.3),
+        L(0.68, 0.46, -0.18, partials([(248, 1.0, .065), (422, .8, .047), (700, .52, .03)]), dur=0.3),
+        L(0.14, 0.82, 0.0, grit(240, 0.007, 0.9, 0.2, 0.52), laws={"dirt": 0.22}, dur=1.1),
         L(0.16, 0.34, 0.04, noise(200, 1100, 0.35, 0.045, 1), dur=1.2),
     ]
     patch('ladder_fall', 1.5, -17.0, Ls, heavy=True, dirt=0.21, clean=0.32, room=0.24, decay=0.75, seed=233)
@@ -125,34 +125,34 @@ def make_tower_roll():
     S = 7.0
     Ls = []
     # steady earth/wheel bed: low rumble and mid grind
-    Ls.append(L(0.0, 0.30, -0.2, noise(42, 190, 0.0, 0.25, 2)))
-    Ls.append(L(0.0, 0.24, 0.25, noise(170, 620, 0.0, 0.25, 2)))
-    Ls.append(L(0.0, 0.13, 0.0, noise(520, 1900, 0.0, 0.25, 1)))
-    Ls.append(L(0.0, 0.08, 0.1, noise(1800, 5200, 0.0, 0.3, 1)))
+    Ls.append(L(0.0, 0.15, -0.2, noise(42, 190, 0.0, 0.25, 2)))
+    Ls.append(L(0.0, 0.27, 0.25, noise(170, 760, 0.0, 0.25, 2)))
+    Ls.append(L(0.0, 0.22, 0.0, noise(520, 2400, 0.0, 0.25, 1)))
+    Ls.append(L(0.0, 0.12, 0.1, noise(1800, 5600, 0.0, 0.3, 1)))
     # wheel beats: one every ~0.41 s, sides alternating
     for k in range(17):
         t = 0.10 + k * 0.405
         pan = 0.24 if k % 2 else -0.24
         hz = 60 + 6 * ((k * 7) % 5) / 4.0
-        Ls.append(L(t, 0.42, pan, thump(round(hz, 1), 0.55, 0.085, 0.004), dur=0.3))
-        Ls.append(L(t, 0.44, pan, noise(80, 480, 0.07, 0.004, 2, 0.12, 0.14), dur=0.35))
+        Ls.append(L(t, 0.27, pan, thump(round(hz, 1), 0.5, 0.075, 0.004), dur=0.3))
+        Ls.append(L(t, 0.48, pan, noise(90, 620, 0.065, 0.004, 2, 0.11, 0.14), dur=0.35))
     # heavy creaking frame: four groans through wooden bodies
-    creaks = [(0.28, 0.42, 250, 150, 0.36, -0.15, 'plate', 112), (1.85, 0.5, 300, 170, 0.4, 0.18, 'bar', 148),
-              (3.55, 0.46, 230, 138, 0.36, -0.2, 'plate', 104), (5.25, 0.5, 285, 162, 0.4, 0.14, 'bar', 156)]
+    creaks = [(0.28, 0.42, 270, 165, 0.58, -0.15, 'plate', 150), (1.85, 0.5, 320, 185, 0.62, 0.18, 'bar', 190),
+              (3.55, 0.46, 250, 150, 0.58, -0.2, 'plate', 142), (5.25, 0.5, 305, 176, 0.62, 0.14, 'bar', 198)]
     for t, dur, f0, f1, g, pan, shape, hz in creaks:
         exc = rub(dur, f0, f1, slip=11, slip_depth=0.86, q=0.26, attack=0.09)
         Ls.append(L(t, g, pan, exc, modes(shape, 'wood', hz, 0.9, 20, 1.45), dur=dur + 0.35))
     # rope strain: thinner, higher creaks
-    for t, g, pan in ((1.05, 0.2, 0.3), (2.75, 0.22, -0.3), (4.4, 0.2, 0.26), (6.05, 0.22, -0.26)):
+    for t, g, pan in ((1.05, 0.3, 0.3), (2.75, 0.32, -0.3), (4.4, 0.3, 0.26), (6.05, 0.32, -0.26)):
         Ls.append(L(t, g, pan, rub(0.34, 430, 300, slip=26, slip_depth=0.8, q=0.36, attack=0.06), dur=0.5))
         Ls.append(L(t, round(g * 0.8, 3), pan, noise(700, 2400, 0.16, 0.03, 2), dur=0.35))
     # a heavy joint knock now and then, and one right on the loop point
-    for t, g, pan in ((0.02, 0.5, 0.05), (1.5, 0.36, -0.1), (3.12, 0.38, 0.12), (4.78, 0.34, -0.08), (6.92, 0.46, 0.04)):
+    for t, g, pan in ((0.02, 0.62, 0.05), (1.5, 0.5, -0.1), (3.12, 0.52, 0.12), (4.78, 0.48, -0.08), (6.92, 0.6, 0.04)):
         Ls.append(L(t, g, pan, strike(0.52, 2.2, 2.4), modes('bar', 'wood', 148, 0.5, 18, 2.0), dur=0.42))
         Ls.append(L(t, round(g * 0.8, 3), pan, noise(420, 2400, 0.016, 0.0008, 2), dur=0.2))
-        Ls.append(L(t, round(g * 0.5, 3), pan, thump(96, 0.6, 0.05, 0.0025), dur=0.25))
+        Ls.append(L(t, round(g * 0.34, 3), pan, thump(108, 0.6, 0.048, 0.0025), dur=0.25))
     # grit under the wheels
-    Ls.append(L(0.0, 0.14, 0.0, grit(150, 0.008, 0.9, 0.4, 0.4), laws={"dirt": 0.16}, dur=S - 0.1))
+    Ls.append(L(0.0, 0.24, 0.0, grit(170, 0.007, 0.9, 0.4, 0.48), laws={"dirt": 0.16}, dur=S - 0.1))
     p = {"name": "tower_roll", "seconds": S, "seed": 239, "lufs": -22.0, "set": "fight", "heavy": True,
          "loop": True, "loop_xfade": True, "dirt": 0.16, "dirt_clean": 0.38, "layers": Ls,
          "space": {"room": 0.24, "room_decay": 0.8, "width": 1.2}}
@@ -161,10 +161,10 @@ def make_tower_roll():
 def make_tower_bridge():
     Ls = []
     # chain first: links pay out through a pulley and rattle
-    Ls.append(L(0.0, 0.95, 0.0, noise(900, 4300, 0.014, 0.0005, 2)))
-    Ls.append(L(0.0, 0.72, 0.04, strike(0.82, 2.2, 0.9), modes('bar', 'steel', 310, 0.22, 14, 2.5), dur=0.4))
-    Ls.append(L(0.0, 0.6, 0.04, partials([(288, 1.0, .1), (476, .82, .08), (770, .58, .055), (1220, .38, .035)]), dur=0.4))
-    Ls.append(L(0.0, 0.62, 0.0, grit(270, 0.007, 0.9, 0.11, 0.55), laws={"dirt": 0.22}, dur=0.45))
+    Ls.append(L(0.0, 1.7, 0.0, noise(900, 4800, 0.014, 0.0005, 2)))
+    Ls.append(L(0.0, 0.92, 0.04, strike(0.82, 2.2, 0.9), modes('bar', 'steel', 360, 0.2, 14, 2.4), dur=0.4))
+    Ls.append(L(0.0, 0.86, 0.04, partials([(288, 1.0, .1), (476, .82, .08), (770, .58, .055), (1220, .42, .035), (1850, .28, .022)]), dur=0.4))
+    Ls.append(L(0.0, 0.86, 0.0, grit(270, 0.006, 0.9, 0.11, 0.55), laws={"dirt": 0.22}, dur=0.45))
     for t, g, pan in ((0.055, 0.4, 0.06), (0.11, 0.34, -0.05), (0.17, 0.3, 0.04), (0.23, 0.26, -0.04)):
         Ls.append(L(t, g, pan, noise(1400, 5600, 0.008, 0.0004, 2), dur=0.06))
         Ls.append(L(t, round(g * 0.6, 3), pan, partials([(640 + 90 * (t * 100 % 3), .9, .04), (1080, .6, .03)]), dur=0.1))
@@ -176,9 +176,9 @@ def make_tower_bridge():
     Ls.append(L(ts, 0.56, 0.0, strike(0.56, 2.8, 4.0), modes('plate', 'stone', 172, 0.8, 22, 1.9)))
     Ls.append(L(ts, 0.5, 0.0, thump(68, 0.9, 0.11, 0.0032)))
     Ls.append(L(ts, 1.25, 0.0, noise(190, 1500, 0.05, 0.0012, 2, 0.11, 0.18)))
-    Ls.append(L(ts, 0.74, 0.0, noise(640, 3600, 0.018, 0.0007, 2)))
+    Ls.append(L(ts, 1.35, 0.0, noise(640, 4200, 0.018, 0.0007, 2)))
     Ls.append(L(ts + 0.006, 0.46, 0.05, strike(0.8, 2.0, 0.8), modes('bar', 'steel', 246, 0.2, 12, 2.5), dur=0.5))
-    Ls.append(L(ts + 0.01, 0.66, 0.0, grit(250, 0.01, 0.95, 0.24, 0.45), laws={"dirt": 0.24}, dur=0.85))
+    Ls.append(L(ts + 0.01, 0.86, 0.0, grit(250, 0.008, 0.95, 0.24, 0.5), laws={"dirt": 0.24}, dur=0.85))
     Ls.append(L(ts + 0.08, 0.36, 0.0, noise(210, 1200, 0.3, 0.04, 1), dur=0.95))
     patch('tower_bridge', 1.4, -16.0, Ls, heavy=True, dirt=0.22, clean=0.3, room=0.28, decay=0.85, seed=241)
 

@@ -63,7 +63,17 @@ pub fn onset_sample(mono: [f32]) -> u64 {
     let thr = 0.45 * emax
     let k = 0u64
     while k < nbk && !(sm[k] > thr && (k + gap >= nbk || sm[k + gap] > 0.8 * sm[k])) { k += 1 }
-    if k >= nbk { return 0 }
+    if k >= nbk {
+        // A fast-decaying hit can pass the threshold and fall away before the 40 ms check; fall
+        // back to the loudest smoothed block so its attack is still found.
+        if emax <= 1e-6 { return 0 }
+        let bi: u64 = 0
+        for i in 1..nbk { if sm[i] > sm[bi] { bi = i } }
+        // only skip ahead when the hit is preceded by real silence/pre-roll; a hit already at the
+        // start is learned from sample 0 as before
+        if bi * bl < 4800 { return 0 }
+        k = bi
+    }
     // walk back along the rising attack only (each earlier block lower than the next), at most 30
     // blocks (150 ms): flat or falling pre-roll rumble is never walked into
     let floor = if k > 30 { k - 30 } else { 0 }
@@ -1299,24 +1309,14 @@ pub fn learn_struck(mono: [f32], name: str, source: str, licence: str, sure: f32
     }
     let modes = learn_rises(x_orig, move modes, peak)
     let modes = modes_by_hz(move modes)
-    // root: frequency of the most energetic mode
-    let root = if modes.len() > 0 {
-        let best_e: f64 = -1.0
-        let best_f: f64 = 440.0
-        for m in modes {
-            let e = m.gain * m.gain * (if m.t60 < 4.0 { m.t60 } else { 4.0 })
-            if e > best_e {
-                best_e = e
-                best_f = m.hz
-            }
-        }
-        midi_of(best_f)
-    } else { 60.0 }
+    // heard note: fit the strong partials to the known families; fall back to the loudest mode
+    let guess = analyze_note(modes)
+    let root = guess.root
     // put the residual back together with the final modes (rises included) for the attack noise
     for i in 0..n { residual[i] = x_orig[i] }
     for m in modes { add_mode(mut residual, m.hz, m.t60, m.rise, m.gain, m.phase, -1.0) }
     let (noise, noise_dt) = learn_noise(residual, ref_amp)
-    Body { name: name.clone(), kind: "struck", root, source: source.clone(), licence: licence.clone(), sure, modes, noise, noise_dt, held: .None, dense: true, hits: count_attacks(mono), pitch_sure: pitch_sure_of(mono) }
+    Body { name: name.clone(), kind: "struck", root, source: source.clone(), licence: licence.clone(), sure, modes, noise, noise_dt, held: .None, dense: true, hits: count_attacks(mono), pitch_sure: guess.pitch_sure, family: guess.family }
 }
 
 /// How clear the pitch is, 0..1, judged from whether the strong partials fit one harmonic, bar or

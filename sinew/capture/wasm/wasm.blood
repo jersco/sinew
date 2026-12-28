@@ -94,7 +94,7 @@ pub fn capture_learn(samples: [f32], rate: f32, mut out_body: [u8], mut out_note
         }
     }
     let s2 = mut_s2
-    let s3 = "\nroot: ${round2(body.root)} (${round1(capture.hz(body.root))} Hz)"
+    let s3 = "\nfamily: ${body.family}\nroot: ${round2(body.root)} (${round1(capture.hz(body.root))} Hz)"
     let s4 = if body.held is .Some(hd) { "\nheld: harmonics ${hd.harmonics.len()}, tube ${hd.lpc.len()}, attack ${round2(hd.attack.to_f64())} s" } else { "\nmodes: ${body.modes.len()} (at most 120)" }
     let diff = capture.rebuilt_difference(body, mono)
     let s5 = "\nrebuilt: mean log-spectrogram difference ${round2(diff)} dB (64 bands 40 Hz..16 kHz, floor -60 dB, same loudness)"

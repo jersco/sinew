@@ -232,6 +232,7 @@ fn cmd_learn(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         say("kind: ${body.kind}, sure ${round2(body.sure.to_f64())} (${guess.reason})")
     }
     let pitch_word = if body.pitch_sure < 0.55f32 { "unclear pitch" } else { "clear pitch" }
+    if body.family.len() > 0 { say("family: ${body.family}") }
     say("hits: ${body.hits}, pitch sure: ${round2(body.pitch_sure.to_f64())} (${pitch_word})")
     if body.hits >= 2 {
         say("note: ${body.hits} separate hits found - this may be several sounds at once; the body is a guess")
