@@ -7,7 +7,12 @@ Everything here is plain synthesis from the learned numbers: no recording is eve
 
 * **struck** (`learn` auto or `--kind struck`): finds the modes (frequency, decay, gain, phase, rise
   from the onset), fits an attack/tail noise bed, and learns the attack rise of each strong mode.
-  The sound starts at the real attack (quiet pre-roll rumble is skipped). The noise bed spans the
+  The sound starts at the real attack (quiet pre-roll rumble is skipped; a fast hit after silence is
+  learned from its hit, not from sample zero). The heard note (`root`) fits the loud modes to the
+  known pitch families (harmonic/string, free-free bar `1:2.756:5.404`, marimba `1:4:10`, tubular
+  chime `2:3:4` over a missing fundamental, church bell hum/prime/tierce/quint/nominal, handbell
+  `1:3`), weighted by each mode's loudness over the first second; `family` names the winner, or
+  `loudest partial` when none fits. The noise bed spans the
   whole analysed sound (up to 240 points: 5 ms steps for short hits, about 25 ms for a 6 s ring);
   each band/frame is kept in proportion to its spectral flatness, so dense clouds of close partials
   (gongs, tam-tams) become a slowly rising/decaying noise bed while clear peaks stay with modes.
@@ -44,10 +49,15 @@ separate fields for the app and for people:
 * `hits` (integer, in the body JSON): separate attacks found in the recording. A clean single anvil
   hit is `hits: 1`; a smooth held note or scrape can be `hits: 0` (treat as one sound). Several hits
   are counted (`learn_struck` on a two-hit take gives `hits: 2`) and refused by `learn`.
-* `pitch_sure` (0..1, in the body JSON): how clear the pitch is, judged by whether the strong
-  partials fit one harmonic, bar or bell family. High (0.95) for a harmonic/bar/bell family,
-  0.45 for an unclear/inharmonic family, 0.30 for two partial families. Below 0.55 means the pitch
-  is unclear (an anvil, a gong), which is not the same as several hits.
+* `pitch_sure` (0..1, in the body JSON): how sure the heard note is. On a learned **struck** body it
+  comes from the pitch-family fit: an accepted family gives 0.72..0.95 (> 0.7), while a sound whose
+  modes fit none keeps its loudest partial as a guess with 0.25..0.40 (< 0.5; 0.15 when there were no
+  modes). Dense inharmonic gongs, tam-tams and anvils fall back this way. On a **held** body it still
+  uses the older partial-family check (0.95 clear, 0.45 unclear, 0.30 two families). Below 0.55 means
+  the pitch is unclear, which is not the same as several hits.
+* `family` (string, in the body JSON when non-empty): which family supplied the struck note:
+  `harmonic`, `bar`, `marimba`, `tubular chime`, `church bell` or `handbell`; `loudest partial` when
+  no family was accepted, or `none` when there were no modes. It is absent on held and stock bodies.
 * `sure` (0..1, kept for compatibility): overall confidence in the kind and one-sound verdict,
   still lowered by an unclear partial family and by several attacks.
 
@@ -55,7 +65,8 @@ For the app author: say "several sounds at once" only when `hits > 1`; for a sin
 `pitch_sure < 0.5` say the pitch is unclear, not that there are several sounds. The CLI and
 `capture_learn` notes now print `hits: N, pitch sure: ... (unclear/clear pitch)` instead of treating
 every low `sure` as several sounds. When two sounds start together the partial-family check still
-marks the body unsure in words; the CLI says `note: unsure - one hit, unclear pitch ...`.
+marks the body unsure in words; the CLI says `note: unsure - one hit, unclear pitch ...`. Both the CLI and `capture_learn` notes
+print `family:` for a struck body (for example `family: tubular chime` or `family: loudest partial`).
 
 ## Build and test
 
@@ -105,8 +116,8 @@ Exports:
 ```c
 // Learn a body from mono f32 samples at rate Hz (resampled to 48 kHz inside).
 // Writes body JSON (pretty, NUL-terminated, including hits and pitch_sure) to out_body and
-// human-readable notes (kind, sure, why, hits, pitch sure, warning, root, rebuilt difference;
-// NUL-terminated) to out_notes.
+// human-readable notes (kind, sure, why, hits, pitch sure, warning, family for struck bodies, root,
+// rebuilt difference; NUL-terminated) to out_notes.
 // Returns the body's sure (0..1), or -1.0 on error (out_notes holds the error text).
 float capture_learn(const float *samples, size_t samples_len, float rate,
                     uint8_t *out_body, size_t out_body_len,
@@ -184,11 +195,98 @@ Mean log-spectrogram difference over the same length and loudness, 64 bands 40 H
 | growl (didgeridoo) | 5.38 | 14.2 -> 9.3 ms |
 
 The films are `-1-original.wav`, `-2-rebuilt.wav` and `-3-tune.wav` (+ `-3-tune-notes.json`, and the
-body as `.body.json`). New held tunes: `cello-tune.wav` and `recorder-tune.wav` (+ `-notes.json`,
+body as `.body.json`). The heard-note work changes `root`/`family`/`pitch_sure` only: rendering at the
+body's `root` uses pitch ratio 1, so the ten-file rebuild table below is unchanged (the same ten
+bodies repeated with default `learn` give the same diffs). New held tunes: `cello-tune.wav` and `recorder-tune.wav` (+ `-notes.json`,
 `-change.json`). A scale of notes 0.4 to 2 s on cello/recorder levels within 0.6 dB (cello) and
 0.34 dB (recorder), with no click blocks; the tests check the same on a made-up slow-swell body
 (within 2 dB), attack clamped to 30%, legato pitch glide with level carried, and vibrato (off before
 250 ms, then 35 cents at 6 Hz).
+
+### Heard note and `pitch_sure` on struck files with the note in the name
+
+Default `learn` was run on 59 auto-struck reference files whose names carry a note (strings, harp,
+harpsichord, psaltery, vibes, piano, marimba, vibraphone, bells and chimes; the 17 `Piano.*` files are
+Iowa piano captures converted to 48 kHz). **Right** means within 50 cents of the named note with
+octave set aside: octave naming is allowed, because a harmonic fit may sit on a subharmonic
+(`Piano.ff.A4` heard A3, `EWHarp_Normal_D2` heard D3, `chimes_C4` heard C5, `chimes_D3` heard D4).
+Cents are relative to the named note modulo octaves. `family` and `pitch_sure` are straight from the
+body JSON.
+
+**58 of 59 (98.3%) are within 50 cents, and no wrong note has `pitch_sure` > 0.7.** The one miss is
+`Piano.ff.A6`: heard C#6 (+390.4 cents, `loudest partial`, `pitch_sure` 0.27). Its fast-decay hit
+after pre-roll now learns from the hit (120 modes, rebuilt difference improved from 2.82 to 0.21 dB),
+but the learned low-frequency modes split the loudness and no family accepts, so the fallback loudly
+says it is a guess. Family counts: harmonic 22, loudest partial 25, handbell 6, marimba 3, tubular
+chime 3. Accepted families have `pitch_sure` 0.73..0.93; fallbacks have 0.26..0.39.
+
+| file | named | heard | cents | family | pitch_sure |
+|---|---|---:|---:|---|---:|
+| `AltRecorder_Stac_E4_rr1_Main` | E4 | E5 | +7.5 | loudest partial | 0.34 |
+| `BKCtbss_Pizz_B2_v1_rr1` | B2 | B3 | -12.1 | loudest partial | 0.33 |
+| `BKCtbss_Pizz_D1_v1_rr2` | D1 | D2 | +0.3 | loudest partial | 0.38 |
+| `BKCtbss_Pizz_E0_v3_rr1` | E0 | E1 | +4.0 | tubular chime | 0.84 |
+| `BKCtbss_Pizz_Fs1_v1_rr1` | Fs1 | F#2 | -5.1 | loudest partial | 0.30 |
+| `BKCtbss_SusVib_A1_v1_rr1` | A1 | A2 | +2.1 | loudest partial | 0.33 |
+| `BowedPsaltery_C4_Main_LongBow_rr1` | C4 | C5 | +1.7 | harmonic | 0.89 |
+| `BowedPsaltery_D5_Main_Pluck_rr1` | D5 | D6 | +1.7 | harmonic | 0.90 |
+| `BowedPsaltery_E5_Main_Pluck_rr1` | E5 | E6 | -0.1 | harmonic | 0.93 |
+| `EWHarp_Normal_D2_v2_RR1` | D2 | D3 | -0.3 | harmonic | 0.78 |
+| `EWHarp_Normal_D4_v2_RR1` | D4 | D5 | -0.7 | handbell | 0.82 |
+| `HC_Sus_C3` | C3 | C4 | +13.8 | loudest partial | 0.37 |
+| `HC_Sus_D4` | D4 | D5 | +0.1 | loudest partial | 0.38 |
+| `HC_Sus_D5` | D5 | D6 | -2.3 | loudest partial | 0.28 |
+| `HC_Sus_Gs3` | Gs3 | G#4 | +2.3 | loudest partial | 0.31 |
+| `Harpsi_E3` | E3 | E4 | +0.1 | harmonic | 0.88 |
+| `Harpsi_E4` | E4 | E5 | +0.5 | harmonic | 0.91 |
+| `Harpsichord_stop1_B4_1` | B4 | B5 | -1.8 | loudest partial | 0.29 |
+| `Harpsichord_stop1_E2_1` | E2 | E3 | -0.2 | handbell | 0.84 |
+| `KSHarp_A2_f1` | A2 | A2 | +2.7 | harmonic | 0.89 |
+| `KSHarp_B1_f1` | B1 | B1 | -13.3 | harmonic | 0.91 |
+| `KSHarp_B6_f1` | B6 | B6 | -15.3 | loudest partial | 0.29 |
+| `KSHarp_D2_f1` | D2 | D2 | -1.5 | harmonic | 0.92 |
+| `KSHarp_D4_mf1` | D4 | D4 | -12.9 | handbell | 0.85 |
+| `KSHarp_E3_f1` | E3 | E3 | -1.3 | harmonic | 0.82 |
+| `KSHarp_E5_mf1` | E5 | E5 | -12.8 | handbell | 0.83 |
+| `KSHarp_F4_f1` | F4 | F4 | -0.6 | loudest partial | 0.32 |
+| `Piano.ff.A1` | A1 | A1 | +0.9 | harmonic | 0.75 |
+| `Piano.ff.A2` | A2 | A2 | +4.3 | harmonic | 0.87 |
+| `Piano.ff.A3` | A3 | A3 | +6.4 | harmonic | 0.75 |
+| `Piano.ff.A4` | A4 | A3 | +4.5 | harmonic | 0.77 |
+| `Piano.ff.A5` | A5 | A5 | +12.1 | loudest partial | 0.29 |
+| `Piano.ff.A6` | A6 | C#6 | +390.4 | loudest partial | 0.27 |
+| `Piano.ff.C5` | C5 | C5 | +4.4 | handbell | 0.85 |
+| `Piano.ff.D3` | D3 | D3 | +1.2 | harmonic | 0.80 |
+| `Piano.ff.F4` | F4 | F4 | +5.0 | loudest partial | 0.33 |
+| `Piano.mf.A1` | A1 | A1 | -0.9 | harmonic | 0.79 |
+| `Piano.mf.A2` | A2 | A2 | +2.0 | harmonic | 0.91 |
+| `Piano.mf.A3` | A3 | A3 | +6.4 | harmonic | 0.89 |
+| `Piano.mf.A4` | A4 | A3 | +4.3 | harmonic | 0.81 |
+| `Piano.mf.A5` | A5 | A5 | +5.6 | loudest partial | 0.29 |
+| `Piano.mf.A6` | A6 | A6 | +11.0 | loudest partial | 0.27 |
+| `Piano.pp.A5` | A5 | A5 | +10.5 | loudest partial | 0.31 |
+| `Piano.pp.A6` | A6 | A6 | +11.3 | loudest partial | 0.28 |
+| `Strumstick_Finger_Str1_Main_E2_vl2_rr1` | E2 | E3 | +1.2 | harmonic | 0.91 |
+| `Strumstick_Finger_Str2_Main_Cs3_vl3_rr1` | Cs3 | C#4 | +12.1 | harmonic | 0.82 |
+| `Strumstick_Finger_Str3_Main_D4_vl1_rr1` | D4 | D5 | -0.5 | handbell | 0.89 |
+| `Vibes_bowed_A2_rr1_Main` | A2 | A3 | -1.0 | marimba | 0.81 |
+| `Vibes_hard_A4_v2_rr1_Main` | A4 | A5 | +0.0 | loudest partial | 0.39 |
+| `Vibes_hard_C3_v2_rr1_Main` | C3 | C4 | -1.3 | loudest partial | 0.29 |
+| `Vibes_hard_E5_v2_rr1_Main` | E5 | E6 | +0.0 | loudest partial | 0.38 |
+| `Vibes_soft_F2_v1_rr1_Main` | F2 | F3 | -12.4 | harmonic | 0.77 |
+| `Vibes_soft_G3_v1_rr1_Main` | G3 | G4 | -0.1 | loudest partial | 0.39 |
+| `bells-brass-C6.ff` | C6 | C6 | +14.1 | loudest partial | 0.26 |
+| `bells-plastic-C6.ff` | C6 | C6 | +14.1 | loudest partial | 0.36 |
+| `chimes_C4_ff_rr2` | C4 | C5 | -36.9 | tubular chime | 0.77 |
+| `chimes_D3_ff_rr1` | D3 | D4 | +25.6 | tubular chime | 0.73 |
+| `marimba-C4.ff` | C4 | C4 | +14.4 | marimba | 0.90 |
+| `vibraphone-C4.ff` | C4 | C4 | +10.1 | marimba | 0.82 |
+
+On the loud inharmonic references the new certainty stays below 0.5 (one hit each, family
+`loudest partial`): Anvil_Hit1 0.26, Anvil_Hit2 0.29, Anvil_Hit3 0.27, gong_f 0.28, gong_2_f 0.27,
+tamtam22.pp 0.40, bell_tree_metalscrape1 0.27, HB_1 0.28, HB_3 0.29. (`HB_1`/`HB_3` are handbell
+hits whose dense modes fit no simple family; they stay low rather than guess.) The chimes do fit the
+missing-fundamental family (`chimes_C4` tubular chime 0.77, `chimes_D3` tubular chime 0.73).
 
 ### `reference/real/bells-and-steel` (all ten files, default `learn`)
 
@@ -343,10 +441,14 @@ control values 0 / 0.5 / 1 on a middle note:
   3.54 dB, `gong_2_f.wav` 3.42 dB, `tamtam22.pp.wav` 3.58 dB (all under 4 dB, see the table above).
   Their partials still beat/glide somewhat over a long ring; the noise bed follows the band energy
   and swell/decay, not each individual beat.
-* The partial-family judge still marks ordinary bells and anvils with unclear pitch
-  (`pitch_sure` 0.30-0.45; `sure` 0.31-0.55) because their many inharmonic partials do not fit the
-  simple harmonic/bar/bell templates; that is honest but cautious. They are still one hit
-  (`hits: 1`). A marimba passes cleanly (`pitch_sure` 0.95).
+* The heard-note fitter is tuned on the 59-note table above. It openly misses `Piano.ff.A6` (very
+  fast, noisy high-piano hit: low modes dominate the loudness weighting) and anything whose pitch
+  class needs a family not listed. Many low notes still fall back to `loudest partial` yet land on the
+  right pitch class; their `pitch_sure` stays low (0.26-0.39), which is the intended guess signal.
+  Real anvils, gongs and the tam-tam stay under 0.5; sparse synthetic anvils can look like a marimba
+  pair unless they carry enough inharmonic partials, so the marimba fit needs 65% loudness coverage
+  and a score of 0.65. Held bodies still use the older partial-family judge for `pitch_sure` and have
+  no `family` field.
 * **Real singing voices were not verified and there is no choir tune.** Item 3 (the voice) was left
   out by the coordinator's message (Bloodshot's formant voice was not touched), and the earlier
   public-domain "voice" files were pure sine test tones, so the held "growl" film uses a CC0 VCSL

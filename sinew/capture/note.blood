@@ -101,7 +101,10 @@ fn eval_family(name: str, hz: [f64], w: [f64], tot: f64, ratios: [f64], priors: 
                     if ratios[j] <= 4.0 { low += 1 }
                 }
             }
-            if nsig < minr || low < 1 { continue }
+            // a harmonic fit needs the fundamental or at least two low harmonics (1..4), so a
+            // sparse inharmonic metal hit that happens to sit on 2, 8, 9 is not called harmonic
+            let sh0 = rw[0] / mw2
+            if nsig < minr || (sh0 < NOTE_HSIG && low < 2) { continue }
             pred = clampf(nsig.to_f64() / NOTE_HREF, 0.0, 1.0)
         } else {
             let nsig: u64 = 0
@@ -118,6 +121,9 @@ fn eval_family(name: str, hz: [f64], w: [f64], tot: f64, ratios: [f64], priors: 
             pred = if ptot > 0.0 { psum / ptot } else { 0.0 }
         }
         let cov = mw2 / tot
+        // a marimba bar is a clear pitched body: two coincidental anvil partials (1 : 4) that leave
+        // most of the hit's loudness unexplained are not a marimba
+        if name == "marimba" && cov < 0.65 { continue }
         let errmean = errsum / mw2
         let qual = clamp01(1.0 - errmean / tol)
         let sc0 = cov * (0.35 + 0.65 * pred) * (0.5 + 0.5 * qual)
@@ -167,7 +173,7 @@ pub fn analyze_note(modes: [Mode]) -> NoteGuess {
     if s1 > bs { bs = s1; bf = f1; bfam = n1; bthr = t1 }
     let (s2, f2, n2, t2) = eval_family("bar", h, ww, tot, [1.0, 2.756, 5.404], [1.0, 0.65, 0.4], 0.02, 3, 2, 0.03, false, 0.50)
     if s2 > bs { bs = s2; bf = f2; bfam = n2; bthr = t2 }
-    let (s3, f3, n3, t3) = eval_family("marimba", h, ww, tot, [1.0, 4.0, 10.0], [1.0, 0.6, 0.35], 0.02, 2, 2, 0.05, false, 0.50)
+    let (s3, f3, n3, t3) = eval_family("marimba", h, ww, tot, [1.0, 4.0, 10.0], [1.0, 0.6, 0.35], 0.02, 2, 2, 0.05, false, 0.65)
     if s3 > bs { bs = s3; bf = f3; bfam = n3; bthr = t3 }
     let (s4, f4, n4, t4) = eval_family("tubular chime", h, ww, tot, [2.0, 3.0, 4.0], [0.5, 1.0, 0.8], 0.03, 3, 3, 0.05, false, 0.30)
     if s4 > bs { bs = s4; bf = f4; bfam = n4; bthr = t4 }

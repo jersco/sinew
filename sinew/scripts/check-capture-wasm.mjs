@@ -130,6 +130,8 @@ const anvil = learnSamples(wavMono(path.join(root, 'reference', 'real', 'bells-a
 if (!anvil.body || anvil.body.kind !== 'struck') throw new Error('anvil should learn as struck: ' + anvil.notes)
 if (anvil.body.hits !== 1) throw new Error('anvil should be one hit, got ' + anvil.body.hits)
 if (!(anvil.body.pitch_sure < 0.55)) throw new Error('anvil pitch should be unclear, got ' + anvil.body.pitch_sure)
+if (anvil.body.family !== 'loudest partial') throw new Error('anvil family should be loudest partial, got ' + anvil.body.family)
+if (!/family: loudest partial\n/.test(anvil.notes)) throw new Error('anvil notes have no family line: ' + anvil.notes)
 if (!/hits: 1, pitch sure: [0-9.]+ \(unclear pitch\)/.test(anvil.notes)) throw new Error('anvil notes: ' + anvil.notes)
 console.log(`capture_learn anvil: ${anvil.body.kind}, hits ${anvil.body.hits}, pitch sure ${Number(anvil.body.pitch_sure).toFixed(2)}, ${anvil.ms.toFixed(0)} ms`)
 
@@ -138,6 +140,7 @@ for (const name of ['gong_f', 'gong_2_f']) {
   const g = learnSamples(wavMono(path.join(root, 'reference', 'real', 'bells-and-steel', name + '.wav')), SR)
   if (!g.body || g.body.kind !== 'struck') throw new Error(name + ' should learn as struck: ' + g.notes)
   if (g.body.hits !== 1 || !(g.body.pitch_sure < 0.55)) throw new Error(name + ' verdict wrong: ' + g.notes)
+  if (g.body.family !== 'loudest partial') throw new Error(name + ' family should be loudest partial, got ' + g.body.family)
   const m = g.notes.match(/rebuilt: mean log-spectrogram difference ([0-9.]+) dB/)
   if (!m) throw new Error(name + ' notes have no rebuilt difference: ' + g.notes)
   const diff = Number(m[1])
