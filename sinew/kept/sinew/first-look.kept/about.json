@@ -1,0 +1,22 @@
+{
+  "app": "sinew",
+  "name": "first-look",
+  "words": "What Sinew opened with",
+  "at": "2026-12-31 06:36",
+  "on": "mac",
+  "emptied": [],
+  "code": [
+    {
+      "name": "sinew",
+      "url": "git@github.com:jersco/sinew.git",
+      "commit": "82c525935f8b19cebdefa62a71091e9c577743f2",
+      "changed": true
+    },
+    {
+      "name": "vein",
+      "url": "git@github.com:jersco/vein.git",
+      "commit": "38f4439b2345c64776ba2b572d070ef14967e4ec",
+      "changed": true
+    }
+  ]
+}
