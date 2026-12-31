@@ -912,8 +912,8 @@ pub fn mix(a: Body, b: Body, t: f64) -> Body {
         let np = if h1.pitch.len() > h2.pitch.len() { h1.pitch.len() } else { h2.pitch.len() }
         let pitch: Vec<f32> = Vec.with_capacity(np)
         for i in 0..np {
-            let va = if i < h1.pitch.len() { h1.pitch[i] } else if i % 2 == 1 { 1.0f32 } else { h1.pitch[h1.pitch.len() - 2 + (i % 2)] }
-            let vb = if i < h2.pitch.len() { h2.pitch[i] } else if i % 2 == 1 { 1.0f32 } else { h2.pitch[h2.pitch.len() - 2 + (i % 2)] }
+            let va = if i < h1.pitch.len() { h1.pitch[i] } else if i % 2 == 1 { 1.0f32 } else if h1.pitch.len() > 1 { h1.pitch[h1.pitch.len() - 2] } else { h2.pitch[i] }
+            let vb = if i < h2.pitch.len() { h2.pitch[i] } else if i % 2 == 1 { 1.0f32 } else if h2.pitch.len() > 1 { h2.pitch[h2.pitch.len() - 2] } else { h1.pitch[i] }
             pitch.push(lerp(va.to_f64(), vb.to_f64(), tt).to_f32())
         }
         let hd = HeldData {

@@ -67,6 +67,51 @@ pub struct CapInfo {
     pub notes: u64 = 0u64
 }
 
+/// One note as the arrangement draws it: where in its scene it starts and how long it is, from 0 to 1 of the scene's
+/// time, its pitch and how hard it is played.
+@derive(Copy)
+pub struct ClipNote { pub at: f32 = 0.0, pub len: f32 = 0.0, pub midi: f32 = 60.0, pub vel: f32 = 0.8 }
+
+/// What one instrument plays in one scene. `slot` is its number in the app, `lo` and `hi` its lowest and highest note.
+pub struct Clip {
+    pub scene: u64 = 0u64
+    pub slot: u64 = 0u64
+    pub lo: f32 = 0.0
+    pub hi: f32 = 0.0
+    pub notes: Vec<ClipNote> = []
+}
+
+/// Puts a note, as the score writes it in beats, into a clip of a scene `dur` seconds long.
+fn Clip.take(mut c: Clip, el: std.json.Cursor, pts: Vec<TempoPt>, bpm: f64, dur: f64) {
+    let b = el.index(0) catch { _ => return }
+    let l = el.index(1) catch { _ => return }
+    let m = el.index(2) catch { _ => return }
+    let beat = b.as_f64() catch { _ => return }
+    let long = l.as_f64() catch { _ => 0.5 }
+    let midi = (m.as_f64() catch { _ => 60.0 }).to_f32()
+    let hard = el.index(3) catch { _ => return }
+    let vel = (hard.as_f64() catch { _ => 0.8 }).to_f32()
+    if !(dur > 0.0) { return }
+    let from = tempo_seconds(pts, bpm, beat)
+    let to = tempo_seconds(pts, bpm, beat + long)
+    if c.notes.len() == 0u64 || midi < c.lo { c.lo = midi }
+    if c.notes.len() == 0u64 || midi > c.hi { c.hi = midi }
+    c.notes.push(ClipNote { at: (from / dur).to_f32(), len: ((to - from) / dur).to_f32(), midi, vel })
+}
+
+/// Keeps a clip. An instrument may have several parts in one scene: they are one clip on its track.
+fn Meta.keep_clip(mut m: Meta, clip: Clip) {
+    if clip.notes.len() == 0u64 { return }
+    for k in 0..m.clips.len() {
+        if m.clips[k].scene != clip.scene || m.clips[k].slot != clip.slot { continue }
+        if clip.lo < m.clips[k].lo { m.clips[k].lo = clip.lo }
+        if clip.hi > m.clips[k].hi { m.clips[k].hi = clip.hi }
+        for i in 0..clip.notes.len() { m.clips[k].notes.push(clip.notes[i]) }
+        return
+    }
+    m.clips.push(clip.clone())
+}
+
 /// The whole score, for the page.
 pub struct Meta {
     pub title: str = "Untitled"
@@ -75,6 +120,8 @@ pub struct Meta {
     pub seconds: f64 = 0.0
     /// The instruments learned from a sound, in score order.
     pub caps: Vec<CapInfo> = []
+    /// What each instrument plays in each scene, for the arrangement.
+    pub clips: Vec<Clip> = []
 }
 
 /// One point of a scene's tempo curve: bpm at a beat (both as the engine stores them, f32).
@@ -240,11 +287,14 @@ pub fn parse_meta(text: str) -> Option<Meta> {
                     let ns = p.get_field("notes") catch { _ => .None }
                     if ns is .Some(ns) {
                         let ncs = ns
+                        let clip = Clip { scene: m.scenes.len(), slot: COUNT + m.caps.len() }
                         loop {
                             let ne = ncs.next_elem() catch { _ => break }
-                            let .Some(_ne) = ne else { break }
+                            let .Some(ne) = ne else { break }
                             ci.notes += 1u64
+                            clip.take(ne, pts, si.bpm, si.dur)
                         }
+                        m.keep_clip(clip)
                     }
                     m.caps.push(ci)
                     continue
@@ -268,6 +318,17 @@ pub fn parse_meta(text: str) -> Option<Meta> {
                     }
                 }
                 si.stems[inst] = st
+                let ns = p.get_field("notes") catch { _ => .None }
+                if ns is .Some(ns) {
+                    let ncs = ns
+                    let clip = Clip { scene: m.scenes.len(), slot: inst }
+                    loop {
+                        let ne = ncs.next_elem() catch { _ => break }
+                        let .Some(ne) = ne else { break }
+                        clip.take(ne, pts, si.bpm, si.dur)
+                    }
+                    m.keep_clip(clip)
+                }
             }
         }
         m.scenes.push(si)

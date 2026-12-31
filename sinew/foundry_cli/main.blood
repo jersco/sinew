@@ -58,7 +58,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
     2
 }
 
-priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+pub fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     if args.len() < 2 {
         usage()
         return 2
@@ -138,7 +138,7 @@ priv fn cmd_report(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     failed
 }
 
-priv fn cmd_render(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+pub fn cmd_render(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     let path = ""
     let out_path = ""
     let seed_opt: Option<u64> = .None

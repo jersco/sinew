@@ -1,0 +1,145 @@
+/// The calm loops as scores: town, night and threat, all from the town tune — the score half of compose/calm.py
+/// (its audio rendering to loop WAVs and Opus stays with the Python until the mix helpers are ported).
+namespace sinew_compose
+
+/// One shaped line of a tune, starting at a bar, as calm.py's `line` made it.
+pub fn calm_line(bar: f64, text: str, vel: f64, am: f64 = 0.10) -> Vec<Note> {
+    let t = tune(text.clone(), bar * 4.0, vel)
+    if t.len() == 0u64 { return t }
+    shape(t, t[0].start + 5.0, am)
+}
+
+/// One rolled chord: its notes stepped over the chord, each softer than the last step.
+pub struct RolledChord {
+    pub bar: f64 = 0.0
+    pub chord: str = ""
+    pub bars: f64 = 0.0
+}
+
+pub fn rolled_notes(h: Vec<RolledChord>, v: f64) -> Vec<Note> {
+    let out: Vec<Note> = []
+    for c in h.clone() {
+        let k: u64 = 0
+        for p in c.chord.split(" ") {
+            if p == "" { continue }
+            let step = if c.bars > 1.0 { 0.5 } else { 0.34 }
+            out.push(Note { start: c.bar * 4.0 + k.to_f64() * step, len: std.num.min<f64>(4.0 * c.bars, 7.0) - k.to_f64() * 0.5, pitch: m(p.clone()), vel: v - (if k > 0u64 { 0.05 } else { 0.0 }) })
+            k += 1
+        }
+    }
+    out
+}
+
+/// The town piano's rolled chords.
+pub fn town_h() -> Vec<RolledChord> {
+    [
+        RolledChord { bar: 0.0, chord: "D2 A2 F3", bars: 2.0 },
+        RolledChord { bar: 2.0, chord: "D2 A2 F3", bars: 1.0 },
+        RolledChord { bar: 3.0, chord: "F2 C3 A3", bars: 1.0 },
+        RolledChord { bar: 4.0, chord: "C2 G2 E3", bars: 1.0 },
+        RolledChord { bar: 5.0, chord: "D2 A2 F3", bars: 1.0 },
+        RolledChord { bar: 6.0, chord: "Bb1 F2 D3", bars: 2.0 },
+        RolledChord { bar: 8.0, chord: "D2 A2 D3", bars: 1.0 },
+        RolledChord { bar: 9.0, chord: "Bb1 F2 D3", bars: 1.0 },
+        RolledChord { bar: 10.0, chord: "G1 D2 Bb2", bars: 1.0 },
+        RolledChord { bar: 11.0, chord: "A1 E2 C#3", bars: 1.0 },
+        RolledChord { bar: 12.0, chord: "D2 A2 F3", bars: 2.0 },
+        RolledChord { bar: 14.0, chord: "F2 C3 A3", bars: 1.0 },
+        RolledChord { bar: 15.0, chord: "A1 E2 C3", bars: 1.0 },
+        RolledChord { bar: 16.0, chord: "G2 D3 Bb3", bars: 1.0 },
+        RolledChord { bar: 17.0, chord: "F2 C3 F3", bars: 1.0 },
+        RolledChord { bar: 18.0, chord: "C2 G2 E3", bars: 2.0 },
+        RolledChord { bar: 20.0, chord: "Bb1 F2 D3", bars: 1.0 },
+        RolledChord { bar: 21.0, chord: "G1 D2 G2", bars: 1.0 },
+        RolledChord { bar: 22.0, chord: "C2 G2 E3", bars: 1.0 },
+        RolledChord { bar: 23.0, chord: "A1 E2 C#3", bars: 1.0 },
+        RolledChord { bar: 24.0, chord: "D2 A2 F3", bars: 1.0 },
+        RolledChord { bar: 25.0, chord: "Bb1 F2 D3", bars: 1.0 },
+        RolledChord { bar: 26.0, chord: "A1 E2 C#3", bars: 1.0 },
+        RolledChord { bar: 27.0, chord: "D2 A2 F3", bars: 2.0 },
+        RolledChord { bar: 30.0, chord: "A1 E2 C#3", bars: 2.0 },
+    ]
+}
+
+/// One calm score as JSON: title, sentence, colour, tempo, bars, room, and its parts' JSON.
+pub fn calm_json(title: str, about: str, color: str, bpm: i64, bars: i64, room: (f64, f64, f64), parts: Vec<str>) -> str {
+    "{\"title\": \"${esc(title.clone())}\", \"subtitle\": \"${esc(about.clone())}\", \"seed\": 21, \"room\": ${room_json(room.0, room.1, room.2)}, \"scenes\": [{\"name\": \"${esc(title.clone())}\", \"about\": \"${esc(about.clone())}\", \"color\": \"$color\", \"bpm\": $bpm, \"beats_per_bar\": 4, \"bars\": $bars, \"parts\": [${std.text.join(parts, ", ")}]}]}"
+}
+
+/// The three calm scores as (file name, JSON), as calm.py wrote them to scores/.
+pub fn calm_scores() -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    // town
+    let town_p: Vec<Note> = []
+    for n in calm_line(2.0, "A4:3 Bb4:1 | A4:2 F4:2 | G4:2 E4:2 | F4:3".clone(), 0.36) { town_p.push(n) }
+    for n in calm_line(14.0, "C5:3 D5:1 | C5:2 A4:2 | Bb4:3 C5:1 | A4:3".clone(), 0.36) { town_p.push(n) }
+    for n in calm_line(24.0, "A4:3 Bb4:1 | A4:2 F4:2 | G4:1 F4:1 E4:2 | D4:4".clone(), 0.33) { town_p.push(n) }
+    let town_c: Vec<Note> = []
+    for n in calm_line(8.0, "A3:3 Bb3:1 | A3:2 F3:2 | G3:3 F3:1 | E3:3.5".clone(), 0.5) { town_c.push(n) }
+    for n in calm_line(20.0, "D4:3 Eb4:1 | D4:2 Bb3:2 | C4:2 G3:2 | A3:3.5".clone(), 0.5) { town_c.push(n) }
+    let town_piano: Vec<Note> = []
+    for n in rolled_notes(town_h(), 0.32) { town_piano.push(n) }
+    for n in town_p.clone() { town_piano.push(n) }
+    out.push(("town_calm.json".clone(), calm_json("Town, calm".clone(), "A few notes, then room".clone(), "8fa3c4".clone(), 72, 32, (0.75, 0.5, 0.28), [
+        part_json("piano".clone(), 0.8, -0.05, 0.0, [("felt".clone(), 0.85), ("pedal".clone(), 0.6)], town_piano),
+        part_json("cello".clone(), 0.62, 0.2, 0.0, [("bow".clone(), 0.3), ("vibrato".clone(), 0.45)], town_c),
+    ])))
+    // night
+    let night_t: Vec<Note> = []
+    for n in calm_line(2.0, "A3:6 Bb3:2 | A3:4 F3:4 | G3:4 E3:4".clone(), 0.44) { night_t.push(n) }
+    for n in calm_line(18.0, "Bb3:4 A3:4 | G3:4 E3:4 | D3:4".clone(), 0.40) { night_t.push(n) }
+    let night_b: Vec<Note> = []
+    for n in calm_line(2.0, "D3:8 | D3:4 D3:4 | C3:4 C3:4".clone(), 0.42) { night_b.push(n) }
+    for n in calm_line(18.0, "G2:4 D3:4 | Bb2:4 A2:4 | D3:4".clone(), 0.38) { night_b.push(n) }
+    let night_hum: Vec<Note> = []
+    for n in night_t.clone() { night_hum.push(n) }
+    for n in night_b.clone() { night_hum.push(n) }
+    let night_c: Vec<Note> = []
+    for n in calm_line(11.0, "D4:3 Eb4:1 | D4:2 Bb3:2 | C4:3 D4:1 | C4:2 A3:2 | Bb3:2 G3:2 | A3:4".clone(), 0.46) { night_c.push(n) }
+    let night_l: Vec<Note> = [
+        Note { start: 0.0, len: 10.0, pitch: m("D2".clone()), vel: 0.3 },
+        Note { start: 0.0, len: 10.0, pitch: m("A2".clone()), vel: 0.24 },
+        Note { start: 36.0, len: 7.8, pitch: m("D2".clone()), vel: 0.28 },
+        Note { start: 36.0, len: 7.8, pitch: m("A2".clone()), vel: 0.22 },
+        Note { start: 44.0, len: 7.8, pitch: m("G2".clone()), vel: 0.26 },
+        Note { start: 52.0, len: 7.8, pitch: m("F2".clone()), vel: 0.26 },
+        Note { start: 60.0, len: 3.8, pitch: m("G2".clone()), vel: 0.24 },
+        Note { start: 64.0, len: 6.0, pitch: m("A1".clone()), vel: 0.26 },
+        Note { start: 88.0, len: 8.0, pitch: m("D2".clone()), vel: 0.26 },
+        Note { start: 88.0, len: 8.0, pitch: m("A2".clone()), vel: 0.2 },
+    ]
+    let night_bell: Vec<Note> = [
+        Note { start: 0.0, len: 8.0, pitch: m("D3".clone()), vel: 0.34 },
+        Note { start: 36.0, len: 8.0, pitch: m("D3".clone()), vel: 0.26 },
+    ]
+    out.push(("night_calm.json".clone(), calm_json("Night, calm".clone(), "A low hum, a far bell".clone(), "5b6a8f".clone(), 60, 24, (0.95, 0.5, 0.36), [
+        part_json("choir".clone(), 0.75, 0.0, 0.0, [("vowel".clone(), 0.0), ("breath".clone(), 0.3)], night_hum),
+        part_json("cello".clone(), 1.0, 0.2, 0.0, [("bow".clone(), 0.25), ("vibrato".clone(), 0.45)], night_c),
+        part_json("strings".clone(), 1.1, 0.0, 0.0, [("bridge".clone(), 0.05), ("pressure".clone(), 0.35), ("vibrato".clone(), 0.2)], night_l),
+        part_json("greatbell".clone(), 2.0, -0.2, 0.0, [("strike".clone(), 0.15), ("size".clone(), 0.6)], night_bell),
+    ])))
+    // threat: Blood Vigil's bones
+    let vig_l: Vec<Note> = [
+        Note { start: 0.0, len: 16.0, pitch: m("D2".clone()), vel: 0.34 },
+        Note { start: 0.0, len: 16.0, pitch: m("A2".clone()), vel: 0.26 },
+    ]
+    let vig_bass: Vec<str> = ["D2".clone(), "C#2".clone(), "C2".clone(), "A1".clone(), "G2".clone(), "F2".clone(), "A1".clone(), "D2".clone(), "D2".clone(), "Bb1".clone(), "G2".clone(), "A1".clone()]
+    for b in 0..12u64 {
+        let blen = if b == 11u64 { 3.1 } else { 3.9 }
+        vig_l.push(Note { start: 16.0 + b.to_f64() * 4.0, len: blen, pitch: m(vig_bass[b].clone()), vel: 0.32 })
+    }
+    let vig_h: Vec<Note> = []
+    for n in calm_line(4.0, "A3:4 | G3:4 | F3:4 | E3:3.4".clone(), 0.40) { vig_h.push(n) }
+    for n in calm_line(8.0, "Bb3:4 | A3:4 | G3:2 E3:2 | D3:3.4".clone(), 0.40) { vig_h.push(n) }
+    let vig_d: Vec<Note> = []
+    for b in [0.0f64, 2.0, 4.0, 8.0, 12.0, 14.0] {
+        vig_d.push(Note { start: b * 4.0, len: 1.0, pitch: 38, vel: 0.36 })
+        vig_d.push(Note { start: b * 4.0 + 0.45, len: 1.0, pitch: 38, vel: 0.22 })
+    }
+    out.push(("threat_calm.json".clone(), calm_json("Threat, calm".clone(), "Blood Vigil, only its bones".clone(), "5c3a44".clone(), 75, 16, (0.95, 0.45, 0.34), [
+        part_json("strings".clone(), 1.0, 0.0, 0.0, [("bridge".clone(), 0.08), ("pressure".clone(), 0.4), ("vibrato".clone(), 0.2)], vig_l),
+        part_json("choir".clone(), 0.6, 0.0, 0.0, [("vowel".clone(), 0.0), ("breath".clone(), 0.3)], vig_h),
+        part_json("taiko".clone(), 0.4, 0.0, 0.0, [("size".clone(), 0.45), ("hit".clone(), 0.3)], vig_d),
+    ])))
+    out
+}

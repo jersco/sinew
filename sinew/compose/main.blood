@@ -1,0 +1,69 @@
+/// songwrite: write the songs' scores from their note lists, in Blood.
+///
+///   songwrite ash     scores/ash_and_candle.json
+///   songwrite vigil   scores/blood_vigil.json
+///   songwrite calm    scores/town_calm.json, night_calm.json, threat_calm.json
+///   songwrite all     all of the above
+///
+/// Run from the repository root or from sinew/; the scores folder is found either way.
+namespace sinew_compose
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        run()
+    }
+}
+
+/// Say a line on the standard output.
+priv fn say(s: str) needs { std.sys.Stdio } {
+    let line = s.clone()
+    line.push("\n")
+    std.sys.Stdio.write_out(line) catch { _ => () }
+}
+
+/// The repository prefix: "sinew/" from the repository root, "" inside sinew/ itself.
+priv fn prefix() -> str needs { std.sys.Fs } {
+    if std.sys.Fs.exists("sinew/scores") catch { _ => false } { "sinew/".clone() } else { "".clone() }
+}
+
+/// Write one score file; 0 on success, 1 with why said when it cannot be written.
+priv fn write_score(path: str, json: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    std.sys.Fs.write(path.clone(), std.bytes.of_str(json.clone())) catch {
+        _ => {
+            std.sys.Stdio.eprintln("songwrite: cannot write $path")
+            return 1
+        }
+    }
+    say("wrote $path")
+    0
+}
+
+priv fn run() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() == 0 {
+        std.sys.Stdio.eprintln("usage: songwrite ash|vigil|calm|all")
+        return 2
+    }
+    let cmd = args[0].clone()
+    let pre = prefix()
+    let code: u8 = 0
+    if cmd == "ash" || cmd == "all" {
+        let c = write_score("${pre}scores/ash_and_candle.json".clone(), ash_score_json())
+        if c != 0 { code = c }
+    }
+    if cmd == "vigil" || cmd == "all" {
+        let c = write_score("${pre}scores/blood_vigil.json".clone(), vigil_score_json())
+        if c != 0 { code = c }
+    }
+    if cmd == "calm" || cmd == "all" {
+        for pair in calm_scores() {
+            let c = write_score("${pre}scores/${pair.0}".clone(), pair.1.clone())
+            if c != 0 { code = c }
+        }
+    }
+    if cmd != "ash" && cmd != "vigil" && cmd != "calm" && cmd != "all" {
+        std.sys.Stdio.eprintln("usage: songwrite ash|vigil|calm|all")
+        return 2
+    }
+    code
+}

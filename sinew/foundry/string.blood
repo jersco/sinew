@@ -47,7 +47,7 @@ pub fn body_string(cfg: StringCfg, input: [f32], laws: Laws, mut rng: Rng, vary:
             let ap_phase = (-wf.sin()).atan2(c + wf.cos()) - (-c * wf.sin()).atan2(1.0 + c * wf.cos())
             ap_dly = -ap_phase / wf
             let decay = clampf(cfg.decay.at(t), 0.02, 60.0)
-            let warp = laws.time.at(t)
+            let warp = maxf(laws.time.at(t), 0.0)
             let g0 = (10.0f32).pow(-3.0 / (f_now * decay))
             gain = clampf(g0.pow(clampf(warp, -2.0, 6.0)), 0.0, 1.015)
             a = clampf(0.05 + 0.85 * cfg.damp.at(t), 0.02, 0.95)

@@ -1,4 +1,4 @@
 Package {
     name: "sinew"
-    deps: [Dep { name: "ui", allow_ffi: true }, Dep { name: "ui.tokens" }, Dep { name: "vein", allow_ffi: true }, Dep { name: "native", allow_ffi: true }, Dep { name: "testing", allow_ffi: true }, Dep { name: "synth", allow_ffi: true }, Dep { name: "synth.fake", allow_ffi: true }]
+    deps: [Dep { name: "ui", allow_ffi: true }, Dep { name: "ui.tokens" }, Dep { name: "vein", allow_ffi: true }, Dep { name: "native", allow_ffi: true }, Dep { name: "testing", allow_ffi: true }, Dep { name: "synth", allow_ffi: true }, Dep { name: "synth.fake", allow_ffi: true }, Dep { name: "engine", source: .Path { path: "engine" }, caps: [] }, Dep { name: "player", allow_ffi: true }, Dep { name: "sound", allow_ffi: true }, Dep { name: "files", allow_ffi: true }]
 }

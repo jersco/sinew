@@ -1,0 +1,255 @@
+/// song.blood: small tools to write music by hand, as the Python song.py had them: names to numbers, smooth chord
+/// voicing, phrase shaping, and the score JSON the app reads. Beats in, seconds out; a note is (beat, beats, midi,
+/// velocity). The audio-rendering half of the old song.py (hall, mix, the Bloodshot voices) is not ported here yet:
+/// finished mixes are still rendered by scripts that call the players directly.
+namespace sinew_compose
+
+/// One note: where it starts, how long, its pitch as a MIDI number, and how hard.
+@derive(Copy)
+pub struct Note {
+    pub start: f64 = 0.0
+    pub len: f64 = 0.0
+    pub pitch: i64 = 0
+    pub vel: f64 = 0.0
+}
+
+/// A chord kind as pitch-class offsets from its root, third always among them when voiced.
+pub fn kind_of(name: str) -> Vec<i64> {
+    match name.clone() {
+        "maj" => [0, 4, 7],
+        "dom" => [0, 4, 7, 10],
+        "dim" => [0, 3, 6],
+        _ => [0, 3, 7],
+    }
+}
+
+/// A pitch-class offset from a letter name's first letter.
+pub fn pc_of(s: str) -> i64 {
+    let c = s.byte(0)
+    if c == 67u8 { return 0 }
+    if c == 68u8 { return 2 }
+    if c == 69u8 { return 4 }
+    if c == 70u8 { return 5 }
+    if c == 71u8 { return 7 }
+    if c == 65u8 { return 9 }
+    11
+}
+
+/// A note name to its MIDI number: "C#4" is 61, "Bb1" is 46.
+pub fn m(s: str) -> i64 {
+    let p = pc_of(s.clone())
+    let i: u64 = 1
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == 35u8 { p += 1 } else if c == 98u8 { p -= 1 } else { break }
+        i += 1
+    }
+    let oct = (try std.num.parse_i64(s[i..s.len()].clone())).ok() ?? 0
+    p + 12 * (oct + 1)
+}
+
+/// A tune as written notes: "A4!:1.5 Bb4:.5 | -:1" — note:beats, "-" a rest, "!" after a note leans on it (+0.08).
+pub fn tune(text: str, start: f64, vel: f64, up: i64 = 0) -> Vec<Note> {
+    let out: Vec<Note> = []
+    let b = start
+    for w in text.replace("|", " ").split(" ") {
+        if w == "" { continue }
+        let parts = w.split(":")
+        if parts.len() < 2 { continue }
+        let name0 = parts[0].clone()
+        let lean = name0.ends_with("!")
+        let name = if lean { name0[0..name0.len() - 1].clone() } else { name0 }
+        let len = (try std.num.parse_f64(parts[1].clone())).ok() ?? 0.0
+        if name != "-" {
+            out.push(Note { start: b, len, pitch: m(name.clone()) + up, vel: vel + (if lean { 0.08 } else { 0.0 }) })
+        }
+        b += len
+    }
+    out
+}
+
+/// Clamp a number between two others.
+pub fn clamp64(x: f64, lo: f64, hi: f64) -> f64 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+/// Louder towards the top of the line and the peak beat, softer to the ends of the phrase.
+pub fn shape(v: Vec<Note>, peak: f64, amount: f64 = 0.14) -> Vec<Note> {
+    if v.len() == 0u64 { return v.clone() }
+    let lo = v[0].pitch
+    let hi = v[0].pitch
+    let end = v[0].start + v[0].len
+    for n in v.clone() {
+        if n.pitch < lo { lo = n.pitch }
+        if n.pitch > hi { hi = n.pitch }
+        if n.start + n.len > end { end = n.start + n.len }
+    }
+    let span = end - v[0].start
+    let range = if hi - lo > 1 { (hi - lo).to_f64() } else { 1.0 }
+    let out: Vec<Note> = []
+    for n in v.clone() {
+        let lift = amount * (((n.pitch - lo).to_f64() / range) - 0.5)
+        let near = if span > 0.0 { std.num.min<f64>(1.0, (n.start - peak).abs() / (span * 0.6)) } else { 0.0 }
+        out.push(Note { start: n.start, len: n.len, pitch: n.pitch, vel: clamp64(n.vel + lift + amount * (0.5 - near), 0.12, 0.95) })
+    }
+    out
+}
+
+/// Notes in order, as a score's part holds them: by start, then length, pitch and velocity.
+pub fn note_cmp(a: Note, b: Note) -> std.Ordering {
+    if a.start < b.start { return .Less }
+    if a.start > b.start { return .Greater }
+    if a.len < b.len { return .Less }
+    if a.len > b.len { return .Greater }
+    if a.pitch < b.pitch { return .Less }
+    if a.pitch > b.pitch { return .Greater }
+    if a.vel < b.vel { return .Less }
+    if a.vel > b.vel { return .Greater }
+    .Equal
+}
+
+/// The notes sorted as above.
+pub fn sorted_notes(v: Vec<Note>) -> Vec<Note> {
+    let out = v.clone()
+    out.sort_by { a, b => note_cmp(a, b) }
+    out
+}
+
+/// Three upper notes for each chord, each as near to the last as it can be; the third is always there.
+/// A chord is (root name, kind offsets); the notes stand between `lo` and `hi` inclusive.
+pub fn voice(chords: Vec<(str, Vec<i64>)>, lo: i64, hi: i64) -> Vec<Vec<i64>> {
+    let out: Vec<Vec<i64>> = []
+    let last: Vec<i64> = []
+    for ch in chords.clone() {
+        let root = ch.0.clone()
+        let kind = ch.1.clone()
+        let r = pc_of(root.clone())
+        for i in 0..root.len() {
+            if root.byte(i) == 35u8 { r += 1 }
+        }
+        for i in 1..root.len() {
+            if root.byte(i) == 98u8 { r -= 1 }
+        }
+        let tones: Vec<i64> = []
+        for k in kind.clone() { tones.push(((r + k) % 12 + 12) % 12) }
+        let pool: Vec<i64> = []
+        let p = lo
+        while p <= hi {
+            if tones.contains(((p % 12) + 12) % 12) { pool.push(p) }
+            p += 1
+        }
+        let best: Vec<i64> = []
+        let best_cost: f64 = 0.0
+        let have = false
+        for ia in 0..pool.len() {
+            for ib in ia + 1..pool.len() {
+                let a = pool[ia]
+                let b = pool[ib]
+                if b - a < 3 { continue }
+                for ic in ib + 1..pool.len() {
+                    let c = pool[ic]
+                    if c - b < 3 { continue }
+                    let pcs = [((a % 12) + 12) % 12, ((b % 12) + 12) % 12, ((c % 12) + 12) % 12]
+                    if pcs[0] != tones[1] && pcs[1] != tones[1] && pcs[2] != tones[1] { continue }
+                    let distinct: u64 = 0
+                    for i in 0..3u64 {
+                        let seen = false
+                        for j in 0..i {
+                            if pcs[j] == pcs[i] { seen = true }
+                        }
+                        if !seen { distinct += 1 }
+                    }
+                    let base = if last.len() == 3u64 {
+                        (a - last[0]).abs().to_f64() + (b - last[1]).abs().to_f64() + (c - last[2]).abs().to_f64()
+                    } else {
+                        ((a + b + c).to_f64() / 3.0 - (lo + hi).to_f64() / 2.0).abs()
+                    }
+                    let cost = base + 0.4 * (3.0 - distinct.to_f64()) * 3.0
+                    if !have || cost < best_cost {
+                        best_cost = cost
+                        have = true
+                        best.clear()
+                        best.push(a)
+                        best.push(b)
+                        best.push(c)
+                    }
+                }
+            }
+        }
+        out.push(best.clone())
+        last.clear()
+        for x in best.clone() { last.push(x) }
+    }
+    out
+}
+
+/// A tempo curve read at a beat: points are (beat, bpm), straight between them, held flat past the ends.
+pub fn interp(pts: Vec<(f64, f64)>, q: f64) -> f64 {
+    if pts.len() == 0u64 { return 0.0 }
+    if q <= pts[0].0 { return pts[0].1 }
+    for i in 1..pts.len() {
+        if q <= pts[i].0 {
+            let (x0, y0) = pts[i - 1]
+            let (x1, y1) = pts[i]
+            if x1 <= x0 { return y1 }
+            return y0 + (y1 - y0) * (q - x0) / (x1 - x0)
+        }
+    }
+    pts[pts.len() - 1].1
+}
+
+/// Round to three places, as the scores' numbers are written.
+pub fn r3(x: f64) -> f64 { (x * 1000.0).round() / 1000.0 }
+
+/// A number as Python's json wrote it: whole floats with their ".0", the rest in shortest form.
+pub fn pyf(x: f64) -> str {
+    if x == x.round() && x.abs() < 9007199254740991.0 {
+        "${x.to_i64()}.0".clone()
+    } else {
+        "$x".clone()
+    }
+}
+
+/// A number as an int when it is whole (a pan of 0, a control at 0, a bpm), else as a float.
+pub fn pyv(x: f64) -> str {
+    if x == x.round() && x.abs() < 9007199254740991.0 {
+        "${x.to_i64()}".clone()
+    } else {
+        "$x".clone()
+    }
+}
+
+/// A string escaped for JSON text.
+pub fn esc(s: str) -> str {
+    s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+}
+
+/// One part of a score as JSON: instrument, gain, pan, dirt only when there is some, controls as one-point lines,
+/// and the notes rounded to three places and sorted.
+pub fn part_json(instrument: str, gain: f64, pan: f64, dirt: f64, controls: Vec<(str, f64)>, notes: Vec<Note>) -> str {
+    let s = "{\"instrument\": \"${esc(instrument.clone())}\", \"gain\": ${pyf(gain)}, \"pan\": ${pyv(pan)}"
+    if dirt != 0.0 { s.push(", \"dirt\": ${pyf(dirt)}") }
+    s.push(", \"controls\": {")
+    let first = true
+    for ctl in controls.clone() {
+        let k = ctl.0.clone()
+        let v = ctl.1
+        if !first { s.push(", ") }
+        first = false
+        s.push("\"${esc(k)}\": [[0, ${pyv(v)}]]")
+    }
+    s.push("}, \"notes\": [")
+    first = true
+    for n in sorted_notes(notes.clone()) {
+        if !first { s.push(", ") }
+        first = false
+        s.push("[${pyf(r3(n.start))}, ${pyf(r3(n.len))}, ${n.pitch}, ${pyf(r3(n.vel))}]")
+    }
+    s.push("]}")
+    s
+}
+
+/// A score's room as JSON.
+pub fn room_json(size: f64, damp: f64, wet: f64) -> str {
+    "{\"size\": ${pyf(size)}, \"damp\": ${pyf(damp)}, \"wet\": ${pyf(wet)}}"
+}

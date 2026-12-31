@@ -16,6 +16,7 @@ pub fn frames(midi: f32, len_frames: u64) -> u64 {
 pub fn add(mut out_l: [f32], mut out_r: [f32], start: u64, midi: f32, vel: f32, len_frames: u64, seed: u64, gl: f32, gr: f32) -> u64 {
     let total = frames(midi, len_frames)
     let end = out_l.len()
+    if start >= end { return 0 }
     let room = if start + total > end { end - start } else { total }
     if room == 0 { return 0 }
     let f = engine.mathx.hz(midi)

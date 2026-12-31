@@ -40,9 +40,9 @@ export const INST_TABLE = INSTRUMENTS.map((id, i) => ({
 // The look (colours, hairlines, type faces, the instrument table) is written once, in look.blood and instruments.blood,
 // and sent here at boot as JSON (`synth.Call.Look`). P holds it; these are the goth defaults until it arrives.
 export const P = {
-  ground: '070609', panel: '0c0a0e', panelDeep: '090709', lead: '2a2127', leadHi: '4a3a42',
-  bone: 'e2d9cb', ash: '857d78', ashDim: '746c69', blood: 'c41e2c', oxblood: '3a0a12', candle: 'f0b66a', inkDark: '140507',
-  display: 'Grenze Gotisch', hair: 1.0,
+  ground: '0a0a0a', panel: '141414', panelDeep: '101010', lead: '262626', leadHi: '3a3a3a',
+  bone: 'ededed', ash: '9e9e9e', ashDim: '7a7a7a', accent: 'e5484d', glow: '2b0f10', inkDark: '171717',
+  display: 'Inter', hair: 1.0,
   glass: GLASS12.slice(),
 }
 let glassRgb = null

@@ -1,0 +1,511 @@
+/// Sinew's tools, one table for the command line and for `sinew_cli mcp` (on Vein's `toolbox`): list the songs,
+/// sounds and instruments; read, write and check a song's score; render a song or hear one note; make a foundry
+/// sound with other numbers and pack a foundry pack; compare two sounds by loudness, pitch and spectrum; and, in
+/// the running app, play, stop, seek to a scene and move an open instrument's control. The last four go through
+/// `vein do`, which is how anything acts on the app that `vein dev` is running.
+namespace sinew_cli
+
+/// An answer that says `words` and did not fail.
+priv fn ok(words: str) -> toolbox.Answer { toolbox.Answer { words: words.clone() } }
+
+/// An answer that says `words` and failed.
+priv fn bad(words: str) -> toolbox.Answer { toolbox.Answer { words: words.clone(), failed: true } }
+
+/// The whole table, in the order `help` tells it.
+pub fn table() -> Vec<toolbox.Tool> {
+    let file = toolbox.Arg { name: "file", about: "the score file", takes: .Text, bare: true, needed: true }
+    let out: Vec<toolbox.Tool> = [
+        toolbox.Tool { name: "songs", title: "Songs", about: "the songs in scores/: each file, its title, scenes, length and instruments" },
+        toolbox.Tool { name: "sounds", title: "Sounds", about: "the foundry sounds shipped with Sinew, by set, from assets/sounds/manifest.json" },
+        toolbox.Tool { name: "instruments", title: "Instruments", about: "the engine's instruments in table order, with the controls each one takes" },
+        toolbox.Tool { name: "read_score", title: "Read a score", about: "a score file's text, checked by the engine first", args: [file.clone()] },
+        toolbox.Tool { name: "write_score", title: "Write a score", about: "write a score file, refusing text the engine will not read", args: [file.clone(), toolbox.Arg { name: "text", about: "the score as JSON text", takes: .Words, needed: true }], reads: false, destroys: true },
+        toolbox.Tool { name: "check_score", title: "Check a score", about: "whether a score reads, and what is in it: scenes, length, notes, instruments", args: [file.clone()] },
+        toolbox.Tool { name: "render", title: "Render a song", about: "render a score to WAV files in a folder: the mix, and with stems every instrument that sounds", args: [file.clone(), toolbox.Arg { name: "out", about: "the output folder", default: "render-out" }, toolbox.Arg { name: "stems", about: "also write one stem file per sounding instrument", takes: .Flag }, toolbox.Arg { name: "scene", about: "render only this scene (counted from 0)", takes: .Whole }, toolbox.Arg { name: "loop", about: "with a scene, render its seamless loop instead of the scene", takes: .Flag }], reads: false },
+        toolbox.Tool { name: "note", title: "Hear a note", about: "one instrument's note: written to a WAV file, or answered as sound with --hear", args: [toolbox.Arg { name: "instrument", about: "an instrument's name in the table, or its number in it", takes: .Text, bare: true, needed: true }, toolbox.Arg { name: "midi", about: "the MIDI pitch, 0 to 127", takes: .Number, bare: true, default: "60" }, toolbox.Arg { name: "velocity", about: "how hard, 0 to 1", takes: .Number, bare: true, default: "0.7" }, toolbox.Arg { name: "out", about: "the WAV file to write", default: "note.wav" }, toolbox.Arg { name: "seconds", about: "how long the note is held", takes: .Number, default: "2" }, toolbox.Arg { name: "a", about: "the instrument's first control, 0 to 1 (its default without)", takes: .Number }, toolbox.Arg { name: "b", about: "its second control, 0 to 1 (its default without)", takes: .Number }, toolbox.Arg { name: "c", about: "its third control, 0 to 1 (its default without)", takes: .Number }, toolbox.Arg { name: "hear", about: "answer with the sound itself instead of writing the file", takes: .Flag }] },
+        toolbox.Tool { name: "foundry_render", title: "Make a foundry sound", about: "render one foundry patch to a WAV file with other numbers, or answer with the sound itself with --hear", args: [toolbox.Arg { name: "patch", about: "the patch file", takes: .Text, bare: true, needed: true }, toolbox.Arg { name: "out", about: "the WAV file to write (sinew-hear.wav with --hear and no out)" }, toolbox.Arg { name: "seed", about: "the render's seed", takes: .Whole }, toolbox.Arg { name: "vary", about: "how much the patch varies, 0 to 1", takes: .Number }, toolbox.Arg { name: "dry", about: "render the patch dry, without its room", takes: .Flag }, toolbox.Arg { name: "stats", about: "also say what the render measures (on the command line's stderr)", takes: .Flag }, toolbox.Arg { name: "hear", about: "answer with the sound itself as well as writing the file", takes: .Flag }], reads: false },
+        toolbox.Tool { name: "foundry_check", title: "Check a patch", about: "whether a foundry patch reads, and what it is", args: [toolbox.Arg { name: "patch", about: "the patch file", takes: .Text, bare: true, needed: true }] },
+        toolbox.Tool { name: "foundry_pack", title: "Pack foundry sounds", about: "pack a foundry pack file into a folder of WAV (and OGG) sounds with its manifest", args: [toolbox.Arg { name: "pack", about: "the pack file", takes: .Text, bare: true, needed: true }, toolbox.Arg { name: "out", about: "the output folder", needed: true }, toolbox.Arg { name: "no-ogg", about: "write WAV only, no OGG", takes: .Flag }, toolbox.Arg { name: "force", about: "render sounds whose files are already there", takes: .Flag }], reads: false },
+        toolbox.Tool { name: "compare", title: "Compare two sounds", about: "two sound files by numbers: length, peak and loudness, pitch in cents, spectrum bands and centroid. WAV files are read here.", args: [toolbox.Arg { name: "a", about: "the first sound file", takes: .Text, bare: true, needed: true }, toolbox.Arg { name: "b", about: "the second sound file", takes: .Text, bare: true, needed: true }] },
+        toolbox.Tool { name: "play", title: "Play", about: "play the song in the running Sinew app (started with vein dev)", reads: false },
+        toolbox.Tool { name: "stop", title: "Stop", about: "stop the song in the running Sinew app", reads: false },
+        toolbox.Tool { name: "seek", title: "Seek", about: "go to a scene of the song in the running app, by its name; a number is seconds, which --file resolves against that score", args: [toolbox.Arg { name: "scene", about: "a scene's name, or seconds from the start", takes: .Text, bare: true, needed: true }, toolbox.Arg { name: "file", about: "the score in play, when seek is given in seconds" }], reads: false },
+        toolbox.Tool { name: "set_control", title: "Set a control", about: "move one control of the open instrument in the running app toward a value, 0 to 1. The instrument is opened from its card; --file (the score in play) says which card that is.", args: [toolbox.Arg { name: "instrument", about: "the instrument's name in the table, or its number in it", takes: .Text, bare: true, needed: true }, toolbox.Arg { name: "control", about: "the control's name, as the instruments tool lists it", takes: .Text, bare: true, needed: true }, toolbox.Arg { name: "value", about: "where to move it, 0 to 1 (dragged from the middle, as far as the panel at hand travels)", takes: .Number, bare: true, needed: true }, toolbox.Arg { name: "file", about: "the score in play, to find the instrument's card" }], reads: false },
+    ]
+    out
+}
+
+/// Both jobs done by one function, whichever door the call came by.
+pub fn doing(mut call: toolbox.Call) -> toolbox.Answer needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    match call.tool.name.clone() {
+        "songs" => songs_tool(),
+        "sounds" => sounds_tool(),
+        "instruments" => instruments_tool(),
+        "read_score" => read_score_tool(call),
+        "write_score" => write_score_tool(call),
+        "check_score" => {
+            let (code, line) = check_words(call.text("file"))
+            if code == 0u8 { ok(line) } else { bad(line) }
+        },
+        "render" => render_tool(mut call),
+        "note" => note_tool(call),
+        "foundry_render" => foundry_render_tool(call),
+        "foundry_check" => {
+            let code = foundry_cli.cmd_check(["check".clone(), call.text("patch")])
+            if code == 0u8 { ok("patch ok") } else { bad("the patch did not read (see above)") }
+        },
+        "foundry_pack" => foundry_pack_tool(call),
+        "compare" => compare_tool(call),
+        "play" => app_tap_tool("Play", "play"),
+        "stop" => app_tap_tool("Pause", "stop"),
+        "seek" => seek_tool(call),
+        "set_control" => set_control_tool(call),
+        other => bad("there is no tool \"$other\""),
+    }
+}
+
+// ---- listing ----
+
+/// The folder the songs live in, from the repository root or from sinew/ itself.
+priv fn scores_dir() -> str needs { std.sys.Fs } {
+    if std.sys.Fs.exists("sinew/scores") catch { _ => false } { "sinew/scores".clone() } else { "scores".clone() }
+}
+
+/// The folder the shipped sounds' manifest lives in.
+priv fn manifest_path() -> str needs { std.sys.Fs } {
+    if std.sys.Fs.exists("sinew/assets/sounds/manifest.json") catch { _ => false } {
+        "sinew/assets/sounds/manifest.json".clone()
+    } else {
+        "assets/sounds/manifest.json".clone()
+    }
+}
+
+priv fn songs_tool() -> toolbox.Answer needs { std.sys.Fs } {
+    let dir = scores_dir()
+    let entries = std.sys.Fs.list(dir.clone()) ?? []
+    let lines: Vec<str> = []
+    for e in entries {
+        if e.name.starts_with(".") || !e.name.ends_with(".json") { continue }
+        let path = "$dir/${e.name}"
+        let (code, line) = check_words(path.clone())
+        lines.push(if code == 0u8 { "$path · $line" } else { "$path · $line" })
+    }
+    if lines.len() == 0u64 { return bad("no songs found in $dir (run from the Sinew repository, or pass a score file to the other tools)") }
+    lines.sort()
+    ok("songs in $dir:\n${std.text.join(lines, "\n")}")
+}
+
+priv fn jstr(v: std.json.Value, key: str) -> str {
+    match v.get_view(key.clone()) {
+        .Some(x) => match x.as_str() { .Some(s) => s.clone(), .None => "".clone() },
+        .None => "".clone(),
+    }
+}
+
+priv fn sounds_tool() -> toolbox.Answer needs { std.sys.Fs } {
+    let path = manifest_path()
+    let bytes = std.sys.Fs.read(path.clone()) catch { _ => return bad("cannot read $path") }
+    let text = std.text.from_utf8_lossy(bytes.view_of())
+    let doc = match (try std.json.Value.parse(text.clone())).ok() {
+        .Some(v) => v,
+        .None => return bad("$path is not JSON"),
+    }
+    let sets: Vec<std.json.Value> = []
+    match doc.get_view("sets".clone()) {
+        .Some(v) => { for i in 0..v.len() { sets.push(v.at_view(i).map { move x => x.to_owned() } ?? .Null) } },
+        .None => (),
+    }
+    let sounds: Vec<std.json.Value> = []
+    match doc.get_view("sounds".clone()) {
+        .Some(v) => { for i in 0..v.len() { sounds.push(v.at_view(i).map { move x => x.to_owned() } ?? .Null) } },
+        .None => (),
+    }
+    let lines: Vec<str> = []
+    lines.push("${sounds.len()} sounds in ${sets.len()} sets ($path)")
+    for s in sets.clone() {
+        let id = jstr(s.clone(), "id")
+        let name = jstr(s.clone(), "name")
+        let names: Vec<str> = []
+        for snd in sounds.clone() {
+            if jstr(snd.clone(), "set") == id { names.push(jstr(snd.clone(), "title")) }
+        }
+        lines.push("$name ($id): ${std.text.join(names, ", ")}")
+    }
+    toolbox.Answer { words: std.text.join(lines, "\n"), structured: text.clone() }
+}
+
+priv fn instruments_tool() -> toolbox.Answer {
+    let lines: Vec<str> = []
+    for i in 0..engine.instruments.COUNT {
+        let ctl: Vec<str> = []
+        for k in 0..engine.instruments.control_count(i) { ctl.push(engine.instruments.control_name(i, k)) }
+        let pitched = if engine.instruments.is_pitched(i) { ", pitched" } else { "" }
+        lines.push("$i ${engine.instruments.name(i)}: ${std.text.join(ctl, ", ")}$pitched")
+    }
+    ok("instruments:\n${std.text.join(lines, "\n")}")
+}
+
+// ---- scores ----
+
+priv fn read_score_tool(call: toolbox.Call) -> toolbox.Answer needs { std.sys.Fs } {
+    let path = call.text("file")
+    let bytes = std.sys.Fs.read(path.clone()) catch { _ => return bad("cannot read score '$path'") }
+    let r = try engine.read(bytes.clone())
+    match r {
+        .Err(e) => bad(e.message.clone()),
+        .Ok(_) => ok(std.text.from_utf8_lossy(bytes.view_of())),
+    }
+}
+
+priv fn write_score_tool(call: toolbox.Call) -> toolbox.Answer needs { std.sys.Fs } {
+    let path = call.text("file")
+    let text = std.text.join(call.words("text"), " ")
+    let bytes = std.bytes.of_str(text.clone())
+    let r = try engine.read(bytes.clone())
+    match r {
+        .Err(e) => bad("not written: ${e.message}"),
+        .Ok(score) => {
+            std.sys.Fs.write(path.clone(), bytes) catch { _ => return bad("cannot write '$path'") }
+            ok("wrote $path (${score.title} · ${score.scenes.len()} scene(s))")
+        },
+    }
+}
+
+priv fn render_tool(mut call: toolbox.Call) -> toolbox.Answer needs { std.sys.Fs, std.sys.Stdio } {
+    let path = call.text("file")
+    let out = call.text("out")
+    let stems = call.flag("stems")
+    let looped = call.flag("loop")
+    let scene_text = call.text("scene")
+    let scene: Option<u64> = .None
+    if scene_text != "" {
+        match (try std.num.parse_i64(scene_text.clone())).ok() {
+            .Some(n) => if n >= 0 { scene = .Some(n.to_u64()) } else { return bad("render: scene must be zero or more, got $scene_text") },
+            .None => return bad("render: scene must be a whole number, got $scene_text"),
+        }
+    }
+    call.progress(1.0, .Some(1.0), "rendering $path")
+    let (code, lines) = render_words(path.clone(), out.clone(), stems, scene, looped)
+    let words = std.text.join(lines, "\n")
+    if code == 0u8 { ok(words) } else { bad(words) }
+}
+
+/// One control's value from the call's `name`, or the instrument's default where the call gave none.
+priv fn ctl_value(call: toolbox.Call, inst: u64, k: u64, name: str) -> f32 {
+    let t = call.text(name.clone())
+    if t == "" {
+        engine.instruments.default_control(inst, k)
+    } else {
+        engine.mathx.clamp(((try std.num.parse_f64(t)).ok() ?? 0.5).to_f32(), 0.0, 1.0)
+    }
+}
+
+priv fn note_tool(call: toolbox.Call) -> toolbox.Answer needs { std.sys.Fs } {
+    let word = call.text("instrument")
+    let inst = match parse_instrument(word.clone()) {
+        .Some(i) => i,
+        .None => return bad("unknown instrument '$word' (known: ${engine.instruments.all_names()})"),
+    }
+    let midi = call.number("midi", 60.0)
+    let vel = call.number("velocity", 0.7)
+    if midi < 0.0 || midi > 127.0 { return bad("note: MIDI pitch must be between 0 and 127") }
+    if vel < 0.0 || vel > 1.0 { return bad("note: velocity must be between 0 and 1") }
+    let secs = call.number("seconds", 2.0)
+    if !(secs > 0.0) || secs > 30.0 { return bad("note: seconds must be more than 0 and at most 30") }
+    let st = note_stereo(inst, midi, vel, secs, ctl_value(call.clone(), inst, 0u64, "a"), ctl_value(call.clone(), inst, 1u64, "b"), ctl_value(call.clone(), inst, 2u64, "c"))
+    let peak = st.peak()
+    let wav = engine.wav(st)
+    let what = "${engine.instruments.name(inst)} at MIDI ${midi} (${seconds(wav_frames(wav.clone()))}, peak $peak)"
+    if call.flag("hear") {
+        return toolbox.Answer { words: what, sounds: [toolbox.Sound { bytes: wav }] }
+    }
+    let out = call.text("out")
+    std.sys.Fs.write(out.clone(), wav) catch { _ => return bad("cannot write $out") }
+    ok("wrote $out ($what)")
+}
+
+/// The frames a WAV's bytes hold, counted from its data chunk's size: for saying how long a note is.
+priv fn wav_frames(wav: Vec<u8>) -> u64 {
+    if wav.len() < 44u64 { return 0 }
+    let size = wav[40].to_u64() | wav[41].to_u64() << 8u64 | wav[42].to_u64() << 16u64 | wav[43].to_u64() << 24u64
+    size / 6u64
+}
+
+// ---- foundry ----
+
+priv fn foundry_render_tool(call: toolbox.Call) -> toolbox.Answer needs { std.sys.Fs, std.sys.Stdio } {
+    let patch = call.text("patch")
+    let out = call.text("out")
+    let hear = call.flag("hear")
+    if out == "" && hear { out = "sinew-hear.wav".clone() }
+    if out == "" { return bad("foundry_render needs --out FILE.wav, or --hear") }
+    let argv: Vec<str> = ["render".clone(), patch.clone(), "--out".clone(), out.clone()]
+    let seed = call.whole("seed", -1i64)
+    if seed >= 0 { argv.push("--seed".clone()); argv.push("${seed}") }
+    let vary = call.text("vary")
+    if vary != "" { argv.push("--vary".clone()); argv.push(vary.clone()) }
+    if call.flag("dry") { argv.push("--dry".clone()) }
+    if call.flag("stats") { argv.push("--stats".clone()) }
+    let code = foundry_cli.cmd_render(argv)
+    if code != 0u8 { return bad("foundry_render failed (see above)") }
+    if hear {
+        let wav = std.sys.Fs.read(out.clone()) catch { _ => return bad("rendered, but cannot read $out back") }
+        return toolbox.Answer { words: "rendered $out, answered as sound", sounds: [toolbox.Sound { bytes: wav }] }
+    }
+    ok("rendered $out")
+}
+
+priv fn foundry_pack_tool(call: toolbox.Call) -> toolbox.Answer needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    let pack = call.text("pack")
+    let out = call.text("out")
+    let argv: Vec<str> = ["pack".clone(), pack.clone(), "--out".clone(), out.clone()]
+    if call.flag("no-ogg") { argv.push("--no-ogg".clone()) }
+    if call.flag("force") { argv.push("--force".clone()) }
+    let code = foundry_cli.cmd_pack(argv)
+    if code == 0u8 { ok("packed $out from $pack") } else { bad("foundry_pack failed (see above)") }
+}
+
+// ---- compare ----
+
+priv struct Measured {
+    seconds: f64
+    peak_db: f64
+    rms_db: f64
+    dc: f64
+    pitch_hz: f64
+    pitch_share: f64
+    centroid: f64
+    bands: [f64; 5]
+}
+
+priv fn db_of(x: f64) -> f64 {
+    if x <= 0.0 { -120.0 } else { 20.0 * (x.ln() / 10.0f64.ln()) }
+}
+
+priv fn measure(mono: Vec<f32>, rate: u64) -> Measured {
+    let n = mono.len()
+    let peak: f32 = 0.0
+    let sumsq: f64 = 0.0
+    let sum: f64 = 0.0
+    for x in mono.clone() {
+        if x.abs() > peak { peak = x.abs() }
+        sumsq += x.to_f64() * x.to_f64()
+        sum += x.to_f64()
+    }
+    let rms = if n > 0u64 { (sumsq / n.to_f64()).sqrt() } else { 0.0 }
+    let onset: u64 = 0
+    for i in 0..n {
+        if mono[i].abs() > peak * 0.05 { onset = i; break }
+    }
+    let seg_len = std.num.min<u64>(16384u64, n.saturating_sub(onset))
+    let seg: Vec<f64> = []
+    for i in 0..seg_len { seg.push(mono[onset + i].to_f64()) }
+    let pitch = if seg_len >= 2048u64 { capture.shs_pitch(seg.clone(), 0u64, seg_len, 30.0, 2000.0) } else { (0.0f64, 0.0f64) }
+    let hz = pitch.0
+    let share = pitch.1
+    let bands: [f64; 5] = [0.0f64; 5]
+    let centroid: f64 = 0.0
+    if seg_len >= 4096u64 {
+        let mags = capture.real_magnitudes(seg.clone(), 4096u64)
+        let total: f64 = 0.0
+        let weighted: f64 = 0.0
+        for i in 0..mags.len() {
+            let p = mags[i] * mags[i]
+            let f = i.to_f64() * rate.to_f64() / 4096.0
+            total += p
+            weighted += f * p
+            let band = if f < 60.0 { 0u64 } else if f < 250.0 { 1u64 } else if f < 2000.0 { 2u64 } else if f < 6000.0 { 3u64 } else { 4u64 }
+            bands[band] = bands[band] + p
+        }
+        if total > 0.0 {
+            centroid = weighted / total
+            for k in 0..5u64 { bands[k] = bands[k] * 100.0 / total }
+        }
+    }
+    Measured {
+        seconds: n.to_f64() / rate.to_f64()
+        peak_db: db_of(peak.to_f64())
+        rms_db: db_of(rms)
+        dc: if n > 0u64 { (sum / n.to_f64()).abs() } else { 0.0 }
+        pitch_hz: hz
+        pitch_share: share
+        centroid,
+        bands,
+    }
+}
+
+priv fn pitch_words(m: Measured) -> str {
+    if m.pitch_hz <= 0.0 || m.pitch_share < 0.15 { return "pitch unclear".clone() }
+    let exact = 69.0 + 12.0 * (m.pitch_hz / 440.0).log2()
+    let nearest = (exact + 0.5).floor()
+    let cents = (exact - nearest) * 100.0
+    let names = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+    let pc = ((nearest.to_i64() % 12i64) + 12i64) % 12i64
+    let oct = nearest.to_i64() / 12i64 - 1i64
+    "${m.pitch_hz} Hz (${names[pc.to_u64()]}${oct}, ${cents.round()} cents, share ${m.pitch_share})"
+}
+
+priv fn compare_tool(call: toolbox.Call) -> toolbox.Answer needs { std.sys.Fs } {
+    let pa = call.text("a")
+    let pb = call.text("b")
+    let ba = std.sys.Fs.read(pa.clone()) catch { _ => return bad("cannot read '$pa'") }
+    let bb = std.sys.Fs.read(pb.clone()) catch { _ => return bad("cannot read '$pb'") }
+    let ma = match (try capture.wav_read_mono(ba.clone())).ok() {
+        .Some(v) => v,
+        .None => return bad("cannot read $pa as WAV (only WAV is read here)"),
+    }
+    let mb = match (try capture.wav_read_mono(bb.clone())).ok() {
+        .Some(v) => v,
+        .None => return bad("cannot read $pb as WAV (only WAV is read here)"),
+    }
+    // Whatever the file had, `wav_read_mono` gives 48000 a second.
+    let a = measure(ma, 48000u64)
+    let b = measure(mb, 48000u64)
+    let lines: Vec<str> = []
+    lines.push("$pa: ${a.seconds} s, peak ${a.peak_db} dB, rms ${a.rms_db} dB, dc ${a.dc}, centroid ${a.centroid} Hz")
+    lines.push("$pb: ${b.seconds} s, peak ${b.peak_db} dB, rms ${b.rms_db} dB, dc ${b.dc}, centroid ${b.centroid} Hz")
+    lines.push("pitch: $pa ${pitch_words(a)}")
+    lines.push("pitch: $pb ${pitch_words(b)}")
+    lines.push("bands % (sub<60, low<250, mid<2k, high<6k, air): $pa ${a.bands[0]} ${a.bands[1]} ${a.bands[2]} ${a.bands[3]} ${a.bands[4]}")
+    lines.push("bands % (sub<60, low<250, mid<2k, high<6k, air): $pb ${b.bands[0]} ${b.bands[1]} ${b.bands[2]} ${b.bands[3]} ${b.bands[4]}")
+    lines.push("difference: loudness ${a.rms_db - b.rms_db} dB, peak ${a.peak_db - b.peak_db} dB")
+    let obj = std.json.object()
+    obj.push("a_seconds".clone(), std.json.Value.from_f64(a.seconds))
+    obj.push("b_seconds".clone(), std.json.Value.from_f64(b.seconds))
+    obj.push("a_peak_db".clone(), std.json.Value.from_f64(a.peak_db))
+    obj.push("b_peak_db".clone(), std.json.Value.from_f64(b.peak_db))
+    obj.push("a_rms_db".clone(), std.json.Value.from_f64(a.rms_db))
+    obj.push("b_rms_db".clone(), std.json.Value.from_f64(b.rms_db))
+    obj.push("a_pitch_hz".clone(), std.json.Value.from_f64(a.pitch_hz))
+    obj.push("b_pitch_hz".clone(), std.json.Value.from_f64(b.pitch_hz))
+    obj.push("a_centroid_hz".clone(), std.json.Value.from_f64(a.centroid))
+    obj.push("b_centroid_hz".clone(), std.json.Value.from_f64(b.centroid))
+    toolbox.Answer { words: std.text.join(lines, "\n"), structured: obj.finish().encode() }
+}
+
+// ---- the running app, through vein do ----
+
+/// Runs `vein do` with `words` after it. The program is $VEIN_HOME/vein where that is set, else `vein`. Its
+/// answer, words and all, comes back as the tool's words.
+priv fn vein_do(words: Vec<str>) -> (bool, str) needs { std.sys.Env, std.sys.Process } {
+    let home = std.sys.Env.var("VEIN_HOME") ?? ""
+    let prog = if home != "" { "$home/vein".clone() } else { "vein".clone() }
+    let c = std.sys.command(prog.clone())
+    std.sys.arg(mut c, "do".clone())
+    for w in words.clone() { std.sys.arg(mut c, w.clone()) }
+    let got = (try std.sys.Process.run_status(c)).ok()
+    let out = match got {
+        .Some(o) => o,
+        .None => return (false, "cannot run $prog do: is it installed, and is a Sinew app running (vein dev)?".clone()),
+    }
+    let text_out = "${out.stdout}${out.stderr}".trim().clone()
+    (out.status is .Code(0), if text_out == "" { "done".clone() } else { text_out })
+}
+
+priv fn app_tap_tool(words: str, verb: str) -> toolbox.Answer needs { std.sys.Env, std.sys.Process } {
+    let (okay, said) = vein_do(["tap".clone(), words.clone()])
+    if okay { ok("$verb: $said") } else { bad("$verb failed: $said") }
+}
+
+/// "0:24", as the timeline sets a scene's time.
+priv fn short_time(sec: f64) -> str {
+    let t = if sec > 0.0 { sec.floor().to_u64() } else { 0u64 }
+    "${t / 60u64}:${pad2(t % 60u64)}"
+}
+
+priv fn seek_tool(call: toolbox.Call) -> toolbox.Answer needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let scene = call.text("scene")
+    let target = scene.clone()
+    if (try std.num.parse_f64(scene.clone())).ok() is .Some(secs) {
+        let file = call.text("file")
+        if file == "" { return bad("seek by seconds needs --file (the score the app is playing)") }
+        let score = match load_score(file.clone()) {
+            .Ok(s) => s,
+            .Err(msg) => return bad(msg),
+        }
+        let at: u64 = score.scenes.len()
+        let start: f64 = 0.0
+        for i in 0..score.scenes.len() {
+            let sc = score.scenes[i].clone()
+            let dur = sc.frames().to_f64() / 48000.0
+            if secs >= start && secs < start + dur { at = i; break }
+            start += dur
+        }
+        if score.scenes.len() == 0u64 { return bad("$file has no scenes") }
+        if at == score.scenes.len() { return bad("seek: $secs is not in the song, which is $start seconds long") }
+        let sc = score.scenes[at].clone()
+        let start_at: f64 = 0.0
+        for i in 0..at {
+            start_at += score.scenes[i].frames().to_f64() / 48000.0
+        }
+        target = "${sc.name}, ${short_time(start_at)}"
+    }
+    let (okay, said) = vein_do(["tap".clone(), target.clone()])
+    if okay { ok("seek: $said") } else { bad("seek to \"$target\" failed: $said") }
+}
+
+priv fn set_control_tool(call: toolbox.Call) -> toolbox.Answer needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let word = call.text("instrument")
+    let inst = match parse_instrument(word.clone()) {
+        .Some(i) => i,
+        .None => return bad("unknown instrument '$word' (known: ${engine.instruments.all_names()})"),
+    }
+    let control = call.text("control")
+    let k = match engine.instruments.control_index(inst, control.clone()) {
+        .Some(i) => i,
+        .None => {
+            let names: Vec<str> = []
+            for j in 0..engine.instruments.control_count(inst) { names.push(engine.instruments.control_name(inst, j)) }
+            return bad("${engine.instruments.name(inst)} has no control \"$control\" (it has: ${std.text.join(names, ", ")})")
+        },
+    }
+    let _ = k
+    let value = call.number("value", 0.5)
+    if value < 0.0 || value > 1.0 { return bad("set_control: value must be between 0 and 1") }
+    let file = call.text("file")
+    if file == "" { return bad("set_control needs --file (the score in play), to find the instrument's card") }
+    let score = match load_score(file.clone()) {
+        .Ok(s) => s,
+        .Err(msg) => return bad(msg),
+    }
+    // The cards stand in table order, the instruments the score uses first: an instrument's card number is how
+    // many sounding instruments of the table stand before it (learned ones behind all of the table's).
+    let nth: u64 = 0
+    let found = false
+    let before: u64 = 0
+    for i in 0..engine.instruments.COUNT {
+        let used = false
+        for sc in score.scenes.clone() {
+            for p in sc.parts.clone() {
+                if p.instrument == i { used = true; break }
+            }
+            if used { break }
+        }
+        if used {
+            if i == inst { nth = before; found = true; break }
+            before += 1
+        }
+    }
+    if !found && inst >= engine.instruments.COUNT {
+        // A learned instrument: its card stands behind the table's sounding ones, in score order.
+        let caps_used: Vec<u64> = []
+        for sc in score.scenes.clone() {
+            for p in sc.parts.clone() {
+                if p.instrument >= engine.instruments.COUNT && !caps_used.contains(p.instrument) { caps_used.push(p.instrument) }
+            }
+        }
+        for j in 0..caps_used.len() {
+            if caps_used[j] == inst { nth = before + j; found = true; break }
+        }
+    }
+    if !found { return bad("${engine.instruments.name(inst)} does not sound in $file, so it has no card") }
+    let _ = vein_do(["tap".clone(), "Close".clone()])
+    // A narrow window has cards, a wide one a row that begins with the instrument's name.
+    let (carded, _) = vein_do(["run".clone(), "tap \"Stem\" nth ${nth}".clone(), "sees \"Close\"".clone()])
+    let (okay, said) = if carded { (true, "") } else { vein_do(["run".clone(), "tap \"${engine.instruments.name(inst)}\"".clone(), "sees \"Close\"".clone()]) }
+    if !okay { return bad("set_control: could not open ${engine.instruments.name(inst)}'s panel: $said") }
+    let dx = ((value - 0.5) * 240.0 + 0.5).floor().to_i64()
+    let (moved, msaid) = vein_do(["drag".clone(), control.clone(), "by".clone(), "$dx,0".clone()])
+    if !moved { return bad("set_control: could not move \"$control\": $msaid") }
+    ok("moved $control of ${engine.instruments.name(inst)} toward $value (dragged $dx points from the middle; $msaid)")
+}

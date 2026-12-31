@@ -1049,7 +1049,7 @@ pub fn read_patch(bytes: [u8]) -> Patch fails { PatchError } {
     let looped = false
     let loop_xfade = false
     let cls = ""
-    let layers: Option<Vec<Layer>> = .None
+    let layers_val: Option<JVal> = .None
     let space = Space.plain()
     let dirt = CV.const(0.0)
     let dirt_clean: f32 = 0.0
@@ -1073,12 +1073,7 @@ pub fn read_patch(bytes: [u8]) -> Patch fails { PatchError } {
         else if m.key == "layers" {
             if m.val.kind != 4 { fail p_fail(m.val, "layers: expected a list of layers") }
             if m.val.arr.len() == 0 { fail p_fail(m.val, "layers: a patch needs at least one layer") }
-            let ls: Vec<Layer> = []
-            let n = m.val.arr.len()
-            for i in 0..n {
-                ls.push(read_layer(m.val.arr[i], i, seconds)?)
-            }
-            layers = .Some(ls)
+            layers_val = .Some(m.val.clone())
         } else {
             fail p_fail(m.val, "unknown field \"${m.key}\" at the top level of a patch")
         }
@@ -1091,7 +1086,11 @@ pub fn read_patch(bytes: [u8]) -> Patch fails { PatchError } {
     if cls != "" && cls != "pass" { fail p_fail(root, "class: \"${cls}\" is not one of (none), pass") }
     if dirt_clean < 0.0 || dirt_clean > 4.0 { fail p_fail(root, "dirt_clean: from 0 to 4") }
     if lowpass != 0.0 && (lowpass < 200.0 || lowpass > 12000.0) { fail p_fail(root, "lowpass: a cutoff from 200 to 12000 Hz (0 or absent leaves the mix alone)") }
-    let .Some(ls) = layers else { fail p_fail(root, "a patch needs a \"layers\" list") }
+    let .Some(lv) = layers_val else { fail p_fail(root, "a patch needs a \"layers\" list") }
+    let ls: Vec<Layer> = []
+    for i in 0..lv.arr.len() {
+        ls.push(read_layer(lv.arr[i], i, seconds)?)
+    }
     Patch { name, seconds, seed, lufs, set, heavy, looped, loop_xfade, cls, layers: ls, space, dirt, dirt_clean, lowpass, dark }
 }
 
@@ -1104,6 +1103,13 @@ test "patch: reads the smallest patch" {
     let p = read_patch(b"{\"seconds\": 1.0, \"layers\": [{\"exciter\": {\"type\": \"blast\"}}]}")?
     assert p.name == "patch" && p.seconds == 1.0 && p.layers.len() == 1 && p.layers[0].body is .None
     assert p.layers[0].gain.at(0.0) == 1.0 && p.space.width.at(0.0) == 1.0
+}
+
+test "patch: a layer before seconds is checked against the read seconds" {
+    let p = read_patch(b"{\"layers\": [{\"at\": 2.5, \"exciter\": {\"type\": \"blast\"}}], \"seconds\": 3.0}")?
+    assert p.seconds == 3.0 && p.layers[0].at == 2.5
+    let e = bad_patch(b"{\"layers\": [{\"at\": 2.5, \"exciter\": {\"type\": \"blast\"}}], \"seconds\": 1.0}")
+    assert e.message.contains("at must be from 0 up to just before seconds")
 }
 
 test "patch: curve values interpolate and clamp" {

@@ -1,0 +1,89 @@
+/// The wide desk's top row and its foot. The row stands in line with the window's own buttons: the page's name at the
+/// left, the transport in the middle, what is done with the page at the right. The foot says in quiet words where the
+/// song is and what was done last.
+namespace sinew
+
+/// The top row's whole content.
+pub fn desk_bar(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    v.row("bar", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 12.0, pad: ui.Insets { left: 14.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+        v.row("left", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+            bar_icon(mut v, e, "side", if s.bench.side { "Hide Sidebar" } else { "Show Sidebar" }, "sidebar.left", Msg.Bench(.ToggleSide))
+            v.col("name", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                caps1(mut v, e, "title", if s.page == 1u8 { "Sounds" } else { s.meta.title.clone() }, 13.0, ui.FACE_SEMIBOLD, rgb(BONE))
+                let sub = if s.page == 1u8 { sounds_line(s) } else { s.meta.subtitle.clone() }
+                if sub != "" { caps1(mut v, e, "sub", sub, 11.0, ui.FACE_REGULAR, rgb(ASH_DIM)) }
+            }
+        }
+        transport(s, mut v, e)
+        v.row("right", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .End, gap: 8.0 }) { mut v =>
+            if s.page == 1u8 {
+                pack_key(s, mut v, e)
+                export_all_key(mut v, e, s)
+            } else {
+                bar_icon(mut v, e, "undo", "Undo", "arrow.uturn.backward", Msg.Undo, if s.undo.len() > 0u64 { ASH } else { 0x4A3E41u32 })
+                bar_icon(mut v, e, "redo", "Redo", "arrow.uturn.forward", Msg.Redo, if s.redo.len() > 0u64 { ASH } else { 0x4A3E41u32 })
+                edit_key(s, mut v, e)
+                export_key(mut v, e)
+            }
+        }
+    }
+}
+
+/// A picture in the top row that is pressed: nothing behind it until the mouse is over it.
+fn bar_icon(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, symbol: str, move msg: Msg, ink: u32 = ASH) {
+    let clear = v.style(ui.Style { bg: .Some(rgb(0xFFFFFFu32, 0.0)), radius: 6.0, corners: .Rounded, pad: ui.Insets.zero(), transition: .Snap })
+    vein.bare.press(mut v, e, key, words, ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: clear }, move msg, vein.bare.PressSpec { give: 0.04, lit: .Some(rgb(0xFFFFFFu32, 0.08)) }) { mut v, move _p =>
+        v.decorative()
+        vein.image(mut v, e, "symbol", symbol, 14.0, .Of(vein.same(ink)))
+    }
+}
+
+/// Back to the start, play, loop, and the clock.
+fn transport(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    v.row("transport", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+        bar_icon(mut v, e, "start", "Back to the start", "backward.end.fill", Msg.Seek(0.0))
+        v.stack("play-at", ui.Box { w: .Fixed(38.0), h: .Fixed(38.0) }) { mut v =>
+            v.stack("glow", ui.Box { w: .Fixed(66.0), h: .Fixed(66.0) }) { mut v =>
+                v.shift(-14.0, -14.0)
+                v.decorative()
+                round_glow(mut v, "light", 66.0, if s.playing { 0.75 + s.loud_now() * 0.9 } else { 0.5 })
+            }
+        vein.bare.press(mut v, e, "play", if s.playing { "Pause" } else { "Play" }, ui.Box { w: .Fixed(38.0), h: .Fixed(38.0), style: v.style(glass_red(19.0)) }, Msg.TogglePlay, vein.bare.PressSpec { give: 0.05, lit: .Some(rgb(0xFFFFFFu32, 0.14)) }) { mut v, move _p =>
+            v.stack("face", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.decorative()
+                glass_sheen(mut v, 38.0, 19.0)
+                v.row("mark", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    // The triangle's weight lies left of its box: it is moved to look as if in the middle.
+                    v.shift(if s.playing { 0.0 } else { 1.0 }, 0.0)
+                    vein.image(mut v, e, "symbol", if s.playing { "pause.fill" } else { "play.fill" }, 14.0, .White)
+                }
+            }
+        }
+        }
+        bar_icon(mut v, e, "loop-now", if s.loop_scene >= 0 { "Stop looping this scene" } else { "Loop this scene" }, "repeat", Msg.ToggleLoop, if s.loop_scene >= 0 { RED_LIGHT } else { ASH })
+        v.row("clock", ui.Box { w: .Fixed(142.0), h: .Hug, align: .Center, gap: 6.0, pad: ui.Insets { left: 6.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            if s.status == "loading" || s.status == "idle" {
+                caps1(mut v, e, "busy", if s.render_total > 0 { "Rendering ${s.render_done} of ${s.render_total}" } else { "Loading…" }, 12.0, ui.FACE_REGULAR, rgb(ASH))
+            } else {
+                code1(mut v, e, "now", fmt_clock(s.pos), 13.0, ui.FACE_MEDIUM, rgb(BONE))
+                code1(mut v, e, "of", fmt_clock(s.total), 12.0, ui.FACE_REGULAR, rgb(ASH_DIM))
+            }
+        }
+    }
+}
+
+/// The strip at the foot: the scene and its tempo at the left, what was done last at the right.
+pub fn desk_foot(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    v.row("foot", ui.Box { w: .Fill, h: .Fixed(28.0), align: .Center, gap: 14.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        if s.page == 0u8 && s.meta.scenes.len() > 0u64 {
+            let sc = s.scene_now()
+            let at = if s.loop_scene >= 0 { s.loop_scene.to_u64() } else { s.scene_index() }
+            caps1(mut v, e, "where", "Scene ${at + 1u64} of ${s.meta.scenes.len()}", 11.0, ui.FACE_REGULAR, rgb(ASH))
+            caps1(mut v, e, "tempo", "${(sc.bpm + 0.5).floor().to_u64()} BPM", 11.0, ui.FACE_REGULAR, rgb(ASH))
+            if sc.about != "" && v.window().h < 640.0 { caps1(mut v, e, "about", sc.about, 11.0, ui.FACE_REGULAR, rgb(ASH_DIM)) }
+        }
+        vein.spacer(mut v)
+        let said = if s.error != "" { s.error.clone() } else { s.notice.clone() }
+        if said != "" { caps1(mut v, e, "notice", said, 11.0, ui.FACE_REGULAR, rgb(if s.error != "" { 0xFF9AA5u32 } else { ASH })) }
+    }
+}

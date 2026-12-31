@@ -313,6 +313,12 @@ test "stock: every instrument is in tune at five pitches, quiet-level, and click
     }
 }
 
+/// These notes with the two controls so, both sides as one: rendered once.
+priv fn stock_heard(inst: u64, notes: Vec<StockNote>, c0: f32, c1: f32) -> Vec<f32> {
+    let out = stock_render_notes(inst, notes, c0, c1, 3u64)
+    stock_mono(out.left, out.right)
+}
+
 test "stock: both controls of every instrument are audible (3 dB in an octave band) and do what they say" {
     let insts: [u64; 9] = [12, 13, 14, 15, 16, 17, 20, 21, 22]
     let mids: [f32; 9] = [57.0, 72.0, 68.0, 57.0, 68.0, 68.0, 50.0, 50.0, 37.0]
@@ -321,15 +327,15 @@ test "stock: both controls of every instrument are audible (3 dB in an octave ba
         let mid = mids[ii]
         let notes = stock_notes_one(mid, 0.8)
         // control 0 at 0, 0.5, 1
-        let a0 = stock_mono(stock_render_notes(inst, notes, 0.0f32, 0.5f32, 3u64).left, stock_render_notes(inst, notes, 0.0f32, 0.5f32, 3u64).right)
-        let a1 = stock_mono(stock_render_notes(inst, notes, 0.5f32, 0.5f32, 3u64).left, stock_render_notes(inst, notes, 0.5f32, 0.5f32, 3u64).right)
-        let a2 = stock_mono(stock_render_notes(inst, notes, 1.0f32, 0.5f32, 3u64).left, stock_render_notes(inst, notes, 1.0f32, 0.5f32, 3u64).right)
+        let a0 = stock_heard(inst, notes, 0.0f32, 0.5f32)
+        let a1 = stock_heard(inst, notes, 0.5f32, 0.5f32)
+        let a2 = stock_heard(inst, notes, 1.0f32, 0.5f32)
         assert stock_max_band_diff(a0, a1) >= 3.0
         assert stock_max_band_diff(a1, a2) >= 3.0
         // control 1 at 0, 0.5, 1
-        let b0 = stock_mono(stock_render_notes(inst, notes, 0.5f32, 0.0f32, 3u64).left, stock_render_notes(inst, notes, 0.5f32, 0.0f32, 3u64).right)
-        let b1 = stock_mono(stock_render_notes(inst, notes, 0.5f32, 0.5f32, 3u64).left, stock_render_notes(inst, notes, 0.5f32, 0.5f32, 3u64).right)
-        let b2 = stock_mono(stock_render_notes(inst, notes, 0.5f32, 1.0f32, 3u64).left, stock_render_notes(inst, notes, 0.5f32, 1.0f32, 3u64).right)
+        let b0 = stock_heard(inst, notes, 0.5f32, 0.0f32)
+        let b1 = a1.clone()
+        let b2 = stock_heard(inst, notes, 0.5f32, 1.0f32)
         assert stock_max_band_diff(b0, b1) >= 3.0
         assert stock_max_band_diff(b1, b2) >= 3.0
         // and in the right direction
@@ -526,7 +532,7 @@ test "stock_roots and stock_body_json return the exact banks for all nine instru
             let b = Body.from_json(text)?
             assert b.root == roots[j] && b.root == bank[j].root
             assert b.name == bank[j].name && b.kind == bank[j].kind
-            assert body_problems(b).len() == 0
+            assert body_problems(b) == []
         }
         // one past the end, and invalid instruments, answer empty
         assert stock_body_json(inst, counts[ii]).len() == 0

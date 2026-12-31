@@ -1,0 +1,39 @@
+/// The settings sheet (Cmd+, in the menu bar): what the system already decides for the app, said plainly, and the
+/// workbench's folds, which the keys and the menu also fold. Nothing is kept here: text size and motion follow the
+/// system, as they do everywhere in Vein.
+namespace sinew
+
+/// The whole settings layer, drawn over the desk while it is open.
+pub fn settings_layer(s: App, mut v: ui.View<Msg>, e: vein.Env, w: f32, _h: f32) {
+    let pw = std.num.min<f32>(420.0, w - 32.0)
+    let st = dialog(mut v, ui.Insets { left: 22.0, top: 18.0, right: 22.0, bottom: 20.0 }, rgb(LEAD_HI))
+    v.stack("settings-layer", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, bg: .Some(rgb(0x030203u32, 0.66)), pad: ui.Insets.zero(), transition: .Snap }) }) { mut v =>
+        vein.bare.shortcut(mut v, "escape", Msg.CloseSettings)
+        v.col("around", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(24.0) }) { mut v =>
+            v.col("settings", ui.Box { w: .Fixed(pw), h: .Hug, gap: 14.0, style: st }) { mut v =>
+                v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+                    display1(mut v, e, "name", "Settings", 30.0, rgb(BONE), 0.2)
+                    vein.spacer(mut v)
+                    pill(mut v, e, "close", "Close", "CLOSE", Msg.CloseSettings, Pill { h: 30.0, pad_x: 15.0, pt: 10.0, tracking: 0.9, bg: 0x120E13u32, edge: LEAD_HI, ink: BONE })
+                }
+                setting_row(mut v, e, "TEXT SIZE", "Follows the system: ${(e.look.text_scale * 100.0 + 0.5).floor().to_u64()}%")
+                setting_row(mut v, e, "MOTION", if e.look.calm { "Reduced motion is on" } else { "Full motion" })
+                caps1(mut v, e, "h-desk", "Window", 11.5, ui.FACE_MEDIUM, rgb(ASH_DIM))
+                v.col("folds", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+                    vein.toggle(mut v, e, "fold-side", "Sidebar", s.bench.side) { on => Msg.Bench(.Side(on)) }
+                    vein.toggle(mut v, e, "fold-insp", "Inspector", s.bench.inspector) { on => Msg.Bench(.Inspector(on)) }
+                }
+            }
+        }
+    }
+}
+
+/// One said setting: its name in ash and its words in ivory.
+@inline
+pub fn setting_row<Msg>(mut v: ui.View<Msg>, e: vein.Env, name: str, words: str) {
+    v.row("row", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+        caps1(mut v, e, "name", name, 10.0, ui.FACE_BOLD, rgb(ASH), 1.0)
+        vein.spacer(mut v)
+        mono1(mut v, e, "words", words, 11.0, ui.FACE_MEDIUM, rgb(BONE), 0.3)
+    }
+}

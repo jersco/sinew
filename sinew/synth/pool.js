@@ -2,6 +2,8 @@
 import { clamp } from './state.js'
 
 const pool = { workers: [], idle: [], queue: [], booted: null, nextId: 1, size: 0 }
+// How many times one dead worker may be replaced before the pool fails instead of looping forever.
+const MAX_REPLACEMENTS = 3
 
 export function poolSize() {
   const hc = (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 4
@@ -19,10 +21,7 @@ export function bootPool() {
     const fail = (message) => {
       if (settled) return
       settled = true
-      for (const w of pool.workers) { try { w.terminate() } catch {} }
-      pool.workers = []
-      pool.idle = []
-      pool.booted = null
+      failPool(message)
       reject(new Error(message))
     }
     for (let i = 0; i < n; i++) {
@@ -33,7 +32,7 @@ export function bootPool() {
         fail('This browser could not start a module worker: ' + (e && e.message ? e.message : e))
         return
       }
-      const slot = { worker, job: null, dead: false }
+      const slot = { worker, job: null, dead: false, attempts: 0 }
       pool.workers.push(slot)
       worker.onmessage = (ev) => {
         const m = ev.data || {}
@@ -58,34 +57,88 @@ export function bootPool() {
         pump()
       }
       worker.onerror = (ev) => {
+        if (slot.dead) return
         const why = (ev && ev.message) || 'A sound worker stopped.'
         if (!slot.up) { fail(why); return }
         // A worker that died after boot: fail the job it held and replace it.
         slot.dead = true
         if (slot.job) { slot.job.reject(new Error(why)); slot.job = null }
-        const at = pool.workers.indexOf(slot)
-        if (at >= 0) pool.workers.splice(at, 1)
+        removeSlot(slot)
         try { worker.terminate() } catch {}
-        replace(slot)
+        replace(slot, (slot.attempts || 0) + 1)
       }
     }
   })
   return pool.booted
 }
 
-function replace(old) {
+function removeSlot(slot) {
+  const at = pool.workers.indexOf(slot)
+  if (at >= 0) pool.workers.splice(at, 1)
+  const i = pool.idle.indexOf(slot)
+  if (i >= 0) pool.idle.splice(i, 1)
+}
+
+/** Fails the whole pool: every queued and running job is answered with the failure, and no worker is left. */
+function failPool(message) {
+  const err = new Error(message)
+  const queued = pool.queue
+  pool.queue = []
+  for (const job of queued) job.reject(err)
+  for (const slot of pool.workers) {
+    slot.dead = true
+    if (slot.job) { slot.job.reject(err); slot.job = null }
+    try { slot.worker.terminate() } catch {}
+  }
+  pool.workers = []
+  pool.idle = []
+  pool.booted = null
+}
+
+function replace(old, attempts) {
+  if (attempts > MAX_REPLACEMENTS) {
+    failPool('A sound worker stopped again and again, so the sound workers were shut down.')
+    return
+  }
   let worker
-  try { worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' }) } catch { return }
-  const slot = { worker, job: null, dead: false }
+  try { worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' }) } catch (e) {
+    replace(old, attempts + 1)
+    return
+  }
+  const slot = { worker, job: null, dead: false, up: false, attempts }
   pool.workers.push(slot)
   worker.onmessage = (ev) => {
     const m = ev.data || {}
-    if (m.booted !== undefined) { if (m.booted) pool.idle.push(slot); pump(); return }
+    if (m.booted !== undefined && !slot.up) {
+      if (!m.booted) {
+        // A replacement that cannot boot counts as another failed try, not silence.
+        slot.dead = true
+        removeSlot(slot)
+        try { worker.terminate() } catch {}
+        replace(slot, attempts + 1)
+        return
+      }
+      slot.up = true
+      pool.idle.push(slot)
+      pump()
+      return
+    }
+    if (m.id === undefined) return
     const job = slot.job
     slot.job = null
+    if (slot.dead) return
     pool.idle.push(slot)
     if (job) { if (m.ok) job.resolve(m); else job.reject(new Error(m.error || 'The sound engine failed.')) }
     pump()
+  }
+  worker.onerror = (ev) => {
+    if (slot.dead) return
+    const why = (ev && ev.message) || 'A sound worker stopped.'
+    slot.dead = true
+    if (slot.job) { slot.job.reject(new Error(why)); slot.job = null }
+    removeSlot(slot)
+    try { worker.terminate() } catch {}
+    replace(slot, attempts + 1)
   }
 }
 
@@ -108,11 +161,18 @@ export function runJob(op, args) {
   })
 }
 
-/** Ends every worker (the page is going away, or the plugin is gone). */
+/** Ends every worker (the page is going away, or the plugin is gone). Queued and running jobs are failed, not left waiting. */
 export function stopPool() {
-  for (const w of pool.workers) { try { w.terminate() } catch {} }
+  const err = new Error('The sound workers were stopped.')
+  const queued = pool.queue
+  pool.queue = []
+  for (const job of queued) job.reject(err)
+  for (const slot of pool.workers) {
+    slot.dead = true
+    if (slot.job) { slot.job.reject(err); slot.job = null }
+    try { slot.worker.terminate() } catch {}
+  }
   pool.workers = []
   pool.idle = []
-  pool.queue = []
   pool.booted = null
 }

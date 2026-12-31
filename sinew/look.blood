@@ -1,59 +1,77 @@
-/// The goth look, in one place: every colour, hairline and type face the page and the canvases draw with. The
+/// The look, in one place: every colour, hairline and type face the page and the canvases draw with. The
 /// canvases are handed the same numbers as JSON by `palette()` (a `synth.Call.Look` at boot), so the Blood UI and the
-/// drawings on the canvases cannot drift apart. A chapel at night: black with a breath of violet, oxblood candle light
-/// at the foot, stained glass for the instruments, Grenze Gotisch for names, Inter and mono for small text.
+/// drawings on the canvases cannot drift apart. A quiet desk made of Vein's own parts: a black that
+/// leans to violet, controls one step lighter, bone-white words in one plain face. Blood red is what is live: the main
+/// button, the playhead, focus. Beside it burn three lights, the eyes and the gold of the emblems: witch violet, ghost
+/// green and candle. Every instrument, scene and set of sounds has one of the four, and nothing else is coloured.
 namespace sinew
 
 // ---- colours ------------------------------------------------------------------------------------------------------
-/// Black with a breath of violet: the page.
-pub const GROUND: u32 = 0x070609u32
-/// Panels: near-black, a touch warm.
-pub const PANEL: u32 = 0x0c0a0eu32
+/// Nearly black: the page.
+pub const GROUND: u32 = 0x0A080Du32
+/// Panels: one step lighter than the page.
+pub const PANEL: u32 = 0x13101Au32
 /// Wells inside panels: the editor's field, key slots.
-pub const PANEL_DEEP: u32 = 0x090709u32
-/// Hairline edges of panels, keys and windows (dark lead).
-pub const LEAD: u32 = 0x2a2127u32
+pub const PANEL_DEEP: u32 = 0x070509u32
+/// Hairline edges of panels, keys and windows.
+pub const LEAD: u32 = 0x231D2Du32
 /// Brighter hairlines: dialogs, key outlines.
-pub const LEAD_HI: u32 = 0x4a3a42u32
-/// Text.
-pub const BONE: u32 = 0xe2d9cbu32
-/// Quiet text (5:1 on the panels).
-pub const ASH: u32 = 0x857d78u32
-/// The quietest small labels that still hold 4.5:1 on a panel.
-pub const ASH_DIM: u32 = 0x746c69u32
-/// The title's first word and the main button.
-pub const BLOOD: u32 = 0xc41e2cu32
-/// The candle glow at the foot of the page.
-pub const OXBLOOD: u32 = 0x3a0a12u32
-/// Only for what is alive now: the playhead, a flash on a strand, focus, a loop running.
-pub const CANDLE: u32 = 0xf0b66au32
-/// Words on blood or candle.
-pub const INK_DARK: u32 = 0x140507u32
+pub const LEAD_HI: u32 = 0x382F47u32
+/// A key's face: a step above the panel it stands on.
+pub const BUTTON: u32 = 0x211B2Bu32
+/// The text of the page.
+pub const BONE: u32 = 0xF3EFF6u32
+/// Quiet text.
+pub const ASH: u32 = 0xA9A0B5u32
+/// The quietest small labels.
+pub const ASH_DIM: u32 = 0x857B93u32
+/// Sinew's accent: blood red. The main button, what is alive now (the playhead, a flash on a strand, focus,
+/// a loop running). Words on red are white.
+pub const RED: u32 = 0xD3182Fu32
+/// The deep red glow at the foot of the page, under the accent.
+pub const GLOW: u32 = 0x1C0B22u32
+/// Dark words on a lit key's light fill.
+pub const INK_DARK: u32 = 0x1A0D0Fu32
+
+/// The glass of the main button, from its lit top to its deep foot, and the bright red of light on it.
+pub const RED_TOP: u32 = 0xE8334Au32
+pub const RED_FOOT: u32 = 0x9A0C20u32
+pub const RED_LIGHT: u32 = 0xFF5F70u32
+/// The sidebar, a step deeper than the page.
+pub const DEEP: u32 = 0x070509u32
 
 /// Names the rest of the app was written with, now these colours.
-pub const EMBER: u32 = BLOOD
-pub const GOLD: u32 = BLOOD
+pub const EMBER: u32 = RED
+pub const GOLD: u32 = RED
 pub const WHITE: u32 = BONE
 pub const TEXT: u32 = BONE
 pub const GREY: u32 = ASH
 pub const DIM: u32 = ASH_DIM
-pub const FAINT: u32 = 0x4a4145u32
+pub const FAINT: u32 = 0x555555u32
 pub const EDGE: u32 = LEAD
 pub const EDGE_HI: u32 = LEAD_HI
 
-/// The twelve stained-glass colours as six hex digits: the swatches a new instrument from a sound chooses from.
-pub const PALETTE_HEX: [str; 12] = ["8fa3c4", "b23a48", "b5583a", "5f9c86", "8b6bb8", "c2a14d", "a8703c", "7f8f4e", "6f93a8", "b9a68c", "9e2233", "3f7f86"]
+/// The four lights: blood, the violet of Sinew's eyes, the green of the studio's, and candle, the gold of the crown.
+pub const BLOOD: u32 = 0xF0304Au32
+pub const WITCH: u32 = 0x9A5CFFu32
+pub const GHOST: u32 = 0x3BD584u32
+pub const CANDLE: u32 = 0xF2A23Cu32
 
-/// The display face (Grenze Gotisch, OFL), for the title, scene names and instrument names, written as they come.
-pub const DISPLAY: str = "Grenze Gotisch"
+/// The four lights in three shades each, as six hex digits: the swatches a new instrument from a sound chooses from.
+pub const PALETTE_HEX: [str; 12] = ["f0304a", "ff7a59", "c21f3a", "9a5cff", "c77dff", "7a5cd6", "3bd584", "a4d65e", "2fa38c", "f2a23c", "e2c06a", "d9743c"]
+
+/// The headings' face: the plain face, bold.
+pub const DISPLAY: str = "Inter"
+/// The blackletter face of the game's title: the name Sinew beside its emblem is set in it, and nothing else.
+pub const WORDMARK: str = "Grenze Gotisch"
 /// Hairline width.
 pub const HAIR: f32 = 1.0
-/// Panels are a touch translucent, so the candle light at the foot of the page warms what stands low on it.
+/// Panels are a touch translucent, so the glow at the foot of the page warms what stands low on it.
 pub const PANEL_ALPHA: f32 = 0.8
 
 /// What the canvases draw with: the same numbers, as JSON.
 pub fn palette() -> str {
-    let s = "{\"ground\":\"070609\",\"panel\":\"0c0a0e\",\"panelDeep\":\"090709\",\"lead\":\"2a2127\",\"leadHi\":\"4a3a42\",\"bone\":\"e2d9cb\",\"ash\":\"857d78\",\"ashDim\":\"746c69\",\"blood\":\"c41e2c\",\"oxblood\":\"3a0a12\",\"candle\":\"f0b66a\",\"inkDark\":\"140507\",\"display\":\"Grenze Gotisch\",\"hair\":1.0,\"glass\":["
+    let s = "{\"ground\":\"0a080d\",\"panel\":\"13101a\",\"panelDeep\":\"070509\",\"lead\":\"231d2d\",\"leadHi\":\"382f47\",\"bone\":\"f3eff6\",\"ash\":\"a9a0b5\",\"ashDim\":\"857b93\",\"accent\":\"d3182f\",\"glow\":\"1c0b22\",\"inkDark\":\"1a0d0f\",\"display\":\"Inter\",\"hair\":1.0,\"glass\":["
     for i in 0..COUNT {
         if i > 0u64 { s.push(",") }
         let fresh = "\"${inst_hex(i)}\"" 
@@ -104,54 +122,110 @@ pub fn mix_u32(a: u32, b: u32, t: f32) -> u32 {
     (r << 16u32) | (g << 8u32) | bl
 }
 
-/// A colour brought down to dusty stained glass (as the timeline draws scene colours): mixed a little toward ash.
-pub fn glass_dust(hex: u32) -> u32 { mix_u32(hex, ASH, 0.30) }
+/// Which of the four lights a colour written in a song is nearest to; one with hardly any colour in it is a ghost.
+pub fn light_of(hex: u32) -> u32 {
+    let r = ((hex >> 16u32) & 255u32).to_f32()
+    let g = ((hex >> 8u32) & 255u32).to_f32()
+    let b = (hex & 255u32).to_f32()
+    let top = std.num.max<f32>(r, std.num.max<f32>(g, b))
+    if top - std.num.min<f32>(r, std.num.min<f32>(g, b)) < 14.0 { return GHOST }
+    if b >= top { return WITCH }
+    if g >= top { return GHOST }
+    // Red with blue in it beside red is violet, red with green in it is candle.
+    if b > g + (r - g) * 0.75 { return WITCH }
+    if g > b + (r - g) * 0.4 { CANDLE } else { BLOOD }
+}
 
-/// A scene's colour as a Colour, at opacity `a`. It is taken down to the dusty glass of the instruments, so a scene
-/// colour written brighter than the twelve still sits with them.
+/// A scene's light: the one its own colour is nearest to.
+pub fn scene_light(sc: SceneInfo) -> u32 { if sc.color == "" { BLOOD } else { light_of(hex_u32(sc.color)) } }
+
+/// The same as a Colour, at opacity `a`.
 pub fn scene_color(sc: SceneInfo, a: f32 = 1.0) -> ui.Color {
-    if sc.color == "" { return rgb(ASH, a) }
-    rgb(glass_dust(hex_u32(sc.color)), a)
+    rgb(scene_light(sc), a)
 }
 
 // ---- type ---------------------------------------------------------------------------------------------------------
 
-/// Display words (Grenze Gotisch, weight 700) as written: "Hearthglow", never capitals.
-pub fn display<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, pt: f32, color: ui.Color, tracking: f32 = 0.0) {
-    let font = e.type_of(vein.family(DISPLAY), e.pt(pt), ui.FACE_BOLD, .Left).tracked(tracking)
+/// Words kept in capitals wherever they stand.
+const KEPT: [str; 8] = ["BPM", "JSON", "LUFS", "WAV", "OGG", "REC", "CMD", "CTRL"]
+
+/// Words as an app writes them: a line all in capitals ("EDIT SCORE") reads "Edit score". Names of notes (C4), numbers
+/// and the few words of `KEPT` stay; a line with any small letter in it stands as it was written.
+pub fn plain_case(s: str) -> str {
+    for i in 0..s.len() { if s.byte(i) >= 97u8 && s.byte(i) <= 122u8 { return s.clone() } }
+    let out = ""
+    let word = ""
+    let first = true
+    for c in "$s ".chars() {
+        let letter = (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '#'
+        if letter { word.push_char(c); continue }
+        if word != "" {
+            let keep = false
+            for k in KEPT { if k == word { keep = true } }
+            for i in 0..word.len() { if word.byte(i) < 65u8 { keep = true } }
+            if keep {
+                out.push(word)
+            } else {
+                let low = std.text.lower(word)
+                for l in low.chars() {
+                    if first { out.push_char(std.text.upper_char(l)) } else { out.push_char(l) }
+                    first = false
+                }
+            }
+            first = false
+            word = ""
+        }
+        out.push_char(c)
+        if c == '.' { first = true }
+    }
+    out[0..out.len() - 1u64].clone()
+}
+
+/// The smallest words are set at, whatever a part asks for: below this nobody reads them.
+pub const LEAST_PT: f32 = 11.0
+
+priv fn line_of(font: ui.Font) -> ui.Font { ui.Font { max_lines: 1u8, min_scale: 92u8, ..font } }
+
+/// A heading: the plain face, semibold, at the size of an app's titles however large it was asked for.
+pub fn display<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, pt: f32, color: ui.Color, _tracking: f32 = 0.0) {
+    let font = e.type_at(e.pt(heading_pt(pt)), ui.FACE_SEMIBOLD, .Left)
     v.text(key, words, v.style(ui.Style { font, color: .Some(color), pad: ui.Insets.zero() }))
 }
 
-/// Display words on one line: made smaller to fit, then cut with "…".
-pub fn display1<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, pt: f32, color: ui.Color, tracking: f32 = 0.0) {
-    let base = e.type_of(vein.family(DISPLAY), e.pt(pt), ui.FACE_BOLD, .Left).tracked(tracking)
-    let font = ui.Font { max_lines: 1u8, min_scale: 70u8, ..base }
+/// A heading on one line, cut with "…" if it does not fit.
+pub fn display1<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, pt: f32, color: ui.Color, _tracking: f32 = 0.0) {
+    let font = line_of(e.type_at(e.pt(heading_pt(pt)), ui.FACE_SEMIBOLD, .Left))
     v.text(key, words, v.style(ui.Style { font, color: .Some(color), pad: ui.Insets.zero() }))
 }
 
-/// Sans words (Inter) at `pt`, `weight`, `color`, with tracking.
-pub fn caps<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, pt: f32, weight: u8, color: ui.Color, tracking: f32 = 0.0) {
-    let font = e.type_at(e.pt(pt), weight, .Left).tracked(tracking)
-    v.text(key, words, v.style(ui.Style { font, color: .Some(color), pad: ui.Insets.zero() }))
+/// Titles of windows are 17 points, names in them 14.
+fn heading_pt(pt: f32) -> f32 { if pt >= 25.0 { 17.0 } else if pt > 14.0 { 14.0 } else { pt } }
+
+/// Words in the plain face at `pt`, wrapping where they must.
+pub fn caps<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, pt: f32, weight: u8, color: ui.Color, _tracking: f32 = 0.0) {
+    let font = e.type_at(e.pt(std.num.max<f32>(pt, LEAST_PT)), weight, .Left).tabular()
+    v.text(key, plain_case(words), v.style(ui.Style { font, color: .Some(color), pad: ui.Insets.zero() }))
 }
 
-/// The same, kept on one line: made smaller, then cut with "…", never wrapped.
-pub fn caps1<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, pt: f32, weight: u8, color: ui.Color, tracking: f32 = 0.0) {
-    let base = e.type_at(e.pt(pt), weight, .Left).tracked(tracking)
-    let font = ui.Font { max_lines: 1u8, min_scale: 72u8, ..base }
-    v.text(key, words, v.style(ui.Style { font, color: .Some(color), pad: ui.Insets.zero() }))
+/// The same, kept on one line: made a little smaller, then cut with "…", never wrapped.
+pub fn caps1<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, pt: f32, weight: u8, color: ui.Color, _tracking: f32 = 0.0) {
+    let font = line_of(e.type_at(e.pt(std.num.max<f32>(pt, LEAST_PT)), weight, .Left).tabular())
+    v.text(key, plain_case(words), v.style(ui.Style { font, color: .Some(color), pad: ui.Insets.zero() }))
 }
 
-/// Monospaced words at `pt`, as the desk's small labels are set.
-pub fn mono<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, pt: f32, weight: u8, color: ui.Color, tracking: f32 = 0.0) {
-    let font = e.type_of(.Mono, e.pt(pt), weight, .Left).tracked(tracking)
-    v.text(key, words, v.style(ui.Style { font, color: .Some(color), pad: ui.Insets.zero() }))
+/// Small labels and values: the plain face with figures of one width, as `caps`.
+pub fn mono<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, pt: f32, weight: u8, color: ui.Color, _tracking: f32 = 0.0) {
+    caps(mut v, e, key, words, pt, weight, color)
 }
 
-/// Mono words on one line, cut with "…" if they do not fit.
-pub fn mono1<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, pt: f32, weight: u8, color: ui.Color, tracking: f32 = 0.0) {
-    let base = e.type_of(.Mono, e.pt(pt), weight, .Left).tracked(tracking)
-    let font = ui.Font { max_lines: 1u8, min_scale: 72u8, ..base }
+/// The same on one line.
+pub fn mono1<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, pt: f32, weight: u8, color: ui.Color, _tracking: f32 = 0.0) {
+    caps1(mut v, e, key, words, pt, weight, color)
+}
+
+/// Letters all of one width, as written: the clock, and a line of the score's JSON with the caret under it.
+pub fn code1<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, pt: f32, weight: u8, color: ui.Color) {
+    let font = ui.Font { max_lines: 1u8, ..e.type_of(.Mono, e.pt(pt), weight, .Left) }
     v.text(key, words, v.style(ui.Style { font, color: .Some(color), pad: ui.Insets.zero() }))
 }
 
@@ -162,8 +236,8 @@ pub fn fill<Msg>(mut v: ui.View<Msg>, color: ui.Color, radius: f32 = 0.0) -> ui.
     v.style(ui.Style { bg: .Some(color), radius, corners: .Rounded, pad: ui.Insets.zero(), transition: .Snap })
 }
 
-/// The ground of a panel: PANEL, a hairline of lead, square corners.
-pub fn panel<Msg>(mut v: ui.View<Msg>, pad: ui.Insets, radius: f32 = 0.0) -> ui.StyleId {
+/// The ground of a panel: PANEL, a hairline of lead, round corners.
+pub fn panel<Msg>(mut v: ui.View<Msg>, pad: ui.Insets, radius: f32 = 10.0) -> ui.StyleId {
     v.style(ui.Style { bg: .Some(rgb(PANEL, PANEL_ALPHA)), radius, corners: .Rounded, border_w: HAIR, border: .Some(rgb(LEAD)), pad, transition: .Snap })
 }
 
@@ -172,10 +246,10 @@ pub fn panel_edge<Msg>(mut v: ui.View<Msg>, pad: ui.Insets, radius: f32, edge: u
     v.style(ui.Style { bg: .Some(rgb(PANEL, PANEL_ALPHA)), radius, corners: .Rounded, border_w: HAIR, border: .Some(edge), pad, transition: .Snap })
 }
 
-/// The ground of a dialog: PANEL, a hairline of brighter lead, square corners, and a deep shadow.
+/// The ground of a dialog: PANEL, a hairline of brighter lead, round corners, and a deep shadow.
 pub fn dialog<Msg>(mut v: ui.View<Msg>, pad: ui.Insets, edge: ui.Color) -> ui.StyleId {
     v.style(ui.Style {
-        bg: .Some(rgb(PANEL, 0.97)), radius: 0.0, corners: .Rounded, border_w: HAIR, border: .Some(edge), pad,
+        bg: .Some(rgb(PANEL, 0.97)), radius: 12.0, corners: .Rounded, border_w: HAIR, border: .Some(edge), pad,
         shadow_blur: 48.0, shadow_dy: 16.0, shadow_alpha: 0.6, transition: .Snap,
     })
 }
@@ -187,63 +261,71 @@ pub struct Pill {
     pub pt: f32 = 10.5
     pub weight: u8 = 2u8
     pub tracking: f32 = 1.0
-    pub bg: u32 = 0x120e12u32
+    pub bg: u32 = BUTTON
     pub bg_a: f32 = 1.0
     pub edge: u32 = LEAD_HI
     pub edge_a: f32 = 1.0
     pub ink: u32 = BONE
-    /// The main button: blood red with bone words.
+    /// The main button: red with white words.
     pub gold: bool = false
     /// Filled with its glass colour, words in ink.
     pub lit: u32 = 0u32
-    pub radius: f32 = 2.0
+    pub radius: f32 = 6.0
+    /// Wide as the row it stands in, instead of hugging its label.
+    pub fill: bool = false
 }
 
-/// A key of the desk's own: its visible label is decorative, its words are what a screen reader and a test hear.
+/// The glass of the main button: lit from above, deep at the foot, with light along its rim. `round` is its corner.
+pub fn glass_red(round: f32, lift: f32 = 0.0) -> ui.Style {
+    ui.Style {
+        gradient: .Some(ui.Gradient { from: rgb(mix_u32(RED_TOP, BONE, lift)), to: rgb(mix_u32(RED_FOOT, RED_TOP, lift)), vertical: true, rim_alpha: 0.28 })
+        radius: round, corners: .Rounded, border_w: HAIR, border: .Some(rgb(RED_LIGHT, 0.55))
+        shadow_blur: 10.0, shadow_dy: 2.0, shadow_alpha: 0.45, pad: ui.Insets.zero(), transition: .Snap
+    }
+}
+
+/// The light on the upper half of a piece of red glass: laid over its ground, under its words.
+pub fn glass_sheen<Msg>(mut v: ui.View<Msg>, h: f32, round: f32) {
+    let light = ui.Gradient { from: rgb(0xFFFFFFu32, 0.26), to: rgb(0xFFFFFFu32, 0.03), vertical: true }
+    v.col("sheen", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 1.5, top: 1.5, right: 1.5, bottom: 0.0 } }) { mut v =>
+        v.decorative()
+        v.rect("light", ui.Box { w: .Fill, h: .Fixed(h * 0.46), style: v.style(ui.Style { gradient: .Some(light), radius: std.num.max<f32>(round - 1.5, 0.0), corners: .Rounded, pad: ui.Insets.zero(), transition: .Snap }) })
+    }
+}
+
+/// A button of the app: its visible label is decorative, its words are what a screen reader and a test hear. Neutral
+/// ones are Vein's raised keys, the main one and one that is on are red glass.
 @inline
 pub fn pill<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, label: str, move msg: Msg, spec: Pill) {
-    let filled = spec.gold || spec.lit != 0u32
-    let bg = if spec.gold { BLOOD } else if spec.lit != 0u32 { spec.lit } else { spec.bg }
-    let ink = spec.ink
-    let st = v.style(ui.Style {
-        bg: .Some(rgb(bg, spec.bg_a)), radius: spec.radius, corners: .Rounded,
-        border_w: if spec.edge_a > 0.0 && !filled { HAIR } else { 0.0 }, border: .Some(rgb(spec.edge, spec.edge_a)),
-        pad: ui.Insets.zero(), transition: .Snap,
-    })
-    let b = ui.Box { w: .Hug, h: .Fixed(spec.h), align: .Center, justify: .Center, style: st }
-    vein.bare.press(mut v, e, key, words, b, move msg, vein.bare.PressSpec { give: 0.04, lit: .Some(rgb(0xffffffu32, if filled { 0.1 } else { 0.06 })) }) { mut v, move _s =>
-        v.col("row", ui.Box { w: .Hug, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.xy(spec.pad_x, 0.0) }) { mut v =>
+    // The old faces written all over the app: 0x1A1408 is a key that is on.
+    let on = spec.bg == 0x1A1408u32
+    let red = spec.gold || spec.lit != 0u32 || spec.bg == RED
+    let quiet = spec.ink == ASH_DIM
+    let ink = if red { 0xFFFFFFu32 } else if on { 0xFF9AA5u32 } else if spec.ink == INK_DARK { BONE } else { spec.ink }
+    let h = std.num.min<f32>(std.num.max<f32>(spec.h, 24.0), 30.0)
+    let plain = ui.Style {
+        bg: .Some(rgb(if on { 0x3A0F17u32 } else { BUTTON }, if quiet { 0.5 } else { 1.0 })), radius: spec.radius, corners: .Rounded,
+        border_w: HAIR, border: .Some(rgb(if on { 0x7A1F2Eu32 } else { LEAD_HI }, if quiet { 0.5 } else { 1.0 })), pad: ui.Insets.zero(), transition: .Snap
+    }
+    let st = v.style(if red { glass_red(spec.radius) } else { plain })
+    let b = ui.Box { w: if spec.fill { .Fill } else { .Hug }, h: .Fixed(h), align: .Center, justify: .Center, style: st }
+    vein.bare.press(mut v, e, key, words, b, move msg, vein.bare.PressSpec { give: 0.03, lit: .Some(rgb(0xffffffu32, if red { 0.12 } else { 0.07 })) }) { mut v, move _s =>
+        v.stack("face", ui.Box { w: if spec.fill { .Fill } else { .Hug }, h: .Fill }) { mut v =>
             v.decorative()
-            let font = e.type_at(e.pt(spec.pt), spec.weight, .Left).tracked(spec.tracking)
-            v.text("t", label, v.style(ui.Style { font, color: .Some(rgb(ink, 1.0)), pad: ui.Insets.zero() }))
+            if red { glass_sheen(mut v, h, spec.radius) }
+            v.col("row", ui.Box { w: if spec.fill { .Fill } else { .Hug }, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.xy(std.num.max<f32>(spec.pad_x - 2.0, 8.0), 0.0) }) { mut v =>
+                v.decorative()
+                let font = e.type_at(e.pt(if h >= 28.0 { 12.5 } else { 11.5 }), ui.FACE_MEDIUM, .Left)
+                v.text("t", plain_case(label), v.style(ui.Style { font, color: .Some(rgb(ink)), pad: ui.Insets.zero() }))
+            }
         }
     }
 }
 
-/// The title in Grenze Gotisch, written as it comes, first word in blood red and the rest in bone. One line.
+/// A page's title in the plain face, as written, on one line.
 pub fn title_line<Msg>(mut v: ui.View<Msg>, e: vein.Env, title: str, pt: f32) {
-    let (first, rest) = split_first(title)
-    let base = e.type_of(vein.family(DISPLAY), e.pt(pt), ui.FACE_BOLD, .Left).tracked(pt * 0.004)
-    let font = ui.Font { max_lines: 1u8, min_scale: 62u8, ..base }
-    v.row("title", ui.Box { w: .Hug, h: .Hug, gap: pt * 0.22, align: .End }) { mut v =>
-        v.text("first", first, v.style(ui.Style { font, color: .Some(rgb(BLOOD)), pad: ui.Insets.zero() }))
-        if rest != "" {
-            v.text("rest", rest, v.style(ui.Style { font, color: .Some(rgb(BONE)), pad: ui.Insets.zero() }))
-        }
-    }
-}
-
-/// "Night Watch" -> ("Night", "Watch").
-pub fn split_first(text: str) -> (str, str) {
-    let whole = text.trim().clone()
-    for i in 0..whole.len() {
-        if whole.byte(i) == 32u8 {
-            let head = whole[0..i].clone()
-            let tail = whole[i + 1u64..whole.len()].clone()
-            return (head, tail.trim().clone())
-        }
-    }
-    (whole, "")
+    let font = line_of(e.type_at(e.pt(std.num.min<f32>(pt, 24.0)), ui.FACE_SEMIBOLD, .Left))
+    v.text("title", title, v.style(ui.Style { font, color: .Some(rgb(BONE)), pad: ui.Insets.zero() }))
 }
 
 /// How far a length divides a wider one, 0 to 1.

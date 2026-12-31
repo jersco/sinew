@@ -1,0 +1,293 @@
+/// The two sisters of the game's emblem, of the same iron, gold, fire and blood, each with eyes of its own colour:
+/// Sinew is a skull whose horns are a lyre strung with sinews; the studio is a cauldron in which the crown is boiled.
+///
+/// All of it is made of fields of distances.
+/// EMBLEM picks who: 0 Sinew, 1 the studio. EMBLEM_LOOK picks the picture: 0 the icon, 1 alone before black, 2 its
+/// mask, black where it stands. One unit is about half as wide as the emblem, y is up, and it faces +z.
+namespace bloodshot.emblems
+
+priv fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+priv fn low(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+priv fn high(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+priv fn size(x: f32) -> f32 { std.f32.abs(x) }
+priv fn soft(a: f32, b: f32, k: f32) -> f32 { bloodshot.sdf_smin_quad(a, b, k) }
+priv fn meet(a: f32, b: f32, k: f32) -> f32 { bloodshot.sdf_smax_quad(a, b, k) }
+priv fn cut(a: f32, b: f32, k: f32) -> f32 { bloodshot.sdf_smax_quad(a, -b, k) }
+priv fn far(x: f32, y: f32) -> f32 { std.f32.sqrt(x * x + y * y) }
+priv fn grain(p: bloodshot.V3, freq: f32, seed: u32) -> f32 {
+    let n = bloodshot.Noise { seed }
+    n.perlin3(p.x * freq, p.y * freq, p.z * freq).value
+}
+/// A place turned so that the nearest of `n` even shares round the axis lies at +z.
+priv fn share(p: bloodshot.V3, n: f32) -> bloodshot.V3 {
+    let step = 6.2831853 / n
+    let b = std.f32.round(std.f32.atan2(p.x, p.z) / step) * step
+    let (c, s) = (std.f32.cos(b), std.f32.sin(b))
+    v(c * p.x - s * p.z, p.y, s * p.x + c * p.z)
+}
+/// A round limb, `r` thick at `a` and `s` at `b`.
+priv fn limb(p: bloodshot.V3, a: bloodshot.V3, b: bloodshot.V3, r: f32, s: f32) -> f32 {
+    let (pa, ba) = (p.sub(a), b.sub(a))
+    let t = std.num.clamp<f32>(pa.dot(ba) / ba.dot(ba), 0.0, 1.0)
+    (pa.sub(ba.mul(t)).length() - (r + (s - r) * t)) * 0.92
+}
+/// An egg round `c`.
+priv fn egg(p: bloodshot.V3, c: bloodshot.V3, r: bloodshot.V3) -> f32 {
+    let q = p.sub(c)
+    let a = v(q.x / r.x, q.y / r.y, q.z / r.z).length()
+    let b = v(q.x / (r.x * r.x), q.y / (r.y * r.y), q.z / (r.z * r.z)).length()
+    if b < 0.0001 { return -low(r.x, low(r.y, r.z)) }
+    a * (a - 1.0) / b
+}
+/// A block with round edges.
+priv fn block(p: bloodshot.V3, c: bloodshot.V3, h: bloodshot.V3, r: f32) -> f32 {
+    let q = v(size(p.x - c.x) - h.x + r, size(p.y - c.y) - h.y + r, size(p.z - c.z) - h.z + r)
+    v(high(q.x, 0.0), high(q.y, 0.0), high(q.z, 0.0)).length() + low(high(q.x, high(q.y, q.z)), 0.0) - r
+}
+
+/// The eyes all three emblems have: two great almonds whose outer corners hang. `more` makes them larger.
+priv fn eyes(who: u64, p: bloodshot.V3, more: f32) -> f32 {
+    let (x, y) = (size(p.x) - 0.365, p.y - (if who == 0u64 { 0.02 } else { -0.16 }))
+    let (u, w) = (x * 0.906 - y * 0.423, x * 0.423 + y * 0.906)
+    high(far(u, size(w) + 0.125) - 0.325 - more, -p.z)
+}
+
+/// The bare body the eyes lie in, before anything is cut into it.
+priv fn bare(who: u64, p: bloodshot.V3) -> f32 {
+    if who == 0u64 {
+        let q = v(size(p.x), p.y, p.z)
+        let d = egg(p, v(0.0, 0.04, -0.06), v(0.82, 0.68, 0.74))
+        d = soft(d, egg(q, v(0.50, -0.25, 0.18), v(0.27, 0.19, 0.30)), 0.16)
+        return soft(d, block(v(p.x * (1.0 - 0.42 * std.num.clamp<f32>(p.y + 0.62, -0.25, 0.4)), p.y, p.z), v(0.0, -0.56, 0.19), v(0.345, 0.25, 0.29), 0.17), 0.24)
+    }
+    egg(p, v(0.0, -0.28, 0.0), v(1.02, 0.84, 1.02))
+}
+/// How far along its bow and how thick a horn is, and how far off it a place lies.
+priv fn horn(p: bloodshot.V3) -> f32 {
+    let q = v(size(p.x), p.y, p.z)
+    let best: f32 = 9.0
+    let last = v(0.55, 0.36, -0.02)
+    for i in 1..25u64 {
+        let t = i.to_f32() / 24.0
+        let u = 1.0 - t
+        let (a, b, c, d) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t)
+        let next = v(a * 0.55 + b * 1.56 + c * 0.52 + d * 1.06, a * 0.36 + b * 0.50 + c * 1.22 + d * 1.78, -0.02)
+        let thick = 0.205 - 0.175 * t
+        // Rings, as a ram's.
+        let ring = if i % 3u64 == 0u64 && i < 21u64 { 0.018 } else { 0.0 }
+        best = soft(best, limb(q, last, next, thick + 0.0075 + ring, thick + ring), 0.012)
+        last = next
+    }
+    best
+}
+priv fn iron(who: u64, p: bloodshot.V3) -> f32 {
+    let d = bare(who, p)
+    let skin = d
+    if who == 0u64 {
+        // The hole of the nose, a heart upside down.
+        let q = v(size(p.x), p.y, 0.0)
+        d = cut(d, high(limb(q, v(0.015, -0.24, 0.0), v(0.070, -0.38, 0.0), 0.028, 0.060), high(-0.16 - skin, -p.z)), 0.03)
+        // Temples lie a little hollow.
+        d = cut(d, egg(v(size(p.x), p.y, p.z), v(0.98, -0.02, 0.22), v(0.22, 0.26, 0.30)), 0.10)
+    } else {
+        let r = far(p.x, p.z)
+        d = meet(d, p.y - 0.36, 0.04)
+        d = cut(d, high(r - 0.70, 0.10 - p.y), 0.02)
+        // Three short feet, two of them seen, and a hoop with the marks of its nails.
+        let foot = v(size(p.x), p.y, p.z)
+        d = soft(d, limb(foot, v(0.50, -0.90, 0.30), v(0.64, -1.24, 0.38), 0.17, 0.085), 0.08)
+        d = low(d, far(high(size(p.y + 0.70) - 0.045, 0.0), skin - 0.012) - 0.030)
+        let nail = share(p, 14.0)
+        d = low(d, v(nail.x, p.y + 0.70, (skin - 0.045) * 1.0).length() - 0.032)
+    }
+    d = cut(d, high(eyes(who, p, 0.0), -0.17 - skin), 0.03)
+    if d < 0.05 { d + 0.003 * grain(p, 7.0, 8u32) } else { d }
+}
+priv fn bar(p: bloodshot.V3) -> f32 {
+    let q = v(size(p.x), p.y, p.z)
+    low(limb(p, v(-1.02, 1.27, -0.02), v(1.02, 1.27, -0.02), 0.072, 0.072), q.sub(v(1.08, 1.27, -0.02)).length() - 0.115)
+}
+/// The crown of the game, half sunk and leaning.
+priv fn crown(p: bloodshot.V3) -> f32 {
+    let (c, s) = (0.956f32, 0.292f32)
+    let (x, y) = (p.x - 0.04, p.y - 0.58)
+    let (a, b) = (c * x - s * y, s * x + c * y)
+    let (cb, sb) = (0.966f32, 0.259f32)
+    let q = v(a, cb * b - sb * p.z, sb * b + cb * p.z)
+    let band = meet(size(far(q.x, q.z) - 0.50) - 0.050, size(q.y) - 0.075, 0.02)
+    let m = share(q, 7.0)
+    let tall = 0.52 - 0.42 * size(m.x)
+    low(band, meet(high(size(m.x) - 0.150, size(m.z - 0.495) - 0.048), high(-0.02 - m.y, m.y - tall), 0.025) * 0.9)
+}
+priv fn gold(who: u64, p: bloodshot.V3) -> f32 {
+    let skin = bare(who, p)
+    let rim = high(high(eyes(who, p, 0.050), -eyes(who, p, 0.004)), size(skin) - 0.045) * 0.85
+    if who == 0u64 {
+        // The yoke, the pegs in it, the bridge on the brow, and teeth that are the crown's merlons upside down.
+        let d = low(rim, bar(p))
+        for i in 0..5u64 {
+            let x = (i.to_f32() - 2.0) * 0.235
+            d = low(d, limb(p, v(x, 1.27, 0.02), v(x, 1.40, 0.02), 0.052, 0.062))
+        }
+        d = low(d, high(far(p.y - 0.565, skin) - 0.055, high(size(p.x) - 0.56, -p.z)))
+        let k = std.num.clamp<f32>(std.f32.round(p.x / 0.165), -2.0, 2.0)
+        let x = p.x - k * 0.165
+        let foot = -1.06 + 0.05 * k * k * 0.5 + 0.35 * size(x)
+        return low(d, meet(high(size(x) - 0.074, size(p.z - 0.41 + 0.028 * k * k) - 0.075), high(foot - p.y, p.y + 0.72), 0.03) * 0.9)
+    }
+    let r = far(p.x, p.z)
+    let brim = meet(size(r - 0.80) - 0.115, size(p.y - 0.385) - 0.085, 0.05)
+    // A ring to carry it by at either side.
+    let q = v(size(p.x) - 1.10, p.y - 0.02, p.z)
+    let ring = far(far(q.x, q.y) - 0.20, q.z) - 0.050
+    low(low(low(rim, brim), ring), crown(p))
+}
+
+/// Blood that runs down the skin of the body, `w` thick.
+priv fn run(who: u64, p: bloodshot.V3, a: bloodshot.V3, b: bloodshot.V3, w: f32, z: f32) -> f32 {
+    let flat = limb(v(p.x, p.y, 0.0), a, b, 0.0, 0.0) / 0.92
+    high(far(flat, bare(who, p)) - w, -p.z) * 0.9
+}
+priv fn blood(who: u64, p: bloodshot.V3) -> f32 {
+    let skin = bare(who, p)
+    let left = p.x < 0.0
+    let q = v(size(p.x), p.y, p.z)
+    // It stands in the lower half of each eye.
+    let line: f32 = if who == 0u64 { -0.065 } else { -0.245 }
+    let pool = meet(high(eyes(who, p, 0.012), p.y - line), size(skin + 0.02) - 0.075, 0.05)
+    if who == 0u64 {
+        let end: f32 = if left { -1.30 } else { -1.06 }
+        let d = run(who, q, v(0.445, -0.13, 0.0), v(0.475, -0.36, 0.0), 0.115, 0.0)
+        d = soft(d, limb(q, v(0.475, -0.36, 0.43), v(0.475, end + 0.30, 0.43), 0.105, 0.070), 0.06)
+        d = soft(d, limb(q, v(0.475, end + 0.30, 0.43), v(0.475, end, 0.43), 0.070, 0.122), 0.08)
+        d = soft(d, pool, 0.06)
+        for i in 0..5u64 {
+            let x = (i.to_f32() - 2.0) * 0.235
+            let foot = v(x * 0.92, 0.565, 0.40 - 0.16 * x * x)
+            d = low(d, limb(p, v(x, 1.24, 0.055), foot, 0.034, 0.040))
+        }
+        // One of them has wept a bead.
+        d = soft(d, egg(p, v(0.2295, 0.93, 0.21), v(0.060, 0.095, 0.060)), 0.05)
+        return d
+    }
+    // The pot is full to more than the brim, and boils.
+    let d = egg(p, v(0.0, 0.40, 0.0), v(0.76, 0.20, 0.76))
+    for b in [v(-0.40, 0.56, 0.34), v(0.10, 0.52, 0.60), v(0.50, 0.55, 0.26)] {
+        d = soft(d, p.sub(b).length() - (0.13 + 0.12 * size(b.x)), 0.05)
+    }
+    // It boils over beside the left eye and before the right.
+    let over = limb(p, v(-0.52, 0.47, 0.50), v(-0.66, 0.45, 0.70), 0.12, 0.13)
+    over = soft(over, limb(p, v(-0.66, 0.45, 0.70), v(-0.68, 0.14, 0.72), 0.13, 0.10), 0.08)
+    over = soft(over, limb(p, v(-0.68, 0.14, 0.72), v(-0.70, 0.08, 0.72), 0.10, 0.125), 0.08)
+    d = soft(d, over, 0.07)
+    let end: f32 = if left { -1.36 } else { -1.12 }
+    let tear = run(who, q, v(0.445, -0.30, 0.0), v(0.44, -0.72, 0.0), 0.112, 0.0)
+    tear = soft(tear, limb(q, v(0.44, -0.72, 0.76), v(0.44, end + 0.24, 0.70), 0.100, 0.070), 0.07)
+    tear = soft(tear, limb(q, v(0.44, end + 0.24, 0.70), v(0.44, end, 0.70), 0.070, 0.122), 0.08)
+    low(d, soft(tear, pool, 0.06))
+}
+priv fn fire(who: u64, p: bloodshot.V3) -> f32 { high(eyes(who, p, 0.03), size(bare(who, p) + 0.13) - 0.012) }
+
+@derive(Copy)
+priv struct Shape { who: u64, which: u64 }
+impl bloodshot.SdfField for Shape {
+    fn dist(f: Shape, p: bloodshot.V3) -> f32 {
+        match f.which { 0u64 => blood(f.who, p), 1u64 => iron(f.who, p), 2u64 => gold(f.who, p), 3u64 => fire(f.who, p), 5u64 => horn(p), _ => blood(f.who, p) + (if f.who == 0u64 && p.y > 0.5 { 0.012 } else { 0.047 }) }
+    }
+}
+priv fn cells(from: f32, to: f32, fine: f32) -> u32 { std.f32.ceil((to - from) * fine).to_u32() }
+priv fn made(who: u64, which: u64, fine: f32) -> bloodshot.Mesh3D needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let (lo, hi) = (v(-1.40, -1.62, -1.15), v(1.40, 1.90, 1.15))
+    let grid = bloodshot.SdfGrid { min: lo, max: hi, lipschitz: 1.8, nx: cells(lo.x, hi.x, fine), ny: cells(lo.y, hi.y, fine), nz: cells(lo.z, hi.z, fine) }
+    let m = bloodshot.sdf_mesh_field_par(Shape { who, which }, grid, 0u32)?
+    let mesh = m.mesh
+    mesh
+}
+priv struct Rig { look: f32, who: u64, spp: u32, horn: bloodshot.MeshId, blood: bloodshot.MeshId, iron: bloodshot.MeshId, gold: bloodshot.MeshId, fire: bloodshot.MeshId, core: bloodshot.MeshId, wall: bloodshot.MeshId, card: bloodshot.MeshId }
+
+priv fn expose(r: Rig, mut s: bloodshot.Scene3D) {
+    let middle = if r.who == 0u64 { v(0.0, 0.24, 0.0) } else { v(0.0, -0.10, 0.0) }
+    let eye = v(0.0, 0.75, 9.9)
+    s.begin(bloodshot.Camera3D { eye, target: middle, fov_y_deg: if r.who == 0u64 { 20.8 } else { 18.8 }, focus_distance: 9.0 }, bloodshot.Trace3D {
+        spp: r.spp, bounces: 14u32, sample_key: .Some(7u64), environment: if r.look > 0.5 { v(0.0, 0.0, 0.0) } else { v(0.012, 0.014, 0.020) }, exposure: if r.look > 1.5 { 1.0 } else { 1.22 }
+    })
+    let still = bloodshot.Transform3D {}
+    let behind = bloodshot.Transform3D { x: v(40.0, 0.0, 0.0), y: v(0.0, 40.0, 0.0), z: v(0.0, 0.0, 1.0), origin: v(0.0, 0.0, -5.0) }
+    if r.look > 1.5 {
+        for part in [r.blood, r.iron, r.gold, r.fire, r.horn] { s.instance(part, still, bloodshot.Material3D { albedo: v(0.0, 0.0, 0.0), print_mix: 1.0 }) }
+        s.instance(r.wall, behind, bloodshot.Material3D { albedo: v(0.0, 0.0, 0.0), print_mix: 1.0, print_color: v(1.0, 1.0, 1.0) })
+        return
+    }
+    // The blood is a full red within, and a skin of clear red glass over it.
+    s.instance(r.core, still, bloodshot.Material3D { albedo: v(0.15, 0.0008, 0.0015), roughness: 0.5 })
+    s.instance(r.blood, still, bloodshot.Material3D { albedo: v(1.0, 1.0, 1.0), roughness: 0.0, ior: 1.48, sigma_a: v(0.35, 9.0, 8.0), transparent_shadows: true })
+    s.instance(r.iron, still, bloodshot.Material3D {
+        albedo: if r.who == 0u64 { v(0.30, 0.245, 0.195) } else { v(0.165, 0.16, 0.175) }, metallic: if r.who == 0u64 { 0.0 } else { 0.80 }, roughness: if r.who == 0u64 { 0.5 } else { 0.42 }
+        weather: bloodshot.Weathering { ao_strength: 0.85, ao_radius: 0.12, mottle: 0.0, roughness_breakup: 0.10, micro_bump: 0.02, scale: 14.0 }
+    })
+    if r.who == 0u64 { s.instance(r.horn, still, bloodshot.Material3D { albedo: v(0.105, 0.095, 0.11), metallic: 0.7, roughness: 0.36, weather: bloodshot.Weathering { ao_strength: 0.8, ao_radius: 0.10, mottle: 0.0, roughness_breakup: 0.10, micro_bump: 0.02, scale: 14.0 } }) }
+    s.instance(r.gold, still, bloodshot.Material3D {
+        albedo: v(0.95, 0.56, 0.19), metallic: 1.0, roughness: 0.36
+        weather: bloodshot.Weathering { ao_strength: 0.7, ao_radius: 0.08, mottle: 0.0, roughness_breakup: 0.0, micro_bump: 0.0, scale: 14.0 }
+    })
+    s.instance(r.fire, still, bloodshot.Material3D { albedo: v(0.0, 0.0, 0.0), emission: if r.who == 0u64 { v(0.17, 0.012, 0.62) } else { v(0.022, 0.42, 0.045) } })
+    // Far behind, a dark wall that takes a red breath of light.
+    let up = v(0.0, 1.0, 0.0)
+    if r.look < 0.5 {
+        s.instance(r.wall, behind, bloodshot.Material3D { albedo: if r.who == 0u64 { v(0.0050, 0.0026, 0.0064) } else { v(0.0026, 0.0054, 0.0036) }, roughness: 0.95 })
+        s.point_light(r.card, bloodshot.PointLight3D { position: v(0.0, 0.5, -3.9), intensity: if r.who == 0u64 { v(40.0, 7.0, 86.0) } else { v(7.0, 62.0, 20.0) }, softening2: 0.3, specular_scale: 0.0 })
+    }
+    // The belly of the drop is lifted by a light that leaves no picture of itself in it.
+    s.point_light(r.card, bloodshot.PointLight3D { position: v(1.6, -3.4, 4.2), intensity: v(30.0, 19.0, 15.0), softening2: 0.3, specular_scale: 0.0 })
+    // A broad dim warm sheet overhead, for the gold to see.
+    s.area_light(r.card, v(-2.4, 6.0, 6.4), v(0.0, 1.0, 0.0), up, 5.0, 3.4, v(190.0, 132.0, 80.0))
+    // A tall one in front: a long line of light on all that is wet.
+    s.area_light(r.card, v(-2.6, 0.2, 8.0), v(0.0, 0.2, 0.0), up, 1.7, 8.0, v(190.0, 136.0, 95.0))
+    // Fire from the left, a pale cold edge from the right behind, and a low red one.
+    s.area_light(r.card, v(-4.2, 4.6, 4.6), v(0.0, 0.5, 0.0), up, 1.9, 3.4, v(700.0, 430.0, 230.0))
+    s.area_light(r.card, v(4.6, 3.0, -2.6), v(0.0, 0.6, 0.0), up, 1.0, 4.4, v(330.0, 400.0, 540.0))
+    s.area_light(r.card, v(-4.4, 1.6, -2.8), v(0.0, 0.4, 0.0), up, 0.7, 3.6, v(210.0, 70.0, 30.0))
+}
+
+impl bloodshot.Painter for Rig {
+    fn draw(r: Rig, _sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        v.stack("emblems", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut _v =>
+            expose(r, mut stage.scene3d)
+            stage.set_cinema_grade(bloodshot.gpu.CinemaGrade { log_contrast: 1.12, bloom_threshold: 0.95, bloom_intensity: if r.look > 0.5 { 0.0 } else { 0.16 }, bloom_radius_px: 34.0, vignette: if r.look > 0.5 { 0.0 } else { 0.10 } })
+        }
+    }
+}
+
+priv fn film() -> bloodshot.Scene<Rig> needs { std.tasks.Tasks, std.sys.Env } fails { bloodshot.Error } {
+    let g = bloodshot.Geometry3D {}
+    let look = std.text.parse_u64(std.sys.Env.var("EMBLEM_LOOK") ?? "0") ?? 0u64
+    let who = std.text.parse_u64(std.sys.Env.var("EMBLEM") ?? "0") ?? 0u64
+    let spp = std.text.parse_u64(std.sys.Env.var("EMBLEM_SPP") ?? "640") ?? 640u64
+    let fine = (std.text.parse_u64(std.sys.Env.var("EMBLEM_FINE") ?? "150") ?? 150u64).to_f32()
+    let blood = g.add(made(who, 0u64, fine * 0.8)?)
+    let iron = g.add(made(who, 1u64, fine)?)
+    let gold = g.add(made(who, 2u64, fine)?)
+    let fire = g.add(made(who, 3u64, fine)?)
+    let core = g.add(made(who, 4u64, fine * 0.8)?)
+    let horn = if who == 0u64 { g.add(made(who, 5u64, fine)?) } else { iron }
+    let wall = g.add(bloodshot.Mesh3D.panel())
+    let card = g.add(bloodshot.Mesh3D.panel())
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Emblems")
+    seq.seek(bloodshot.ms(1000))
+    bloodshot.Scene<Rig> {
+        title: "Emblems", duration_ns: bloodshot.ms(1000), rig: Rig { look: look.to_f32(), who, spp: spp.to_u32(), horn, blood, iron, gold, fire, core, wall, card }
+        geometry: move g, spec: bloodshot.CanvasSpec.hd1080p60(), tl: seq.compile_timeline()?, audio: []
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost, std.tasks.PoolTasks } {
+        try { bloodshot.run_cli(film()?) } catch {
+            e => {
+                std.sys.Stdio.eprintln("emblems: ${e.detail}")
+                1u8
+            }
+        }
+    }
+}

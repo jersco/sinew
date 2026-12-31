@@ -1,8 +1,14 @@
-/// sinew_cli: render scores to WAV, check scores, and render single keyboard notes, without a browser.
+/// sinew_cli: the one Sinew program for a person or an agent at a terminal. Its tools are one table
+/// (`tools.blood`, on Vein's `toolbox`), read the same way by the command line and by `sinew_cli mcp`:
 ///
 ///   sinew_cli render SCORE -o FOLDER [--stems] [--loop SCENE] [--scene N]
 ///   sinew_cli check SCORE
 ///   sinew_cli note INSTRUMENT MIDI VELOCITY -o FILE [--seconds S] [--a A] [--b B] [--c C]
+///   sinew_cli mcp [--install claude|cursor|codex] [--dry-run]
+///   sinew_cli starters | manifest | web_prune DIR   (the build's generators, gen.blood)
+///
+/// The foundry's own program joined it the same way: `foundry_render`, `foundry_check` and `foundry_pack`
+/// call foundry_cli's commands, and `foundry_cli` still builds and runs on its own.
 namespace sinew_cli
 
 pub fn main() -> u8 {
@@ -21,40 +27,101 @@ priv fn complain(s: str) needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("sinew: $s")
 }
 
+/// The tools, by name, for help when the words ask for none.
 priv fn usage() -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("usage: sinew_cli render SCORE -o FOLDER [--stems] [--loop SCENE] [--scene N]")
-    std.sys.Stdio.eprintln("       sinew_cli check SCORE")
-    std.sys.Stdio.eprintln("       sinew_cli note INSTRUMENT MIDI VELOCITY -o FILE [--seconds S] [--a A] [--b B] [--c C]")
+    say("usage: sinew_cli TOOL [ARGS]   (sinew_cli help lists the tools)")
+    say("       sinew_cli mcp [--install claude|cursor|codex]")
     2
 }
 
-priv fn run() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+priv fn run() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
     let args = std.os.args()
     if args.len() == 0 { return usage() }
-    let cmd = args[0]
-    if cmd == "render" { return cmd_render(args) }
-    if cmd == "check" { return cmd_check(args) }
-    if cmd == "note" { return cmd_note(args) }
-    if cmd == "help" || cmd == "--help" || cmd == "-h" { return usage() }
-    complain("unknown command '$cmd'")
-    usage()
+    let cmd = args[0].clone()
+    if cmd == "mcp" {
+        let tail: Vec<str> = []
+        for i in 1..args.len() { tail.push(args[i].clone()) }
+        return mcp_command(tail)
+    }
+    // The build's generators (gen.blood), not tools for an agent: they write the app's own generated files.
+    if cmd == "starters" { return cmd_starters() }
+    if cmd == "manifest" { return cmd_manifest() }
+    if cmd == "web_prune" {
+        let dir = if args.len() > 1 { args[1].clone() } else { "build/web/sinew/assets/sounds".clone() }
+        return cmd_web_prune(dir)
+    }
+    if cmd == "help" || cmd == "--help" || cmd == "-h" {
+        let rest: Vec<str> = []
+        for i in 1..args.len() { rest.push(args[i].clone()) }
+        if rest.len() > 0 {
+            match toolbox.tool_named(table(), rest[0].clone()) {
+                .Some(t) => say(toolbox.help_word(t)),
+                .None => say(toolbox.help(table())),
+            }
+            return 0
+        }
+        say(toolbox.help(table()))
+        return 0
+    }
+    // The old command line called the check tool "check" and wrote -o; the table writes check_score and --out.
+    if cmd == "check" { cmd = "check_score".clone() }
+    let words: Vec<str> = []
+    for i in 1..args.len() {
+        let a = args[i].clone()
+        words.push(if a == "-o" { "--out".clone() } else { a })
+    }
+    match toolbox.parse_words(table(), cmd.clone(), words) {
+        .Err(why) => {
+            complain(why)
+            2
+        },
+        .Ok(call) => {
+            let ans = doing(mut call)
+            if ans.words != "" { say(ans.words.clone()) }
+            if ans.sounds.len() > 0u64 { complain("(sound answered: ${ans.sounds.len()} sound(s); give --out to save it as a file instead)") }
+            if ans.failed { 1 } else { 0 }
+        },
+    }
 }
 
-priv fn parse_i64(s: str) -> Option<i64> {
-    let x = std.num.parse_i64(s) catch { _ => return .None }
-    .Some(x)
-}
-
-priv fn parse_f64(s: str) -> Option<f64> {
-    let x = std.num.parse_f64(s) catch { _ => return .None }
-    .Some(x)
+/// `sinew_cli mcp`: serve the table, or set it up in an agent's client (`--install`).
+priv fn mcp_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    if args.len() > 0 && args[0] == "--install" {
+        let named: Vec<str> = []
+        let dry = false
+        for i in 1..args.len() {
+            if args[i] == "--dry-run" { dry = true } else { named.push(args[i].clone()) }
+        }
+        let client = if named.len() > 0 { named[0].clone() } else { "" }
+        try {
+            let said = toolbox.install_mcp(client, dry, "", toolbox.Install { name: "sinew", command: "sinew_cli", args: ["mcp".clone()] })?
+            say(said)
+            return 0
+        } catch {
+            toolbox.Error { message } => { complain(message.clone()); return 1 },
+        }
+    }
+    if args.len() > 0 {
+        complain("mcp takes --install [claude|cursor|codex] [--dry-run], or nothing, to serve")
+        return 2
+    }
+    try {
+        toolbox.serve(toolbox.Config {
+            name: "sinew"
+            version: "1"
+            instructions: "Sinew: music and sounds from physical models, no samples. Start with songs, sounds or instruments. Read and write a song's score as JSON; render it, hear one note, or make a foundry sound. Play, stop and seek act on the running Sinew app (started with vein dev): they tap what is on its screen. Compare measures two sound files by loudness, pitch and spectrum."
+        }, table(), { move call => doing(mut call) })?
+        0
+    } catch {
+        toolbox.Error { message } => { complain(message.clone()); 1 },
+    }
 }
 
 priv fn load_score(path: str) -> Result<engine.Score, str> needs { std.sys.Fs } {
     let bytes = std.sys.Fs.read(path) catch { _ => return .Err("cannot read score '$path'") }
     let r = try engine.read(bytes)
     match r {
-        .Ok(s) => .Ok(s)
+        .Ok(s) => .Ok(s),
         .Err(e) => .Err(e.message)
     }
 }
@@ -79,19 +146,30 @@ priv fn seconds(frames: u64) -> str {
     "${(s * 100.0).round() / 100.0} s"
 }
 
+/// An instrument by its name in the table or its number in it.
+pub fn parse_instrument(s: str) -> Option<u64> {
+    match engine.instruments.index(s) {
+        .Some(i) => return .Some(i),
+        .None => {}
+    }
+    match parse_i64(s) {
+        .Some(n) => if n >= 0 && n.to_u64() < engine.instruments.COUNT { .Some(n.to_u64()) } else { .None },
+        .None => .None
+    }
+}
+
+priv fn parse_i64(s: str) -> Option<i64> {
+    let x = std.num.parse_i64(s) catch { _ => return .None }
+    .Some(x)
+}
+
 // ---- check ----
 
-priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
-    if args.len() < 2 {
-        complain("check needs a score file")
-        return 2
-    }
-    let score = match load_score(args[1]) {
-        .Ok(s) => s
-        .Err(msg) => {
-            complain(msg)
-            return 1
-        }
+/// `check` as words and a code: 0 when the score reads, 1 with why it does not.
+pub fn check_words(path: str) -> (u8, str) needs { std.sys.Fs } {
+    let score = match load_score(path.clone()) {
+        .Ok(s) => s,
+        .Err(msg) => return (1u8, msg),
     }
     let notes: u64 = 0
     let heard: [bool; 23] = [false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false]
@@ -109,8 +187,7 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         }
     }
     let scenes = score.scenes.len()
-    say("ok: ${score.title} · $scenes scene(s) · ${seconds(score.frames())} · $notes note(s) · $list")
-    0
+    (0u8, "ok: ${score.title} · $scenes scene(s) · ${seconds(score.frames())} · $notes note(s) · $list")
 }
 
 // ---- render ----
@@ -122,219 +199,109 @@ priv fn instrument_has_notes(score: engine.Score, inst: u64) -> bool {
     false
 }
 
-priv fn render_piece(score: engine.Score, dir: str, stems: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+priv fn render_piece(score: engine.Score, dir: str, stems: bool, mut lines: Vec<str>) -> u8 needs { std.sys.Fs } {
     let (mix, g, parts) = engine.mix_gain_stems(score)
     let peak = mix.peak()
     let mix_frames = mix.frames()
     let path = "$dir/mix.wav"
-    if !save_wav(path, mix, false) {
-        complain("cannot write $path")
+    if !save_wav(path.clone(), mix, false) {
+        lines.push("cannot write $path")
         return 1
     }
-    say("wrote $path (${seconds(mix_frames)}, peak $peak, gain $g)")
+    lines.push("wrote $path (${seconds(mix_frames)}, peak $peak, gain $g)")
     if stems {
         for i in 0..engine.instruments.COUNT {
             if !instrument_has_notes(score, i) { continue }
             let st = parts[i].clone()
             let sp = "$dir/stem-${pad2(i)}-${engine.instruments.name(i)}.wav"
-            if !save_wav(sp, st, false) {
-                complain("cannot write $sp")
+            if !save_wav(sp.clone(), st, false) {
+                lines.push("cannot write $sp")
                 return 1
             }
-            say("wrote $sp (${seconds(st.frames())})")
+            lines.push("wrote $sp (${seconds(st.frames())})")
         }
     }
     0
 }
 
-priv fn render_scene(score: engine.Score, dir: str, scene_idx: u64, stems: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+priv fn render_scene(score: engine.Score, dir: str, scene_idx: u64, stems: bool, mut lines: Vec<str>) -> u8 needs { std.sys.Fs } {
     if scene_idx >= score.scenes.len() {
-        complain("scene $scene_idx does not exist (the score has ${score.scenes.len()} scene(s), counted from 0)")
+        lines.push("scene $scene_idx does not exist (the score has ${score.scenes.len()} scene(s), counted from 0)")
         return 1
     }
     let (sum, g, parts) = engine.scene_mix_gain_stems(score, scene_idx)
     let total_frames = sum.frames()
     let path = "$dir/scene-$scene_idx.wav"
-    if !save_wav(path, sum, false) {
-        complain("cannot write $path")
+    if !save_wav(path.clone(), sum, false) {
+        lines.push("cannot write $path")
         return 1
     }
-    say("wrote $path (${seconds(total_frames)}, gain $g)")
+    lines.push("wrote $path (${seconds(total_frames)}, gain $g)")
     if stems {
         for i in 0..engine.instruments.COUNT {
             if !instrument_has_notes(score, i) { continue }
             if engine.part_frames(score, scene_idx, i) == 0 { continue }
             let p = parts[i].clone()
             let sp = "$dir/scene-$scene_idx-stem-${pad2(i)}-${engine.instruments.name(i)}.wav"
-            if !save_wav(sp, p, false) {
-                complain("cannot write $sp")
+            if !save_wav(sp.clone(), p, false) {
+                lines.push("cannot write $sp")
                 return 1
             }
-            say("wrote $sp (${seconds(total_frames)})")
+            lines.push("wrote $sp (${seconds(total_frames)})")
         }
     }
     0
 }
 
-priv fn render_loop(score: engine.Score, dir: str, scene_idx: u64, stems: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+priv fn render_loop(score: engine.Score, dir: str, scene_idx: u64, stems: bool, mut lines: Vec<str>) -> u8 needs { std.sys.Fs } {
     if scene_idx >= score.scenes.len() {
-        complain("scene $scene_idx does not exist (the score has ${score.scenes.len()} scene(s), counted from 0)")
+        lines.push("scene $scene_idx does not exist (the score has ${score.scenes.len()} scene(s), counted from 0)")
         return 1
     }
     let (all, _, parts) = engine.loop_mix_gain_stems(score, scene_idx)
     let path = "$dir/loop-$scene_idx.wav"
-    if !save_wav(path, all, true) {
-        complain("cannot write $path")
+    if !save_wav(path.clone(), all, true) {
+        lines.push("cannot write $path")
         return 1
     }
-    say("wrote $path (${seconds(all.frames())}, seamless loop)")
+    lines.push("wrote $path (${seconds(all.frames())}, seamless loop)")
     if stems {
         for i in 0..engine.instruments.COUNT {
             if engine.part_frames(score, scene_idx, i) == 0 { continue }
             let st = parts[i].clone()
             let sp = "$dir/loop-$scene_idx-stem-${pad2(i)}-${engine.instruments.name(i)}.wav"
-            if !save_wav(sp, st, true) {
-                complain("cannot write $sp")
+            if !save_wav(sp.clone(), st, true) {
+                lines.push("cannot write $sp")
                 return 1
             }
-            say("wrote $sp (${seconds(st.frames())}, seamless loop stem)")
+            lines.push("wrote $sp (${seconds(st.frames())}, seamless loop stem)")
         }
     }
     0
 }
 
-priv fn cmd_render(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
-    let score_path = ""
-    let out_dir = ""
-    let stems = false
-    let loop_idx: Option<u64> = .None
-    let scene_idx: Option<u64> = .None
-    let i: u64 = 1
-    while i < args.len() {
-        let a = args[i].clone()
-        if a == "-o" || a == "--out" {
-            if i + 1 >= args.len() { complain("$a needs a folder"); return 2 }
-            out_dir = args[i + 1]
-            i += 2
-        } else if a == "--stems" {
-            stems = true
-            i += 1
-        } else if a == "--loop" {
-            if i + 1 >= args.len() { complain("--loop needs a scene number"); return 2 }
-            let .Some(n) = parse_i64(args[i + 1]) else { complain("--loop needs a scene number, got '${args[i + 1]}'"); return 2 }
-            if n < 0 { complain("--loop scene number must be zero or more"); return 2 }
-            loop_idx = .Some(n.to_u64())
-            i += 2
-        } else if a == "--scene" {
-            if i + 1 >= args.len() { complain("--scene needs a scene number"); return 2 }
-            let .Some(n) = parse_i64(args[i + 1]) else { complain("--scene needs a scene number, got '${args[i + 1]}'"); return 2 }
-            if n < 0 { complain("--scene number must be zero or more"); return 2 }
-            scene_idx = .Some(n.to_u64())
-            i += 2
-        } else if a.starts_with("-") {
-            complain("unknown option '$a'")
-            return 2
-        } else if score_path.is_empty() {
-            score_path = a
-            i += 1
-        } else {
-            complain("unexpected argument '$a'")
-            return 2
-        }
+/// `render` as words and a code. `scene` renders one scene; `looped` makes it a seamless loop instead.
+pub fn render_words(path: str, out_dir: str, stems: bool, scene: Option<u64>, looped: bool) -> (u8, Vec<str>) needs { std.sys.Fs } {
+    let lines: Vec<str> = []
+    let score = match load_score(path.clone()) {
+        .Ok(s) => s,
+        .Err(msg) => { lines.push(msg); return (1u8, lines) },
     }
-    if score_path.is_empty() { complain("render needs a score file"); return 2 }
-    if out_dir.is_empty() { complain("render needs an output folder: -o FOLDER"); return 2 }
-    let score = match load_score(score_path) {
-        .Ok(s) => s
-        .Err(msg) => {
-            complain(msg)
-            return 1
-        }
+    if !ensure_dir(out_dir.clone()) {
+        lines.push("cannot make output folder '$out_dir'")
+        return (1u8, lines)
     }
-    if !ensure_dir(out_dir) {
-        complain("cannot make output folder '$out_dir'")
-        return 1
+    let code: u8 = match scene {
+        .Some(sc) => if looped { render_loop(score, out_dir.clone(), sc, stems, mut lines) } else { render_scene(score, out_dir.clone(), sc, stems, mut lines) },
+        .None => render_piece(score, out_dir.clone(), stems, mut lines),
     }
-    let code: u8 = 0
-    match loop_idx {
-        .Some(sc) => {
-            code = render_loop(score, out_dir, sc, stems)
-            if code != 0 { return code }
-        }
-        .None => {}
-    }
-    match scene_idx {
-        .Some(sc) => {
-            code = render_scene(score, out_dir, sc, stems)
-            if code != 0 { return code }
-        }
-        .None => {}
-    }
-    if loop_idx is .None && scene_idx is .None {
-        code = render_piece(score, out_dir, stems)
-    }
-    code
+    (code, lines)
 }
 
 // ---- note ----
 
-priv fn parse_instrument(s: str) -> Option<u64> {
-    match engine.instruments.index(s) {
-        .Some(i) => return .Some(i)
-        .None => {}
-    }
-    match parse_i64(s) {
-        .Some(n) => if n >= 0 && n.to_u64() < engine.instruments.COUNT { .Some(n.to_u64()) } else { .None }
-        .None => .None
-    }
-}
-
-priv fn cmd_note(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
-    // note INSTRUMENT MIDI VELOCITY -o FILE [--seconds S] [--a A] [--b B] [--c C]
-    if args.len() < 4 {
-        complain("note needs INSTRUMENT MIDI VELOCITY -o FILE")
-        return 2
-    }
-    let .Some(inst) = parse_instrument(args[1]) else {
-        complain("unknown instrument '${args[1]}' (known: ${engine.instruments.all_names()})")
-        return 2
-    }
-    let .Some(midi) = parse_f64(args[2]) else { complain("MIDI pitch must be a number, got '${args[2]}'"); return 2 }
-    let .Some(vel) = parse_f64(args[3]) else { complain("velocity must be a number, got '${args[3]}'"); return 2 }
-    if midi < 0.0 || midi > 127.0 { complain("MIDI pitch must be between 0 and 127"); return 2 }
-    if vel < 0.0 || vel > 1.0 { complain("velocity must be between 0 and 1"); return 2 }
-    let out = ""
-    let secs = 2.0
-    let a = engine.instruments.default_control(inst, 0)
-    let b = engine.instruments.default_control(inst, 1)
-    let c = engine.instruments.default_control(inst, 2)
-    let i: u64 = 4
-    while i < args.len() {
-        let flag = args[i].clone()
-        if i + 1 >= args.len() { complain("$flag needs a value"); return 2 }
-        let v = args[i + 1].clone()
-        if flag == "-o" || flag == "--out" {
-            out = v
-        } else if flag == "--seconds" {
-            let .Some(x) = parse_f64(v) else { complain("--seconds needs a number"); return 2 }
-            if !(x > 0.0) || x > 30.0 { complain("--seconds must be more than 0 and at most 30"); return 2 }
-            secs = x
-        } else if flag == "--a" {
-            let .Some(x) = parse_f64(v) else { complain("--a needs a number between 0 and 1"); return 2 }
-            a = engine.mathx.clamp(x.to_f32(), 0.0, 1.0)
-        } else if flag == "--b" {
-            let .Some(x) = parse_f64(v) else { complain("--b needs a number between 0 and 1"); return 2 }
-            b = engine.mathx.clamp(x.to_f32(), 0.0, 1.0)
-        } else if flag == "--c" {
-            let .Some(x) = parse_f64(v) else { complain("--c needs a number between 0 and 1"); return 2 }
-            c = engine.mathx.clamp(x.to_f32(), 0.0, 1.0)
-        } else {
-            complain("unknown option '$flag'")
-            return 2
-        }
-        i += 2
-    }
-    if out.is_empty() { complain("note needs an output file: -o FILE"); return 2 }
+/// One keyboard note of one instrument, rendered: the stereo sound `note` writes or answers with.
+pub fn note_stereo(inst: u64, midi: f64, vel: f64, secs: f64, a: f32, b: f32, c: f32) -> engine.Stereo {
     let midif = midi.to_f32()
     let velf = vel.to_f32()
     let lf0 = (secs * 48000.0).round().to_u64()
@@ -363,12 +330,5 @@ priv fn cmd_note(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let dr = r.view_of_mut()
     engine.model.add_note(inst, mut dl, mut dr, 0, midif, velf, lf, engine.Tempo.constant(120.0), part, seed, 1.0, 0.0)
     engine.model.apply_body(inst, mut dl, mut dr, frames)
-    let st = engine.Stereo { left: l, right: r }
-    let peak = st.peak()
-    if !save_wav(out, st, false) {
-        complain("cannot write $out")
-        return 1
-    }
-    say("wrote $out (${seconds(frames)}, peak $peak)")
-    0
+    engine.Stereo { left: l, right: r }
 }

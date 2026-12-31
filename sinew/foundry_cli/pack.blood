@@ -174,11 +174,16 @@ priv fn emit_one(p: foundry.Patch, seed_opt: Option<u64>, seed_key: u64, vary: f
     let loud_s = std.text.fmt_f32_fixed(r.lufs, 1)
     let peak_s = std.text.fmt_f32_fixed(r.peak, 2)
     let wav = foundry.wav_bytes(st)
-    std.sys.Fs.write(full, wav) catch { e => {
-        std.sys.Stdio.eprintln("foundry pack: cannot write ${full}: ${e}")
+    // What was not written is not kept as done: the next pack makes it again.
+    std.sys.Fs.write(full.clone(), wav) catch { e => {
+        bad.push("cannot write ${full}: ${e}")
+        return Emit { file: file.clone(), key: "unwritten", length: length_s, loudness: loud_s, peak: peak_s, looped: looped.clone(), wrote: false, bad, frames }
     } }
     Emit { file: file.clone(), key, length: length_s, loudness: loud_s, peak: peak_s, looped: looped.clone(), wrote: true, bad, frames }
 }
+
+/// Words of a pack as they may stand between the quotes of JSON.
+priv fn esc(s: str) -> str { s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t") }
 
 priv fn content_key(b: [u8]) -> str {
     let h1: u64 = 7u64
@@ -481,6 +486,7 @@ priv fn pack_soft(s: PackSound, sounds: Vec<PackSound>, out_dir: str, cache: Vec
             peak_s2 = std.text.fmt_f32_fixed(pk, 2)
             std.sys.Fs.write(full.clone(), foundry.wav_bytes(st)) catch { e => {
                 std.sys.Stdio.eprintln("foundry pack: cannot write ${full}: ${e}")
+                return SoftPack { ogg, failed: 1u8, files, length: length_s, loudness: loud_s, peak: peak_s, lines, msg: "", rendered }
             } }
             wrote = true
             if j == 0 { rendered = true }
@@ -605,6 +611,16 @@ pub fn cmd_pack(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
             std.sys.Stdio.eprintln("${pack_path}: sound ${k}: needs a name and a patch (or a soft \"from\" source or found files)")
             return 1
         }
+        let name_ok = true
+        for ci in 0..name.len() {
+            let c = name.byte(ci)
+            let ok_char = (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8) || c == 45u8 || c == 95u8
+            if !ok_char { name_ok = false }
+        }
+        if !name_ok {
+            std.sys.Stdio.eprintln("${pack_path}: sound ${k}: name '${name}' becomes a file name, so it may only use letters, digits, '-' and '_'")
+            return 1
+        }
         let pp = if base == "" { pf.clone() } else { "${base}/${pf}" }
         sounds.push(PackSound { name, title, set_id, patch_file: pp, vary, seeds, variants, dry, source, licence, from_name, soft: soft_on, soft_attack_ms: s_attack, soft_cut: s_cut, soft_length: s_length, soft_width: s_width, soft_level: s_level, calm, found, found_loop })
     }
@@ -633,7 +649,7 @@ pub fn cmd_pack(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
             let si_set = 99u64
             for k in 0..set_order.len() { if set_order[k] == s.set_id { si_set = k; used[k] = true } }
             let calm_json = if s.calm { ",\n   \"calm\": true" } else { "" }
-            let entry = "  {\n   \"name\": \"${s.name}\",\n   \"title\": \"${s.title.replace("\"", "'")}\",\n   \"set\": \"${s.set_id}\",\n   \"files\": [${std.text.join(files, ", ")}],\n   \"length\": ${sp.length},\n   \"loudness\": ${sp.loudness},\n   \"peak\": ${sp.peak},\n   \"seed\": 0,\n   \"source\": \"${s.source}\",\n   \"licence\": \"${s.licence}\"${calm_json}\n  }"
+            let entry = "  {\n   \"name\": \"${s.name}\",\n   \"title\": \"${esc(s.title.replace("\"", "'"))}\",\n   \"set\": \"${esc(s.set_id)}\",\n   \"files\": [${std.text.join(files, ", ")}],\n   \"length\": ${sp.length},\n   \"loudness\": ${sp.loudness},\n   \"peak\": ${sp.peak},\n   \"seed\": 0,\n   \"source\": \"${esc(s.source)}\",\n   \"licence\": \"${esc(s.licence)}\"${calm_json}\n  }"
             let key = "${si_set}:${s.name}"
             keys.push(key)
             vals.push(entry)
@@ -649,7 +665,7 @@ pub fn cmd_pack(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
             for k in 0..set_order.len() { if set_order[k] == s.set_id { si_set_f = k; used[k] = true } }
             let loop_json_f = if s.found_loop { ",\n   \"loop_points\": {\"start\": 0.0, \"end\": ${fp.length}}" } else { "" }
             let calm_json_f = if s.calm { ",\n   \"calm\": true" } else { "" }
-            let found_entry = "  {\n   \"name\": \"${s.name}\",\n   \"title\": \"${s.title.replace("\"", "'")}\",\n   \"set\": \"${s.set_id}\",\n   \"files\": [${std.text.join(fp.files, ", ")}],\n   \"length\": ${fp.length},\n   \"loudness\": ${fp.loudness},\n   \"peak\": ${fp.peak},\n   \"seed\": 0,\n   \"source\": \"${s.source}\",\n   \"licence\": \"${s.licence}\"${loop_json_f}${calm_json_f}\n  }"
+            let found_entry = "  {\n   \"name\": \"${s.name}\",\n   \"title\": \"${esc(s.title.replace("\"", "'"))}\",\n   \"set\": \"${esc(s.set_id)}\",\n   \"files\": [${std.text.join(fp.files, ", ")}],\n   \"length\": ${fp.length},\n   \"loudness\": ${fp.loudness},\n   \"peak\": ${fp.peak},\n   \"seed\": 0,\n   \"source\": \"${esc(s.source)}\",\n   \"licence\": \"${esc(s.licence)}\"${loop_json_f}${calm_json_f}\n  }"
             let key_f = "${si_set_f}:${s.name}"
             keys.push(key_f)
             vals.push(found_entry)
@@ -736,7 +752,7 @@ pub fn cmd_pack(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
         for k in 0..set_order.len() { if set_order[k] == s.set_id { si_set = k; used[k] = true } }
         let loop_json = if canon.looped == "1" { ",\n   \"loop_points\": {\"start\": 0.0, \"end\": ${canon.length}}" } else { "" }
         let calm_json = if s.calm { ",\n   \"calm\": true" } else { "" }
-        let entry = "  {\n   \"name\": \"${s.name}\",\n   \"title\": \"${s.title.replace("\"", "'")}\",\n   \"set\": \"${s.set_id}\",\n   \"files\": [${std.text.join(files, ", ")}],\n   \"length\": ${canon.length},\n   \"loudness\": ${canon.loudness},\n   \"peak\": ${canon.peak},\n   \"seed\": ${seed0},\n   \"source\": \"${s.source}\",\n   \"licence\": \"${s.licence}\"${loop_json}${dry_json}${calm_json}\n  }"
+        let entry = "  {\n   \"name\": \"${s.name}\",\n   \"title\": \"${esc(s.title.replace("\"", "'"))}\",\n   \"set\": \"${esc(s.set_id)}\",\n   \"files\": [${std.text.join(files, ", ")}],\n   \"length\": ${canon.length},\n   \"loudness\": ${canon.loudness},\n   \"peak\": ${canon.peak},\n   \"seed\": ${seed0},\n   \"source\": \"${esc(s.source)}\",\n   \"licence\": \"${esc(s.licence)}\"${loop_json}${dry_json}${calm_json}\n  }"
         let key = "${si_set}:${s.name}"
         keys.push(key)
         vals.push(entry)
@@ -764,7 +780,7 @@ pub fn cmd_pack(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
     // manifest.json in the shape Studio reads
     let set_parts: Vec<str> = []
     for k in 0..set_order.len() {
-        if used[k] { set_parts.push("  {\"id\": \"${set_order[k]}\", \"name\": \"${set_names[k]}\"}") }
+        if used[k] { set_parts.push("  {\"id\": \"${esc(set_order[k])}\", \"name\": \"${esc(set_names[k])}\"}") }
     }
     let yes = [true, true, true, true, true, true, true]
     let _ = yes

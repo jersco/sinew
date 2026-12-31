@@ -1,4 +1,6 @@
 Package {
     name: "sinew_cli"
-    deps: [Dep { name: "engine", source: .Path { path: "../engine" }, caps: [] }]
+    entry: "sinew_cli.main"
+    deps: [Dep { name: "engine", source: .Path { path: "../engine" }, caps: [] }, Dep { name: "capture", source: .Path { path: "../capture" }, caps: [] }, Dep { name: "toolbox" }, Dep { name: "foundry_cli", source: .Path { path: "../foundry_cli" }, caps: [.Fs, .Stdio, .Env, .Process] }]
+    caps: [.Fs, .Stdio, .Env, .Process]
 }

@@ -1,59 +1,117 @@
-/// How the screen is laid out: a gothic score desk that fills a wide window (16:9 first, 1280 to 1920 wide), and on a
-/// phone a page that scrolls with the cards two across. The ground behind everything (candle light at the foot, slow
-/// smoke, corners in pure black) is the synth's `Ground` view. The parts are in `part_header.blood`,
-/// `part_scope.blood`, `part_cards.blood` and `part_timeline.blood`; the layers over the page in `over_panel.blood`
-/// and `over_editor.blood`.
+/// How the screen is laid out: the wide desk stands in the workbench frame (a top row that takes the clear title
+/// bar, a rail that Cmd+B folds away, the arrangement in the middle, the open instrument in an inspector at
+/// the right, a line of words at the foot), and on a phone a page that scrolls with the cards two
+/// across, over the synth's `Ground` view. The desk's parts are in `desk_bar.blood`, `part_rail.blood` and
+/// `desk_tracks.blood`, the phone's in `part_header.blood`, `part_scope.blood`, `part_cards.blood` and
+/// `part_timeline.blood`; the layers over the page in `over_panel.blood`, `over_editor.blood`,
+/// `over_export.blood`, `over_add.blood` and `over_settings.blood`.
 namespace sinew
 
-/// The theme: Vein's, with the keyboard ring in candle (the only light for what is alive now).
-pub fn look() -> vein.Theme { vein.Theme { colors: vein.Colors { focus: .Some(vein.same(CANDLE)) } } }
+/// The theme: Vein's own look in Sinew's colours, the same in either system mode, since the desk is dark as drawn.
+/// Everything of Vein's in the app, its sliders, fields, pickers and icons, takes its colours from here.
+pub fn look() -> vein.Theme {
+    vein.Theme { colors: vein.Colors {
+        tint: vein.same(RED), focus: .Some(vein.same(RED_LIGHT)), background: vein.same(GROUND), deep: .Some(vein.same(DEEP))
+        outline: vein.same(LEAD), line: vein.same(LEAD), card: vein.same(PANEL), panel: vein.same(PANEL), sheet: vein.same(PANEL)
+        primary: vein.same(BONE), secondary: vein.same(ASH), tertiary: vein.same(ASH_DIM), fill: vein.same(BUTTON), tick: vein.same(0x4A373Bu32), track: vein.same(LEAD)
+    } }
+}
+
+/// The wide desk's frame: a top row in line with the window's own buttons, a sidebar, an inspector that comes with an
+/// open instrument, and a thin strip at the foot. The sides fold by the room the middle keeps (Cmd+B for the sidebar).
+pub fn desk_spec() -> vein.WorkbenchSpec {
+    vein.WorkbenchSpec { main_min: 460.0, side_w: 212.0, inspector_w: 336.0, bar_h: 52.0, foot: true, inspector_keys: "cmd+alt+b", side_words: "Show Sidebar", inspector_words: "Show Inspector" }
+}
+
+/// The folds the desk draws with: the inspector stands only while an instrument is open in it.
+pub fn App.bench_now(s: App) -> vein.Workbench {
+    vein.Workbench { side: s.bench.side, inspector: s.bench.inspector && s.panel >= 0 }
+}
+
+/// Whether the open instrument stands in the inspector (the window has room for it beside the desk), rather than
+/// over the desk as a panel.
+pub fn App.inspector_shown(s: App, wide: f32) -> bool {
+    if s.panel < 0 { return false }
+    let layout = vein.workbench_layout(wide, desk_spec(), s.bench_now())
+    layout.1
+}
+
+/// What the menu bar offers besides the workbench's own folds, with the usual keys: space plays and stops, the
+/// arrows seek, L loops, Cmd+E exports, Cmd+, opens settings and Cmd+0 zooms the window. `commands` binds the
+/// keys wherever the keyboard is, as the menu shows them.
+pub fn desk_commands(s: App) -> Vec<vein.Command<Msg>> {
+    let out: Vec<vein.Command<Msg>> = [
+        vein.Command<Msg> { words: if s.playing { "Pause" } else { "Play" }, send: Msg.TogglePlay, keys: "space", group: "Song" },
+        vein.Command<Msg> { words: "Loop Scene", send: Msg.ToggleLoop, keys: if s.panel >= 0 { "" } else { "l" }, group: "Song" },
+        vein.Command<Msg> { words: "Seek Back", send: Msg.Nudge(-5.0), keys: "left", group: "Song" },
+        vein.Command<Msg> { words: "Seek Forward", send: Msg.Nudge(5.0), keys: "right", group: "Song" },
+        vein.Command<Msg> { words: "Export…", send: Msg.Export, keys: "cmd+e", group: "Song" },
+        vein.Command<Msg> { words: "Settings…", send: Msg.OpenSettings, keys: "cmd+,", group: "View" },
+        vein.Command<Msg> { words: "Zoom Window", send: Msg.ZoomWindow, keys: "cmd+0", group: "View" },
+    ]
+    out
+}
 
 pub fn App.screen(s: App, mut v: ui.View<Msg>) {
     let e = s.system.env(look())
     let w = v.window().w
     let h = v.window().h
-    // No ground is painted here: the page is the Ground view behind the canvas, showing through where nothing is drawn.
-    v.stack("desk", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { pad: ui.Insets.zero() }) }) { mut v =>
-        native.show(mut v, "ground", synth.View.Ground, .Fill, .Fill, 0.0) { ev => .Some(.Heard(ev)) }
+    // The ground colour stands behind everything (the Ground canvas paints over it where it lives; a build
+    // without the synth plugin still has a dark desk).
+    v.stack("desk", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(GROUND)), pad: ui.Insets.zero() }) }) { mut v =>
+        if w < 900.0 { native.show(mut v, "ground", synth.View.Ground, .Fill, .Fill, 0.0) { ev => .Some(.Heard(ev)) } }
         if s.page == 1u8 {
-            // The Sounds page: the Foundry's sounds as a wall of windows. It has no score shortcuts.
-            s.sounds_page(mut v, e, w, h)
+            // The Sounds page: the Foundry's sounds as a wall of tiles, in the same frame. It has no score shortcuts,
+            // since its letters play sounds.
+            if w >= 900.0 { s.desk(mut v, e) } else { s.sounds_page(mut v, e, w, h) }
+            if s.settings_open { settings_layer(s, mut v, e, w, h) }
         } else {
-            // The whole studio from the keyboard: Space plays and pauses, arrows move five seconds, L loops the scene;
-            // Cmd/Ctrl+Z undoes the last change and with Shift redoes it.
-            vein.bare.shortcut(mut v, "space", Msg.TogglePlay)
-            vein.bare.shortcut(mut v, "left", Msg.Nudge(-5.0))
-            vein.bare.shortcut(mut v, "right", Msg.Nudge(5.0))
-            vein.bare.shortcut(mut v, "l", Msg.ToggleLoop)
-            vein.bare.shortcut(mut v, "cmd+z", Msg.Undo)
-            vein.bare.shortcut(mut v, "cmd+shift+z", Msg.Redo)
-            if w >= 900.0 { s.desk(mut v, e, w, h) } else { s.phone(mut v, e, w, h) }
+            if w >= 900.0 {
+                // The whole studio from the keyboard and the menu bar, through one list of commands.
+                vein.commands(mut v, desk_commands(s))
+                vein.bare.shortcut(mut v, "cmd+z", Msg.Undo)
+                vein.bare.shortcut(mut v, "cmd+shift+z", Msg.Redo)
+                s.desk(mut v, e)
+            } else {
+                // The whole studio from the keyboard: Space plays and pauses, arrows move five seconds, L loops the scene;
+                // Cmd/Ctrl+Z undoes the last change and with Shift redoes it.
+                vein.bare.shortcut(mut v, "space", Msg.TogglePlay)
+                vein.bare.shortcut(mut v, "left", Msg.Nudge(-5.0))
+                vein.bare.shortcut(mut v, "right", Msg.Nudge(5.0))
+                // With an instrument open its letters play notes.
+                if s.panel < 0 { vein.bare.shortcut(mut v, "l", Msg.ToggleLoop) }
+                vein.bare.shortcut(mut v, "cmd+z", Msg.Undo)
+                vein.bare.shortcut(mut v, "cmd+shift+z", Msg.Redo)
+                s.phone(mut v, e, w, h)
+            }
             // Layers over the page. The editor comes last so it lies over an instrument panel if both were open.
-            if s.panel >= 0 && !s.editor_open { instrument_layer(s, mut v, e, w, h) }
+            // An open instrument stands in the inspector where the desk has room for it, and over the desk otherwise.
+            if s.panel >= 0 && !s.editor_open && !s.inspector_shown(w) { instrument_layer(s, mut v, e, w, h) }
             if s.editor_open { editor_layer(s, mut v, e, w, h) }
             if s.export_open { export_layer(s, mut v, e, w, h) }
             if s.add_open { add_layer(s, mut v, e, w, h) }
+            if s.settings_open { settings_layer(s, mut v, e, w, h) }
         }
     }
 }
 
-/// The wide desk: header, scope, twelve cards in a 6 by 2 grid, and the timeline, filling the window.
-pub fn App.desk(s: App, mut v: ui.View<Msg>, e: vein.Env, w: f32, h: f32) {
-    let margin = std.num.min<f32>(42.0, std.num.max<f32>(24.0, w * 0.026))
-    let top = 14.0
-    let bottom = 14.0
-    let gap = 12.0
-    let header_h = 86.0
-    let content = h - top - bottom
-    let tl_h = std.num.min<f32>(152.0, std.num.max<f32>(116.0, content * 0.15))
-    let scope_h = std.num.min<f32>(430.0, std.num.max<f32>(232.0, content * 0.39))
-    let cards_h = content - header_h - tl_h - scope_h - gap * 3.0
-    let card_h = (cards_h - gap) / 2.0
-    v.col("content", ui.Box { w: .Fill, h: .Fill, gap: gap, pad: ui.Insets { left: margin, top: top, right: margin, bottom: bottom } }) { mut v =>
-        desk_header(s, mut v, e, header_h, w)
-        scope_panel(s, mut v, e, scope_h)
-        cards_grid(s, mut v, e, card_h, 6u64, gap, false, w - 2.0 * margin)
-        timeline_panel(s, mut v, e, tl_h, w - 2.0 * margin, false)
+/// The wide desk in the workbench frame: the name and the transport in the top row, the pages and songs in the
+/// sidebar, the arrangement (or the sounds) in the middle, the open instrument in the inspector, and a line of
+/// words at the foot.
+pub fn App.desk(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let bench = if s.page == 1u8 { vein.Workbench { side: s.bench.side, inspector: false } } else { s.bench_now() }
+    vein.workbench_view(mut v, e, "bench", bench, desk_spec(), { t => Msg.Bench(t) }) { mut v, move part =>
+        match part {
+            .Bar => desk_bar(s, mut v, e),
+            .Side => desk_rail(s, mut v, e),
+            .Main => {
+                // The foot's strip is under the middle, whose own height the frame does not take it from.
+                let (wide, high) = (v.width(), v.height())
+                if s.page == 1u8 { s.sounds_page(mut v, e, wide, high) } else { tracks_view(s, mut v, e, wide, high - 29.0) }
+            },
+            .Inspector => instrument_inspector(s, mut v, e),
+            .Foot => desk_foot(s, mut v, e),
+        }
     }
 }
 

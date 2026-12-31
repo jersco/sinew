@@ -3,7 +3,7 @@
 //            slowly, corners in pure black, a slow drift of thin smoke.
 //   Scope    the nave: strands hang between two slender pillars, organ pipes of frequency behind, a hit lights the smoke.
 //   Stem     a card as a gothic window: frame, pointed arch, tracery, glass that lights from behind as it sounds, name
-//            in Grenze Gotisch, the instrument's own drawing, the 18-step meter.
+//            in the plain face, the instrument's own drawing, the 18-step meter.
 //   Timeline the scene bars with small pointed marks between them and a candle-flame playhead that wavers with loudness.
 // Nothing here sends a message to the app.
 import { S, audio, clamp, clamp01, rgbOf, rgba, lighten, mixRgb, pad2, sceneAt, reducedMotion, INSTRUMENTS, INSTRUMENT_NAMES, INST_TABLE, P, glassOf, livePos, MAXI, SLOTS } from './state.js'
@@ -359,7 +359,7 @@ function drawGround(view, now) {
   const gx = W * (0.5 + 0.04 * Math.sin(t * 0.17 + 0.6) + 0.026 * Math.sin(t * 0.31 + 2.2) + 0.014 * Math.sin(t * 0.47 + 4.0))
   const strength = 0.34 + 0.055 * Math.sin(t * 0.43 + 1.1) + 0.03 * Math.sin(t * 0.71 + 0.3) + 0.015 * Math.sin(t * 1.13 + 2.6)
   const rad = Math.min(W * 0.62, H * 0.98, 860) * (1 + 0.035 * Math.sin(t * 0.23 + 0.4))
-  const ox = mixRgb(rgbOf(P.oxblood), rgbOf(P.blood), 0.32)
+  const ox = mixRgb(rgbOf(P.glow), rgbOf(P.accent), 0.32)
   ctx.save()
   ctx.translate(gx, H * 1.0)
   ctx.scale(1.9, 0.66)
@@ -517,7 +517,7 @@ function drawStrand(ctx, i, x0, x1, gridTop, gridBottom, now, calm) {
     const p = clamp01((now - m.flashAt) / 420)
     const at = m.flashPos + (1.02 - m.flashPos) * p
     const bright = Math.pow(1 - p, 1.1)
-    const candle = rgbOf(P.candle)
+    const candle = rgbOf(P.accent)
     ribbon(ctx, at - 0.11, at + 0.11, 3.4, 2.6)
     ctx.fillStyle = rgba(candle, 0.3 * bright)
     ctx.fill()
@@ -571,7 +571,7 @@ function drawScope(view, dt, now) {
   const sceneName = info ? info.name : 'No score'
   const rightText = `ACTIVE STEMS: ${pad2(active)}/${pad2(INSTRUMENTS.length)}  ·  STEREO 48 kHz`
 
-  // Badge: "01 // First Light", the number in the mono and the scene's name in Grenze Gotisch.
+  // Badge: "01 // First Light", the number in the mono and the scene's name in the plain face.
   const numText = `${pad2(idx + 1)} //`
   const bFont = narrow ? 10 : 11.5
   ctx.textBaseline = 'middle'
@@ -682,9 +682,9 @@ function drawScope(view, dt, now) {
     if (age >= 0 && age < 520) {
       const d = Math.pow(1 - age / 520, 1.3)
       const hg = ctx.createRadialGradient(W * 0.5, (gridTop + gridBottom) / 2, 0, W * 0.5, (gridTop + gridBottom) / 2, Math.max(W * 0.36, 240))
-      hg.addColorStop(0, rgba(rgbOf(P.candle), 0.075 * d))
-      hg.addColorStop(0.6, rgba(rgbOf(P.candle), 0.035 * d))
-      hg.addColorStop(1, rgba(rgbOf(P.candle), 0))
+      hg.addColorStop(0, rgba(rgbOf(P.accent), 0.075 * d))
+      hg.addColorStop(0.6, rgba(rgbOf(P.accent), 0.035 * d))
+      hg.addColorStop(1, rgba(rgbOf(P.accent), 0))
       ctx.fillStyle = hg
       ctx.fillRect(gx0, gridTop, gx1 - gx0, gridH)
     }
@@ -852,7 +852,7 @@ function drawStem(view, dt, now) {
   ctx.lineWidth = 1
   ctx.stroke()
 
-  // Beside the window: the name in Grenze Gotisch (as written), the words in Inter, a cut gem, and the meter.
+  // Beside the window: the name in the plain face (as written), the words in Inter, a cut gem, and the meter.
   const tx0 = wx1 + (compact ? 7 : 9), tx1 = W - pad
   const tw = tx1 - tx0
   const nameSize = compact ? 14.6 : 17.5
@@ -862,7 +862,7 @@ function drawStem(view, dt, now) {
   ctx.textBaseline = 'alphabetic'
   ctx.textAlign = 'left'
   ctx.fillStyle = rgba(mixRgb(ash, bone, clamp01(k * 1.35)), 1)
-  // The name in Grenze Gotisch, made a little smaller if it must be so that no instrument name is cut.
+  // The name in the plain face, made a little smaller if it must be so that no instrument name is cut.
   let fs = nameSize
   ctx.font = `700 ${fs}px ${displayFont()}`
   spacing(ctx, 0.1)
@@ -972,7 +972,7 @@ function drawTimeline(view, dt, now) {
   ctx.clearRect(0, 0, W, H)
   const p = S.piece
   const calm = reducedMotion()
-  const bone = rgbOf(P.bone), ash = rgbOf(P.ash), leadHi = rgbOf(P.leadHi), candle = rgbOf(P.candle)
+  const bone = rgbOf(P.bone), ash = rgbOf(P.ash), leadHi = rgbOf(P.leadHi), candle = rgbOf(P.accent)
   // The strip is transparent: the panel's ground shows through around the bars.
   const loud = loudness()
   view.loud = calm ? 0 : (view.loud || 0) + (loud - (view.loud || 0)) * Math.min(1, dt * (loud > (view.loud || 0) ? 14 : 3.2))
@@ -1055,7 +1055,7 @@ function drawTimeline(view, dt, now) {
   const fg = ctx.createLinearGradient(px, by - fh, px, by + 2)
   fg.addColorStop(0, rgba(mixRgb(candle, bone, 0.55), 0.98))
   fg.addColorStop(0.55, rgba(candle, 0.98))
-  fg.addColorStop(1, rgba(mixRgb(candle, rgbOf(P.oxblood), 0.35), 0.95))
+  fg.addColorStop(1, rgba(mixRgb(candle, rgbOf(P.glow), 0.35), 0.95))
   ctx.fillStyle = fg
   ctx.fill()
   // dark core low in the flame
@@ -1157,7 +1157,7 @@ function drawStrandLarge(view, dt, now) {
   ctx.fill()
   if (m.flashAt >= 0 && !calm) {
     const p = clamp01((now - m.flashAt) / 420), at = m.flashPos + (1.02 - m.flashPos) * p, bright = Math.pow(1 - p, 1.1)
-    const candle = rgbOf(P.candle)
+    const candle = rgbOf(P.accent)
     ribbon(ctx, at - 0.11, at + 0.11, 4.2, 4.0)
     ctx.fillStyle = rgba(candle, 0.28 * bright)
     ctx.fill()
@@ -1379,7 +1379,7 @@ function drawSound(view, now) {
     }
     if (on) {
       const px = wx0 + 6 + prog * (winW - 12)
-      ctx.fillStyle = rgba(rgbOf(P.candle), 0.9)
+      ctx.fillStyle = rgba(rgbOf(P.accent), 0.9)
       ctx.fillRect(px - 0.6, top, 1.2, base - top)
     }
   } else {
@@ -1405,7 +1405,7 @@ function drawSound(view, now) {
   ctx.strokeStyle = rgba(mixRgb(leadHi, c, 0.42 * k), 0.86)
   ctx.lineWidth = 1
   ctx.stroke()
-  // The name in Grenze Gotisch (up to two lines), and the key cap at the right, lit in the set's glass while it plays.
+  // The name in the plain face (up to two lines), and the key cap at the right, lit in the set's glass while it plays.
   const tx0 = wx1 + 9, tw = W - pad - tx0
   if (tw > 20) {
     ctx.textBaseline = 'alphabetic'
@@ -1570,7 +1570,7 @@ function drawRoll(v) {
   const L = rollLayout(v)
   v.geom = L
   const c = rgbOf(v.color)
-  const panel = rgbOf(P.panelDeep), lead = rgbOf(P.lead), leadHi = rgbOf(P.leadHi), bone = rgbOf(P.bone), ash = rgbOf(P.ash), candle = rgbOf(P.candle)
+  const panel = rgbOf(P.panelDeep), lead = rgbOf(P.lead), leadHi = rgbOf(P.leadHi), bone = rgbOf(P.bone), ash = rgbOf(P.ash), candle = rgbOf(P.accent)
   ctx.fillStyle = rgba(panel, 0.97)
   ctx.fillRect(0, 0, W, H)
   // pitch rows and the key strip on the left
@@ -2056,7 +2056,7 @@ function drawWave(v) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
   ctx.globalCompositeOperation = 'source-over'
   ctx.clearRect(0, 0, W, H)
-  const panel = rgbOf(P.panelDeep), leadHi = rgbOf(P.leadHi), ash = rgbOf(P.ash), candle = rgbOf(P.candle), bone = rgbOf(P.bone), c = rgbOf(v.color || P.glass[0])
+  const panel = rgbOf(P.panelDeep), leadHi = rgbOf(P.leadHi), ash = rgbOf(P.ash), candle = rgbOf(P.accent), bone = rgbOf(P.bone), c = rgbOf(v.color || P.glass[0])
   ctx.fillStyle = rgba(panel, 0.96); ctx.fillRect(0, 0, W, H)
   const take = S.capture.take
   const pad = 10, mid = H / 2, half = H / 2 - 12

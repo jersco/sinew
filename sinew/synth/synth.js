@@ -105,6 +105,9 @@ function readPiece(text) {
       if (!p || typeof p !== 'object') continue
       if (p.instrument === 'captured') {
         // An instrument learned from a sound: its body travels inside the score, and Capture renders it.
+        if (caps.length >= MAXI - INSTRUMENTS.length) {
+          throw new Error('This score has too many captured parts: the audio graph has ' + MAXI + ' places and only ' + (MAXI - INSTRUMENTS.length) + ' of them are left for captured parts.')
+        }
         const slot = INSTRUMENTS.length + caps.length
         const body = p.body && typeof p.body === 'object' ? p.body : {}
         const homeN = Number(p.home)
@@ -540,12 +543,14 @@ function tick() {
 
 function audioBufferOf(key, data) {
   const a = audio()
-  let buf = S.audioBuffers.get(key)
+  // Keys beginning with 'live' are new each time and are never reused, so they are not kept in the map.
+  const live = typeof key === 'string' && key.startsWith('live')
+  let buf = live ? null : S.audioBuffers.get(key)
   if (!buf) {
     buf = a.ctx.createBuffer(2, data.frames, SR)
     buf.copyToChannel(data.left, 0)
     buf.copyToChannel(data.right, 1)
-    S.audioBuffers.set(key, buf)
+    if (!live) S.audioBuffers.set(key, buf)
   }
   return buf
 }
@@ -2314,6 +2319,7 @@ function installCaptureBuffer(cap, info, entry, streaming) {
 /** A control of a learned instrument changed: the `change` JSON replaces the part's change, the part is rendered
  *  again with it, swapped in live while playing, and the score text keeps the change. */
 async function captureControl({ slot, change }) {
+  const piece = S.piece
   const sl = Math.round(Number(slot))
   const cap = capBySlot(sl)
   if (!cap) return
@@ -2334,6 +2340,7 @@ async function captureControl({ slot, change }) {
   try {
     const res = await runJob('capPart', { body: cap.bodyText, notes: cap.notesJson, change: cap.changeJson })
     S.capture.ctlLate--
+    if (S.piece !== piece) return
     if (seq !== S.capture.ctlSeq) return
     if (!res.frames || !S.piece) return
     const info = S.piece.scenes[cap.scene]
@@ -2359,6 +2366,7 @@ async function captureControl({ slot, change }) {
 /** A learned instrument's note switch or home note changed: write `home` and `has_note` beside its body in the
  *  score, rebuild its notes with the new transposition, render and swap the part in live (and keep its loop raw). */
 async function captureHome({ slot, home, hasNote }) {
+  const piece = S.piece
   const sl = Math.round(Number(slot))
   const cap = capBySlot(sl)
   if (!cap) return
@@ -2384,6 +2392,7 @@ async function captureHome({ slot, home, hasNote }) {
   const seq = (S.capture.ctlSeq = (S.capture.ctlSeq || 0) + 1)
   try {
     const res = await runJob('capPart', { body: cap.bodyText, notes: cap.notesJson, change: cap.changeJson })
+    if (S.piece !== piece) return
     if (seq !== S.capture.ctlSeq) return
     if (!res.frames || !S.piece) return
     const info = S.piece.scenes[cap.scene]

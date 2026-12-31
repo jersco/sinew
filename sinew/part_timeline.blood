@@ -1,4 +1,4 @@
-/// The scenes along the bottom, each as wide as it lasts. Their names are set in Grenze Gotisch, written as they come,
+/// The scenes along the bottom, each as wide as it lasts. Their names are set in the plain face, written as they come,
 /// and each name is a pressable that seeks to the scene's start. The bars, their pointed marks and the candle-flame
 /// playhead are drawn by the synth's `Timeline` view; tapping the strip or dragging anywhere on the panel scrubs.
 namespace sinew
@@ -59,7 +59,18 @@ pub fn timeline_panel(s: App, mut v: ui.View<Msg>, e: vein.Env, h: f32, full_w: 
             }
             v.spacer("g1", .Fill, .Fixed(4.0))
             // The strip lies over the page (so its clicks reach this panel's tap and drag) and paints only the bars and flame.
-            native.show(mut v, "timeline", synth.View.Timeline, .Fill, .Fixed(strip_h), 0.0, { ev => .Some(.Heard(ev)) }, true)
+            // In a build with no synth plugin, the bars are drawn here instead, in the scenes' colours.
+            if s.local {
+                v.row("strip", ui.Box { w: .Fill, h: .Fixed(strip_h), gap: bar_gap }) { mut v =>
+                    for i in 0..n {
+                        let sc = s.meta.scenes[i].clone()
+                        let seg = v.style(ui.Style { bg: .Some(scene_color(sc, if i == now { 0.95 } else { 0.45 })), pad: ui.Insets.zero() })
+                        v.rect("seg$i", ui.Box { w: .Fixed(usable * share(sc.dur, total)), h: .Fill, style: seg })
+                    }
+                }
+            } else {
+                native.show(mut v, "timeline", synth.View.Timeline, .Fill, .Fixed(strip_h), 0.0, { ev => .Some(.Heard(ev)) }, true)
+            }
             v.spacer("g2", .Fill, .Fixed(5.0))
             v.row("foot", ui.Box { w: .Fill, h: .Fixed(footer_h), align: .Center, gap: 8.0 }) { mut v =>
                 let sc = s.scene_now()
@@ -68,7 +79,7 @@ pub fn timeline_panel(s: App, mut v: ui.View<Msg>, e: vein.Env, h: f32, full_w: 
                 display1(mut v, e, "scene", sc.name.clone(), if narrow { 13.0 } else { 15.0 }, scene_color(sc, 0.98), 0.1)
                 vein.spacer(mut v)
                 if s.notice != "" {
-                    mono1(mut v, e, "notice", s.notice.clone(), if narrow { 8.0 } else { 9.5 }, ui.FACE_MEDIUM, rgb(CANDLE), 0.5)
+                    mono1(mut v, e, "notice", s.notice.clone(), if narrow { 8.0 } else { 9.5 }, ui.FACE_MEDIUM, rgb(RED), 0.5)
                 } else if !narrow {
                     mono1(mut v, e, "about", "${std.text.upper(s.meta.title.clone())}  ·  PHYSICAL MODELS ONLY  ·  ZERO SAMPLES", 9.5, ui.FACE_MEDIUM, rgb(ASH_DIM), 0.7)
                 }

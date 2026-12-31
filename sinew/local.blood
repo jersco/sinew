@@ -1,0 +1,564 @@
+/// The built-in synth, for a build with no synth plugin (a Mac app): the web synth renders in workers and plays
+/// through Web Audio, which a native build has no counterpart for, so here the engine's own parts are rendered a
+/// piece at a time between frames — the drawing thread never waits for a whole song — and the mix is played by
+/// Vein's `player` plugin, on its own audio thread. Learned instruments, recording, the song view's edits and
+/// export stay with the web synth; here they answer unavailable and the desk says so.
+namespace sinew
+
+/// One panel control moved on the Mac synth, kept by instrument until another score is loaded.
+pub struct LocCtl {
+    pub inst: u64 = 0
+    pub k: u64 = 0
+    pub value: f32 = 0.5
+}
+
+/// One note waiting to be heard on the panel's keys, rendered and played in its turn.
+pub struct LocNote {
+    pub inst: u64 = 0
+    pub midi: f64 = 60.0
+    pub vel: f64 = 0.7
+    pub secs: f64 = 2.0
+    pub a: f32 = 0.5
+    pub b: f32 = 0.5
+    pub c: f32 = 0.5
+}
+
+/// The synth plugin is missing in this build: from here the score is rendered locally, in pieces.
+pub fn App.local_start(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    if s.local { return }
+    s.local = true
+    // The sounds manifest as a file, instead of through the plugin: the Sounds page lists what ships.
+    let _ = files.read_text(mut cmds, "asset:sounds/manifest.json")
+    if s.applying {
+        s.local_accept(mut cmds)
+        return
+    }
+    s.local_begin(1u8, -1, s.want_play, 0.0, mut cmds)
+}
+
+/// A score load the plugin could not take is taken here: checked by the engine, put in play, and rendered. A
+/// refusal lands in the editor as its error, with the undo step the apply took back, exactly as a refused load does.
+pub fn App.local_accept(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    let text = s.pending_score.clone()
+    s.pending_score = ""
+    let rplay = s.resume_play
+    let rpanel = s.resume_panel
+    let redit = s.resume_editor
+    let rpos = s.resume_pos
+    let rctl = s.resume_controls
+    s.applying = false
+    s.resume_play = false
+    s.resume_panel = -1
+    s.resume_editor = false
+    s.resume_loop = -1
+    s.resume_pos = 0.0
+    let bytes = std.bytes.of_str(text.clone())
+    let r = try engine.read(bytes)
+    match r {
+        .Err(e) => {
+            // A refused score takes back a failed add too, and nothing pending is left for the next load.
+            let add_failed = s.add_pending || s.pending_cap_panel
+            s.add_pending = false
+            s.pending_cap_panel = false
+            s.pending_notice = ""
+            s.opened_name = ""
+            if s.editor_open {
+                s.draft_error = e.message.clone()
+                let _snap = s.undo.pop() catch { NotFound {} => Snap {} }
+                let _ = _snap
+            } else {
+                if add_failed {
+                    let _snap = s.undo.pop() catch { NotFound {} => Snap {} }
+                    let _ = _snap
+                }
+                s.notice = e.message.clone()
+            }
+        },
+        .Ok(_) => {
+            s.use_score(text.clone())
+            s.kept.score = s.score.clone()
+            s.kept.draft = if redit { s.draft.clone() } else { "" }
+            // The moved controls belonged to the score just replaced, and this load supersedes any pending change.
+            s.loc_ctl = []
+            s.loc_again = false
+            s.dirty = true
+            s.editor_open = redit
+            s.panel = -1
+            s.recording = false
+            s.rec_count = 0u64
+            s.lit_note = -1
+            s.loop_scene = -1
+            s.playing = false
+            s.pos = 0.0
+            s.controls = [0.5f32, 0.5f32, 0.5f32]
+            s.notice = if s.pending_notice != "" { s.pending_notice.clone() } else if s.opened_name != "" { "Opened ${s.opened_name}" } else { "Score applied" }
+            s.pending_notice = ""
+            s.opened_name = ""
+            s.run = 0u8
+            if rpanel >= 0 && rpanel < COUNT.to_i64() {
+                s.panel = rpanel
+                s.controls = rctl
+                s.key_base = inst_mid_base(rpanel.to_u64())
+            }
+            s.local_begin(1u8, -1, rplay, rpos, mut cmds)
+        },
+    }
+}
+
+/// Starts a render, piece by piece: job 1 the whole mix, job 2 one scene's seamless loop. The mix that is playing
+/// stops while its replacement renders; `resume` at `pos` brings it back. Levels, mute and solo are read as each
+/// piece is added, so a change mid-render is already in what is left of it.
+pub fn App.local_begin(mut s: App, job: u8, loop_scene: i64, resume: bool, pos: f64, mut cmds: ui.Cmds<Msg>) {
+    let score = match (try engine.read(std.bytes.of_str(s.score.clone()))).ok() {
+        .Some(v) => v,
+        .None => {
+            s.error = "The score in play could not be read here".clone()
+            s.status = "failed"
+            return
+        },
+    }
+    // Panel controls moved since this score was loaded go over its parts now, at the moment the render begins.
+    local_apply_ctl(mut score, s.loc_ctl.clone())
+    if s.loc_started && s.player_id != 0u64 {
+        player.cancel(mut cmds, s.player_id)
+        s.player_id = 0u64
+        s.loc_started = false
+    }
+    s.playing = false
+    let queue: Vec<(u64, u64)> = []
+    let starts: Vec<u64> = []
+    let acc: u64 = 0
+    // The furthest frame any queued part reaches, tail included: the mix is at least the scenes' own
+    // length, and longer where the last notes ring on past it, as the web synth's mix is.
+    let end: u64 = 0
+    for si in 0..score.scenes.len() {
+        starts.push(acc)
+        if job == 2u8 && loop_scene >= 0 && si == loop_scene.to_u64() {
+            for inst in 0..engine.instruments.COUNT {
+                if engine.part_frames(score.clone(), si, inst) > 0 { queue.push((si, inst)) }
+            }
+        } else if job == 1u8 {
+            for inst in 0..engine.instruments.COUNT {
+                let pf = engine.part_frames(score.clone(), si, inst)
+                if pf > 0 {
+                    queue.push((si, inst))
+                    if acc + pf > end { end = acc + pf }
+                }
+            }
+        }
+        acc += score.scenes[si].frames()
+    }
+    let frames = if job == 2u8 && loop_scene >= 0 && loop_scene.to_u64() < score.scenes.len() {
+        score.scenes[loop_scene.to_u64()].frames()
+    } else if acc > end {
+        acc
+    } else {
+        end
+    }
+    s.loc_score = .Some(score)
+    s.loc_queue = queue.clone()
+    s.loc_starts = starts
+    s.loc_at = 0u64
+    s.loc_done = 0u64
+    s.loc_total = queue.len()
+    s.loc_frames = frames
+    s.loc_mix_l = Vec.filled(frames, 0.0)
+    s.loc_mix_r = Vec.filled(frames, 0.0)
+    if job == 1u8 { s.wave = [] }
+    s.loc_job = job
+    s.loc_loop = if job == 2u8 { loop_scene } else { -1 }
+    s.loc_resume = resume
+    s.loc_pos = pos
+    s.status = "loading"
+    s.error = ""
+    s.render_done = 0
+    s.render_total = queue.len().to_i64()
+    if queue.len() == 0u64 {
+        s.loc_finish(mut cmds)
+        return
+    }
+    cmds.after(std.time.millis(16i64), Msg.LocalTick)
+}
+
+/// One tick of the render: one queued part added to the mix, then the next tick asked for. Rendering between
+/// frames keeps the desk drawing; the clock in the header counts the pieces as they land.
+pub fn App.local_step(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    if s.loc_job == 0u8 {
+        s.local_note_step(mut cmds)
+        return
+    }
+    if s.loc_job == 3u8 { return }
+    let score = match s.loc_score.clone() {
+        .Some(v) => v,
+        .None => { s.loc_job = 0u8; s.local_after_render(mut cmds); return },
+    }
+    if s.loc_at >= s.loc_queue.len() {
+        s.loc_finish(mut cmds)
+        return
+    }
+    let (scene, inst) = s.loc_queue[s.loc_at].clone()
+    s.loc_at += 1u64
+    let i = inst
+    s.ensure_levels()
+    let level = if i < s.levels.len() { s.levels[i] } else { 1.0f32 }
+    let audible = level > 0.0 && !bit_on(s.muted, i) && (s.soloed == 0u64 || bit_on(s.soloed, i))
+    if audible {
+        let part = if s.loc_job == 2u8 { engine.raw_loop(score.clone(), scene, inst) } else { engine.render_part(score.clone(), scene, inst) }
+        let base = if s.loc_job == 2u8 { 0u64 } else if scene < s.loc_starts.len() { s.loc_starts[scene] } else { 0u64 }
+        let room = s.loc_frames.saturating_sub(base)
+        let n = std.num.min<u64>(part.frames(), room)
+        for k in 0..n {
+            s.loc_mix_l[base + k] += part.left[k] * level
+            s.loc_mix_r[base + k] += part.right[k] * level
+        }
+        if s.loc_job == 1u8 { s.wave_take(base, n) }
+    }
+    s.loc_done += 1u64
+    s.render_done = s.loc_done.to_i64()
+    s.render_total = s.loc_total.to_i64()
+    if s.loc_at < s.loc_queue.len() {
+        cmds.after(std.time.millis(16i64), Msg.LocalTick)
+    } else {
+        s.loc_finish(mut cmds)
+    }
+}
+
+/// The mix is whole: one gain for it (its peak to at most 0.89, as the engine's own mixes), the WAV written as a
+/// file, and the player asked for it when the file lands.
+pub fn App.loc_finish(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    let peak: f32 = 0.0
+    for i in 0..s.loc_mix_l.len() {
+        let a = s.loc_mix_l[i].abs()
+        if a > peak { peak = a }
+        let b = s.loc_mix_r[i].abs()
+        if b > peak { peak = b }
+    }
+    let g = if peak > engine.PEAK_LIMIT { engine.PEAK_LIMIT / peak } else { 1.0f32 }
+    if g != 1.0f32 {
+        for i in 0..s.loc_mix_l.len() {
+            s.loc_mix_l[i] *= g
+            s.loc_mix_r[i] *= g
+        }
+    }
+    s.loc_path = if s.loc_job == 2u8 { "tmp:local_loop.wav".clone() } else { "tmp:local_mix.wav".clone() }
+    let stereo = engine.Stereo { left: s.loc_mix_l.clone(), right: s.loc_mix_r.clone() }
+    let wav = if s.loc_job == 2u8 { engine.wav_loop(stereo) } else { engine.wav(stereo) }
+    s.loc_job = 3u8
+    let _ = files.write(mut cmds, s.loc_path.clone(), wav)
+}
+
+/// A file the local synth wrote is on the device: a mix starts (or resumes) in the player, a note is played.
+pub fn App.local_wrote(mut s: App, path: str, mut cmds: ui.Cmds<Msg>) {
+    if path == s.loc_path && s.loc_job == 3u8 {
+        s.loc_job = 0u8
+        s.status = "ready"
+        s.error = ""
+        let is_loop = s.loc_loop >= 0
+        let file_secs = s.loc_frames.to_f64() / 48000.0
+        if !is_loop {
+            // The mix file's length is the song's length, tail included. A loop file is only its scene, so
+            // while it loops the song's length and the playhead stay in song time.
+            s.total = file_secs
+            if s.pos > s.total { s.pos = s.total }
+        }
+        let from = if is_loop {
+            let start = if s.loc_loop.to_u64() < s.meta.scenes.len() { s.meta.scenes[s.loc_loop.to_u64()].start } else { 0.0 }
+            // The player counts inside the loop file, from the scene's start.
+            if s.loc_resume { std.num.clamp<f64>(s.loc_pos - start, 0.0, file_secs) } else { 0.0 }
+        } else if s.loc_resume {
+            std.num.min<f64>(std.num.max<f64>(s.loc_pos, 0.0), s.total)
+        } else if s.want_play {
+            if s.loop_scene < 0 && s.pos >= s.total - 0.02 { 0.0 } else { s.pos }
+        } else {
+            s.pos
+        }
+        let track = player.Track { source: path.clone(), title: s.meta.title.clone(), from, loops: s.loc_loop >= 0 }
+        s.player_id = player.play(mut cmds, track)
+        s.loc_started = true
+        s.playing = s.loc_resume || s.want_play
+        if !s.playing { player.pause(mut cmds, s.player_id) }
+        s.want_play = false
+        s.loc_resume = false
+        s.local_after_render(mut cmds)
+        return
+    }
+    if path == "tmp:local_note.wav" {
+        let _ = sound.play(mut cmds, path.clone(), 1.0)
+    }
+}
+
+/// Files answering the local synth: a written mix or note, the sounds manifest, or a failure to say plainly.
+pub fn App.local_files(mut s: App, ev: files.Event, mut cmds: ui.Cmds<Msg>) {
+    match ev {
+        .Done(path) => s.local_wrote(path.clone(), mut cmds),
+        .Text { path, text } => {
+            if path.ends_with("manifest.json") { s.hear_sounds(text.clone()) }
+        },
+        .Failed(err) => {
+            if s.local {
+                s.notice = err.words.clone()
+                if s.loc_job == 3u8 { s.loc_job = 0u8; s.status = if s.total > 0.0 { "ready" } else { "failed" }; s.local_after_render(mut cmds) }
+            }
+        },
+        .Data { .. } | .Names { .. } | .Info(_) | .Picked(_) => (),
+    }
+}
+
+/// How often the playhead moves while the song plays, in milliseconds.
+const ROLL_MS: i64 = 50i64
+
+/// Moves the playhead on by the time between two of these; the player's own word sets it right twice a second.
+pub fn App.play_tick(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    if !s.playing || !s.local { s.loc_rolls = false; return }
+    let end = if s.loc_loop >= 0 && s.loc_loop.to_u64() < s.meta.scenes.len() { s.meta.scenes[s.loc_loop.to_u64()].start + s.meta.scenes[s.loc_loop.to_u64()].dur } else { s.total }
+    s.pos = std.num.min<f64>(s.pos + ROLL_MS.to_f64() / 1000.0, std.num.max<f64>(end, s.pos))
+    cmds.after(std.time.millis(ROLL_MS), Msg.PlayTick)
+}
+
+/// The player answering: where the playhead is (inside a loop, from the scene's start, as the desk draws it),
+/// the end of the piece, or a failure.
+pub fn App.local_player(mut s: App, ev: player.Event, mut cmds: ui.Cmds<Msg>) {
+    match ev {
+        .At { seconds, .. } => {
+            let start = if s.loc_loop < 0 { 0.0 } else if s.loc_loop.to_u64() < s.meta.scenes.len() { s.meta.scenes[s.loc_loop.to_u64()].start } else { 0.0 }
+            let at = start + seconds
+            // A hair ahead of the player is no reason to jump back.
+            if !(s.loc_rolls && s.pos > at && s.pos - at < 0.2) { s.pos = at }
+            if s.playing && !s.loc_rolls {
+                s.loc_rolls = true
+                cmds.after(std.time.millis(ROLL_MS), Msg.PlayTick)
+            }
+        },
+        .Ended => {
+            s.playing = false
+            s.loc_started = false
+            s.player_id = 0u64
+        },
+        .Failed(err) => {
+            if s.local {
+                s.notice = err.words.clone()
+                // Nothing is playing any more: the desk must not show Pause over a silent playhead.
+                s.playing = false
+                s.loc_rolls = false
+                s.loc_started = false
+                s.player_id = 0u64
+            }
+        },
+        .Next | .Previous => (),
+    }
+}
+
+/// Play becomes pause and pause becomes play, in the player. Before the first render lands, the play is remembered.
+pub fn App.local_toggle_play(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    if s.status != "ready" && s.loc_job == 0u8 {
+        s.want_play = !s.want_play
+        s.notice = if s.want_play { "Will start when the score is ready" } else { "" }
+        return
+    }
+    if s.loc_job != 0u8 {
+        s.want_play = !s.want_play
+        return
+    }
+    if s.playing {
+        if s.loc_started && s.player_id != 0u64 { player.pause(mut cmds, s.player_id) }
+        s.playing = false
+        return
+    }
+    if s.loc_path == "" { return }
+    if s.loc_loop < 0 && s.pos >= s.total - 0.02 {
+        s.pos = 0.0
+        // A player that waits at the end is sent back too, or it would end again at once.
+        if s.loc_started && s.player_id != 0u64 { player.seek(mut cmds, s.player_id, 0.0) }
+    }
+    if s.loc_started && s.player_id != 0u64 {
+        player.resume(mut cmds, s.player_id)
+    } else {
+        // The player counts inside the loop file, so a looping play starts from the place inside its scene.
+        let from = if s.loc_loop >= 0 {
+            let start = if s.loc_loop.to_u64() < s.meta.scenes.len() { s.meta.scenes[s.loc_loop.to_u64()].start } else { 0.0 }
+            std.num.max<f64>(s.pos - start, 0.0)
+        } else {
+            s.pos
+        }
+        let track = player.Track { source: s.loc_path.clone(), title: s.meta.title.clone(), from, loops: s.loc_loop >= 0 }
+        s.player_id = player.play(mut cmds, track)
+        s.loc_started = true
+    }
+    s.playing = true
+}
+
+/// A seek in the player: inside a loop, by the scene's own count; leaving the loop re-renders the mix from there.
+pub fn App.local_seek(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    if s.loc_loop >= 0 && s.loop_scene < 0 {
+        let was = s.playing
+        s.loc_loop = -1
+        s.local_begin(1u8, -1, was, s.pos, mut cmds)
+        return
+    }
+    // A render under way goes on from the place asked for last.
+    if s.loc_job != 0u8 { s.loc_pos = s.pos }
+    if !s.loc_started || s.player_id == 0u64 { return }
+    let at = if s.loc_loop >= 0 {
+        let start = if s.loc_loop.to_u64() < s.meta.scenes.len() { s.meta.scenes[s.loc_loop.to_u64()].start } else { 0.0 }
+        std.num.max<f64>(s.pos - start, 0.0)
+    } else {
+        s.pos
+    }
+    player.seek(mut cmds, s.player_id, at)
+}
+
+/// Loop the scene under the playhead, or stop looping: the loop's own file is rendered, as the mix is.
+pub fn App.local_toggle_loop(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    if s.loop_scene >= 0 {
+        s.loop_scene = -1
+        s.loc_loop = -1
+        s.notice = "Loop off"
+        if s.loc_started {
+            s.local_begin(1u8, -1, s.playing, s.pos, mut cmds)
+        }
+        return
+    }
+    if s.meta.scenes.len() == 0u64 { return }
+    let scene = s.scene_index()
+    s.loop_scene = scene.to_i64()
+    s.notice = "Looping ${s.meta.scenes[scene].name}"
+    let start = s.meta.scenes[scene].start
+    s.local_begin(2u8, scene.to_i64(), s.playing, start, mut cmds)
+}
+
+/// Queue a note for the panel's keys: rendered in its turn between frames, written, and played.
+pub fn App.local_note(mut s: App, inst: u64, midi: f64, vel: f64, secs: f64, a: f32, b: f32, c: f32, mut cmds: ui.Cmds<Msg>) {
+    let was_empty = s.loc_notes.len() == 0u64
+    s.loc_notes.push(LocNote { inst, midi, vel, secs, a, b, c })
+    if was_empty && s.loc_job == 0u8 {
+        cmds.after(std.time.millis(16i64), Msg.LocalTick)
+    }
+}
+
+/// Plays sound `i` of the Sounds page from the file that ships with the app: its WAV, which every Mac reads.
+pub fn App.local_sound(mut s: App, i: u64, mut cmds: ui.Cmds<Msg>) {
+    let dry = s.is_dry(i)
+    let file = if dry { s.sounds[i].dry[0].clone() } else if s.sounds[i].files.len() > 0u64 { s.sounds[i].files[0].clone() } else { return }
+    let stem = if file.ends_with(".ogg") { file[0..file.len() - 4u64].clone() } else { return }
+    let _ = sound.play(mut cmds, "asset:sounds/$stem.wav", 1.0)
+}
+
+/// One tick spent on a queued note instead of a render: the note is rendered, written, and played when it lands.
+pub fn App.local_note_step(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    if s.loc_notes.len() == 0u64 { return }
+    let note = s.loc_notes[0].clone()
+    let _gone = s.loc_notes.remove(0u64) catch { _ => LocNote {} }
+    let wav = local_note_wav(note.clone())
+    let _ = files.write(mut cmds, "tmp:local_note.wav", wav)
+    if s.loc_notes.len() > 0u64 {
+        cmds.after(std.time.millis(16i64), Msg.LocalTick)
+    }
+}
+
+/// One note of one instrument, rendered as the command line renders it.
+pub fn local_note_wav(note: LocNote) -> Vec<u8> {
+    let inst = note.inst
+    let midif = note.midi.to_f32()
+    let velf = note.vel.to_f32()
+    let lf0 = (note.secs * 48000.0).round().to_u64()
+    let lf = if lf0 < 1 { 1 } else { lf0 }
+    let total = engine.model.note_frames(inst, midif, velf, lf, note.a, note.b, note.c)
+    let cap = 8 * 48000 + lf
+    let frames = if total > cap { cap } else if total < 1 { 1 } else { total }
+    let l: Vec<f32> = Vec.filled(frames, 0.0)
+    let r: Vec<f32> = Vec.filled(frames, 0.0)
+    let nc = engine.instruments.control_count(inst)
+    let lines: Vec<Vec<engine.Point>> = []
+    for k in 0..nc {
+        let val = if k == 0u64 { note.a } else if k == 1u64 { note.b } else { note.c }
+        let line: Vec<engine.Point> = []
+        line.push(engine.Point { beat: 0.0, value: val })
+        lines.push(line)
+    }
+    let notes: Vec<engine.Note> = []
+    notes.push(engine.Note { beat: 0.0, len: note.secs.to_f32() * 2.0, midi: midif, vel: velf })
+    let part = engine.Part { instrument: inst, gain: 1.0, pan: 0.0, dirt: 0.0, controls: lines, notes }
+    let seed = engine.mathx.mix64(inst + 0x51ed)
+    seed = engine.mathx.mix64(seed ^ (midif * 4096.0).to_u64())
+    seed = engine.mathx.mix64(seed ^ (velf * 65536.0).to_u64())
+    seed = engine.mathx.mix64(seed ^ (note.a * 256.0).to_u64() ^ ((note.b * 256.0).to_u64() << 17) ^ ((note.c * 256.0).to_u64() << 33))
+    let dl = l.view_of_mut()
+    let dr = r.view_of_mut()
+    engine.model.add_note(inst, mut dl, mut dr, 0, midif, velf, lf, engine.Tempo.constant(120.0), part, seed, 1.0, 0.0)
+    engine.model.apply_body(inst, mut dl, mut dr, frames)
+    engine.wav(engine.Stereo { left: l, right: r })
+}
+
+/// A level, mute, solo or control changed while the local synth plays: render the mix again from where it is.
+/// A render already under way reads levels, mute and solo as it goes, but the parts it has passed keep the old
+/// values, so the change is remembered and rendered once more when that render is over.
+pub fn App.local_changed(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    if !s.local { return }
+    if s.loc_job != 0u8 {
+        s.loc_again = true
+        return
+    }
+    if s.loc_loop >= 0 {
+        s.local_begin(2u8, s.loc_loop, s.playing, s.pos, mut cmds)
+    } else if s.loc_started || s.loc_path != "" {
+        // After the player ended (or failed) nothing is started, but the next play must hear the change, so
+        // the mix is rendered again now, paused at the playhead and ready to play.
+        s.local_begin(1u8, -1, s.playing, s.pos, mut cmds)
+    }
+}
+
+/// A render is over, by success or by failure: a change remembered while it ran renders once more (once,
+/// however many changes came in), and notes pressed on the keys while it ran are taken up again.
+pub fn App.local_after_render(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    if s.loc_again {
+        s.loc_again = false
+        s.local_changed(mut cmds)
+        if s.loc_job != 0u8 { return }
+    }
+    if s.loc_job == 0u8 && s.loc_notes.len() > 0u64 {
+        cmds.after(std.time.millis(16i64), Msg.LocalTick)
+    }
+}
+
+/// Remembers one moved panel control of one instrument, for every render that begins from now on.
+pub fn App.local_set_control(mut s: App, inst: u64, k: u64, value: f32) {
+    if inst >= engine.instruments.COUNT || k >= engine.instruments.control_count(inst) { return }
+    for i in 0..s.loc_ctl.len() {
+        if s.loc_ctl[i].inst == inst && s.loc_ctl[i].k == k {
+            s.loc_ctl[i].value = value
+            return
+        }
+    }
+    s.loc_ctl.push(LocCtl { inst, k, value })
+}
+
+/// Puts the moved panel controls over the score about to be rendered: a flat line at the moved value in every
+/// part of that instrument, as the web synth renders the one part. A control that was not moved keeps the
+/// score's own line.
+priv fn local_apply_ctl(mut score: engine.Score, ctl: Vec<LocCtl>) {
+    for si in 0..score.scenes.len() {
+        let total = score.scenes[si].bars.to_f32() * score.scenes[si].beats_per_bar
+        for pi in 0..score.scenes[si].parts.len() {
+            let inst = score.scenes[si].parts[pi].instrument
+            for c in 0..ctl.len() {
+                if ctl[c].inst == inst && ctl[c].k < engine.instruments.control_count(inst) {
+                    let part = score.scenes[si].parts[pi].clone()
+                    while part.controls.len() <= ctl[c].k { part.controls.push([]) }
+                    let line: Vec<engine.Point> = []
+                    line.push(engine.Point { beat: 0.0, value: ctl[c].value })
+                    line.push(engine.Point { beat: total, value: ctl[c].value })
+                    part.controls[ctl[c].k] = line
+                    score.scenes[si].parts[pi] = part
+                }
+            }
+        }
+    }
+}
+
+/// Some synth calls have no counterpart in the Mac build: refuse one of them in a plain sentence, before
+/// anything is changed or remembered for an answer that will never come. False off the Mac synth.
+pub fn App.local_refuse(mut s: App, words: str) -> bool {
+    if !s.local { return false }
+    s.notice = words.clone()
+    true
+}

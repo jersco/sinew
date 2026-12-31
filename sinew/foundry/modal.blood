@@ -134,7 +134,7 @@ fn law_frame(laws: Laws, has_morph: bool, cfg_damp: CV, t: f32) -> LawFrame {
     let mass_l = maxf(laws.mass.at(t), 0.01)
     let tens_l = maxf(laws.tension.at(t), 0.01)
     let damp_l = maxf(cfg_damp.at(t), 0.01)
-    let warp = laws.time.at(t)
+    let warp = maxf(laws.time.at(t), 0.0)
     let morph: f32 = 0.0
     if has_morph {
         if laws.morph is .Some(mp) { morph = clampf(mp.amount.at(t), 0.0, 1.0) }

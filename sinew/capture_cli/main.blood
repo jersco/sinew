@@ -38,6 +38,23 @@ fn need_f64(s: str, what: str) -> f64 fails { CliError } {
     x
 }
 
+/// Why a notes row [at, length, midi, velocity] cannot be played, or "" when it can.
+fn row_problem(row: [f64]) -> str {
+    let at = row[0]
+    let dur = row[1]
+    let midi = row[2]
+    let vel = row[3]
+    if !at.is_finite() || !dur.is_finite() || !midi.is_finite() || !vel.is_finite() {
+        return "a note has a number that is not finite (at $at, length $dur, midi $midi, velocity $vel)"
+    }
+    if at < 0.0 { return "a note starts before 0 seconds (at $at)" }
+    if !(dur > 0.0) { return "a note length must be more than 0 seconds (length $dur)" }
+    if at + dur > 7200.0 { return "a note ends after 2 hours (at $at, length $dur)" }
+    if midi < 0.0 || midi > 127.0 { return "a note MIDI pitch must be between 0 and 127 (got $midi)" }
+    if vel < 0.0 || vel > 1.0 { return "a note velocity must be between 0 and 1 (got $vel)" }
+    ""
+}
+
 fn round2(x: f64) -> f64 { (x * 100.0).round() / 100.0 }
 fn round1(x: f64) -> f64 { (x * 10.0).round() / 10.0 }
 
@@ -206,6 +223,11 @@ fn cmd_learn(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         complain("'$input': ${capture.error_text(e)}")
         return 1
     } }
+    // Only its first seconds are learned from, and all of it is held in memory before that.
+    if info.frames / std.num.max<u64>(info.rate, 1u64) > 600u64 {
+        complain("'$input' is longer than ten minutes: cut the note out of it first")
+        return 1
+    }
     let mono = capture.wav_read_mono(bytes) catch { e => {
         complain("'$input': ${capture.error_text(e)}")
         return 1
@@ -425,12 +447,19 @@ fn cmd_tune(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         return 1
     } }
     let notes: Vec<capture.NoteEv> = Vec.with_capacity(raw.len())
+    let row_i: u64 = 0
     for row in raw {
         if row.len() < 4 {
             complain("notes file '$notes_path' has a row with fewer than 4 numbers")
             return 1
         }
+        let prob = row_problem(row.clone())
+        if !prob.is_empty() {
+            complain("notes file '$notes_path' row $row_i: $prob")
+            return 1
+        }
         notes.push(capture.NoteEv { at: row[0], dur: row[1], midi: row[2].to_f32(), vel: row[3].to_f32() })
+        row_i += 1
     }
     if notes.len() == 0 {
         complain("notes file '$notes_path' has no notes")
@@ -513,12 +542,19 @@ fn cmd_stock(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         return 1
     } }
     let notes: Vec<capture.StockNote> = Vec.with_capacity(raw.len())
+    let row_i: u64 = 0
     for row in raw {
         if row.len() < 4 {
             complain("notes file '$notes_path' has a row with fewer than 4 numbers")
             return 1
         }
+        let prob = row_problem(row.clone())
+        if !prob.is_empty() {
+            complain("notes file '$notes_path' row $row_i: $prob")
+            return 1
+        }
         notes.push(capture.StockNote { at: row[0], dur: row[1], midi: row[2].to_f32(), vel: row[3].to_f32() })
+        row_i += 1
     }
     if notes.len() == 0 {
         complain("notes file '$notes_path' has no notes")

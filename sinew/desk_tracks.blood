@@ -1,0 +1,269 @@
+/// The arrangement, the middle of the wide desk: a ruler of scenes along the top, a track for every instrument the
+/// song uses, and on each track the notes it really plays, scene by scene, on pieces of dark glass in
+/// that instrument's own light. One playhead
+/// runs over all of it. A track's name opens its instrument in the inspector; a click on a lane goes there in time.
+namespace sinew
+
+/// How wide the names of the tracks stand, and how high the ruler and the row under the tracks are.
+pub const TRACK_NAMES: f32 = 224.0
+pub const RULER_H: f32 = 44.0
+pub const ADD_ROW_H: f32 = 44.0
+/// The room left free at the right end of the lanes.
+const LANE_END: f32 = 14.0
+/// How many notes one canvas draws; a clip with more has several, one over the other.
+const CLIP_STROKES: u64 = 200u64
+
+/// How high a track is: they share the room there is, within what reads well; more tracks than fit scroll.
+pub fn track_high(room: f32, tracks: u64) -> f32 {
+    if tracks == 0u64 { return 64.0 }
+    std.num.clamp<f32>((room / tracks.to_f32()).floor(), 56.0, 92.0)
+}
+
+/// Where in the song, from 0 to 1, a second is.
+fn song_share(s: App, at: f64) -> f32 { share(at, if s.meta.seconds > 0.0 { s.meta.seconds } else { 1.0 }) }
+
+/// The whole arrangement in `w` by `h` points.
+pub fn tracks_view(s: App, mut v: ui.View<Msg>, e: vein.Env, w: f32, h: f32) {
+    let used = s.song_instruments()
+    let lane = std.num.max<f32>(w - TRACK_NAMES - LANE_END, 40.0)
+    // A low window keeps its room for the tracks.
+    let hero = h >= 520.0 && s.meta.scenes.len() > 0u64
+    let high = track_high(h - RULER_H - ADD_ROW_H - (if hero { HERO_H } else { 0.0 }), used.len())
+    v.stack("tracks", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true, pad: ui.Insets.zero() }) }) { mut v =>
+        v.col("all", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if hero { desk_hero(s, mut v, e, lane) }
+            tracks_ruler(s, mut v, e, lane)
+            rule(mut v, "ruler-line")
+            v.scroll("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.col("rows-in", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    for at in 0..used.len() {
+                        track_row(s, mut v, e, used[at], lane, high)
+                        rule(mut v, "line$at")
+                    }
+                    if s.unused_instruments().len() > 0u64 {
+                        v.row("add-row", ui.Box { w: .Fixed(TRACK_NAMES), h: .Fixed(ADD_ROW_H), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                            list_row(mut v, e, "add-instrument", "Add instrument", "Add instrument", "plus", Msg.OpenAddInstrument, false)
+                        }
+                    }
+                }
+            }
+        }
+        // The playhead: a hairline of red light from the ruler down over every track, with its head in the ruler.
+        if s.meta.seconds > 0.0 {
+            v.stack("playhead", ui.Box { w: .Fixed(11.0), h: .Fill }) { mut v =>
+                v.shift(TRACK_NAMES + song_share(s, s.pos) * lane - 5.5, 0.0)
+                v.decorative()
+                v.row("glow", ui.Box { w: .Fill, h: .Fill, justify: .Center, pad: ui.Insets { left: 0.0, top: if hero { 0.0 } else { RULER_H }, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    v.rect("soft", ui.Box { w: .Fixed(7.0), h: .Fill, style: fill(mut v, rgb(RED, 0.22), 0.0) })
+                }
+                v.row("line", ui.Box { w: .Fill, h: .Fill, justify: .Center, pad: ui.Insets { left: 0.0, top: if hero { 0.0 } else { RULER_H - 8.0 }, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    v.rect("ink", ui.Box { w: .Fixed(1.5), h: .Fill, style: fill(mut v, rgb(RED_LIGHT), 0.0) })
+                }
+                v.col("head", ui.Box { w: .Fill, h: .Fixed(RULER_H + (if hero { HERO_H } else { 0.0 })), align: .Center, justify: .End }) { mut v =>
+                    v.rect("bead", ui.Box { w: .Fixed(11.0), h: .Fixed(11.0), style: v.style(glass_red(5.5)) })
+                }
+            }
+        }
+    }
+}
+
+/// A hairline right across.
+pub fn rule<Msg>(mut v: ui.View<Msg>, key: str) {
+    v.rect(key, ui.Box { w: .Fill, h: .Fixed(HAIR), style: fill(mut v, rgb(LEAD), 0.0) })
+}
+
+/// The ruler: each scene as wide as it lasts, its name and where it starts. Pressing one goes to its start, and a
+/// drag along the ruler takes the playhead along. While the song renders a red line fills under it.
+fn tracks_ruler(s: App, mut v: ui.View<Msg>, e: vein.Env, lane: f32) {
+    v.row("ruler", ui.Box { w: .Fill, h: .Fixed(RULER_H) }) { mut v =>
+        v.row("lead", ui.Box { w: .Fixed(TRACK_NAMES), h: .Fill, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+            caps1(mut v, e, "tracks", "Tracks", 12.0, ui.FACE_MEDIUM, rgb(ASH))
+        }
+        v.stack("scenes", ui.Box { w: .Fixed(lane), h: .Fill }) { mut v =>
+            if v.pan(.Sideways) is .Some(ev) {
+                if ev.rect.w > 1.0 { v.answer(Msg.Seek(ui.clamp01((ev.x - ev.rect.x) / ev.rect.w).to_f64() * s.meta.seconds)) }
+            }
+            let now = if s.loop_scene >= 0 { s.loop_scene.to_u64() } else { s.scene_index() }
+            for i in 0..s.meta.scenes.len() {
+                let sc = s.meta.scenes[i].clone()
+                v.row_at("at", i, ui.Box { w: .Fixed(song_share(s, sc.dur) * lane), h: .Fill }) { mut v =>
+                    v.shift(song_share(s, sc.start) * lane, 0.0)
+                    ruler_scene(mut v, e, sc, i == now, s.loop_scene == i.to_i64())
+                }
+            }
+            if s.status == "loading" && s.render_total > 0 {
+                let part = share(s.render_done.to_f64(), s.render_total.to_f64())
+                v.col("render", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+                    v.decorative()
+                    v.rect("ink", ui.Box { w: .Fixed(lane * part), h: .Fixed(2.0), style: fill(mut v, rgb(RED), 1.0) })
+                }
+            }
+        }
+    }
+}
+
+/// One scene in the ruler.
+fn ruler_scene(mut v: ui.View<Msg>, e: vein.Env, sc: SceneInfo, on: bool, loops: bool) {
+    let ground = v.style(ui.Style { bg: .Some(rgb(scene_light(sc), if loops { 0.18 } else { 0.0 })), pad: ui.Insets.zero(), transition: .Snap })
+    vein.bare.press(mut v, e, "go", "${sc.name}, ${fmt_short(sc.start)}", ui.Box { w: .Fill, h: .Fill, style: ground }, Msg.Seek(sc.start), vein.bare.PressSpec { give: 0.0, lit: .Some(rgb(0xFFFFFFu32, 0.05)) }) { mut v, move _p =>
+        v.stack("both", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.row("in", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.decorative()
+            v.rect("edge", ui.Box { w: .Fixed(HAIR), h: .Fill, style: fill(mut v, rgb(LEAD), 0.0) })
+            v.col("words", ui.Box { w: .Fill, h: .Fill, justify: .Center, gap: 1.0, pad: ui.Insets { left: 8.0, top: 0.0, right: 2.0, bottom: 0.0 } }) { mut v =>
+                caps1(mut v, e, "name", sc.name, 12.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, rgb(if on { BONE } else { ASH }))
+                caps1(mut v, e, "time", fmt_short(sc.start), 11.0, ui.FACE_REGULAR, rgb(ASH_DIM))
+            }
+        }
+        // A line of the scene's light under it, bright where the song is.
+        v.col("light", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+            v.decorative()
+            v.rect("ink", ui.Box { w: .Fill, h: .Fixed(2.0), style: fill(mut v, scene_color(sc, if on { 1.0 } else { 0.30 }), 0.0) })
+        }
+        }
+    }
+}
+
+/// One track: its name and how it plays now, its mute and solo, and its lane of notes.
+fn track_row(s: App, mut v: ui.View<Msg>, e: vein.Env, slot: u64, lane: f32, high: f32) {
+    let open = s.panel == slot.to_i64()
+    let heard = audible(s, slot)
+    let sc = s.scene_now()
+    let hue = hex_u32(s.slot_hex(slot))
+    let back = fill(mut v, rgb(0xFFFFFFu32, if open { 0.03 } else { 0.0 }), 0.0)
+    v.row_at("track", slot, ui.Box { w: .Fill, h: .Fixed(high), style: back }) { mut v =>
+        // The instrument's light falls on its name from the window's edge.
+        let wash = ui.Style { gradient: .Some(ui.Gradient { from: rgb(hue, if !heard { 0.0 } else if open { 0.20 } else { 0.075 }), to: rgb(hue, 0.0), vertical: false }), corners: .Sharp, pad: ui.Insets { left: 0.0, top: 0.0, right: 10.0, bottom: 0.0 }, transition: .Snap }
+        v.row("lead", ui.Box { w: .Fixed(TRACK_NAMES), h: .Fill, align: .Center, gap: 4.0, style: v.style(wash) }) { mut v =>
+            let clear = fill(mut v, rgb(0xFFFFFFu32, 0.0), 0.0)
+            vein.bare.press(mut v, e, "open", "${s.slot_name(slot)}, ${stem_words(sc, slot)}", ui.Box { w: .Fill, h: .Fill, style: clear }, Msg.OpenInstrument(slot.to_i64()), vein.bare.PressSpec { give: 0.0, lit: .Some(rgb(0xFFFFFFu32, 0.04)) }) { mut v, move _p =>
+                v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 11.0 }) { mut v =>
+                    v.decorative()
+                    // The open track is marked at the window's edge of it.
+                    v.rect("mark", ui.Box { w: .Fixed(3.0), h: .Fill, style: fill(mut v, rgb(hue, if open { 1.0 } else { 0.0 }), 0.0) })
+                    track_light(mut v, if heard { hue } else { ASH_DIM }, s.track_sounds(slot))
+                    v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                        caps1(mut v, e, "name", s.slot_name(slot), 13.0, ui.FACE_MEDIUM, rgb(if heard { BONE } else { ASH_DIM }))
+                        caps1(mut v, e, "how", stem_words(sc, slot), 11.0, ui.FACE_REGULAR, rgb(ASH_DIM))
+                    }
+                }
+            }
+            track_switch(mut v, e, "mute", if bit_on(s.muted, slot) { "Unmute ${s.slot_name(slot)}" } else { "Mute ${s.slot_name(slot)}" }, "M", Msg.TrackMute(slot), bit_on(s.muted, slot))
+            track_switch(mut v, e, "solo", if bit_on(s.soloed, slot) { "Unsolo ${s.slot_name(slot)}" } else { "Solo ${s.slot_name(slot)}" }, "S", Msg.TrackSolo(slot), bit_on(s.soloed, slot))
+        }
+        v.stack("lane", ui.Box { w: .Fixed(lane), h: .Fill }) { mut v =>
+            if v.tap() is .Some(t) {
+                if t.rect.w > 1.0 { v.answer(Msg.Seek(ui.clamp01((t.x - t.rect.x) / t.rect.w).to_f64() * s.meta.seconds)) }
+            }
+            let now = s.scene_index()
+            for i in 0..s.meta.scenes.len() {
+                v.row_at("edge", i, ui.Box { w: .Fixed(HAIR), h: .Fill }) { mut v =>
+                    v.shift(song_share(s, s.meta.scenes[i].start) * lane, 0.0)
+                    v.rect("ink", ui.Box { w: .Fill, h: .Fill, style: fill(mut v, rgb(LEAD, 0.7), 0.0) })
+                }
+            }
+            for k in 0..s.meta.clips.len() {
+                if s.meta.clips[k].slot != slot || s.meta.clips[k].notes.len() == 0u64 { continue }
+                let scene = s.meta.clips[k].scene
+                let start = s.meta.scenes[scene].start
+                let dur = s.meta.scenes[scene].dur
+                let wide = std.num.max<f32>(song_share(s, dur) * lane - 5.0, 4.0)
+                let at = if scene == now && dur > 0.0 { ((s.pos - start) / dur).to_f32() } else { -1.0 }
+                v.stack_at("clip", k, ui.Box { w: .Fixed(wide), h: .Fixed(high - 12.0) }) { mut v =>
+                    v.shift(song_share(s, start) * lane + 3.0, 6.0)
+                    v.decorative()
+                    clip_view(mut v, s.meta.clips[k], ui.Size { w: wide, h: high - 12.0 }, scene == now, heard, at, hue)
+                }
+            }
+        }
+    }
+}
+
+/// The small M and S of a track: quiet until they are on.
+fn track_switch(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, letter: str, move msg: Msg, on: bool) {
+    let off = ui.Style { bg: .Some(rgb(0xFFFFFFu32, 0.05)), radius: 5.0, corners: .Rounded, pad: ui.Insets.zero(), transition: .Snap }
+    let st = v.style(if on { ui.Style { shadow_alpha: 0.0, ..glass_red(5.0) } } else { off })
+    vein.bare.press(mut v, e, key, words, ui.Box { w: .Fixed(22.0), h: .Fixed(22.0), align: .Center, justify: .Center, style: st }, move msg, vein.bare.PressSpec { give: 0.04, lit: .Some(rgb(0xFFFFFFu32, 0.12)) }) { mut v, move _p =>
+        v.decorative()
+        caps1(mut v, e, "t", letter, 11.0, ui.FACE_SEMIBOLD, rgb(if on { 0xFFFFFFu32 } else { ASH }))
+    }
+}
+
+/// One scene of one track: a piece of dark glass in `hue` with its notes, high ones high. `at` is how far the playhead is
+/// into it, from 0 to 1, or below 0: the notes sounding then are lit.
+pub fn clip_view<Msg>(mut v: ui.View<Msg>, clip: Clip, size: ui.Size, now: bool, heard: bool, at: f32, hue: u32) {
+    // Light through dark glass: the ground shows through, more at the foot.
+    let tint = if heard { hue } else { 0x8E8499u32 }
+    let strong: f32 = if !heard { 0.09 } else if now { 0.42 } else { 0.21 }
+    let glass = ui.Style {
+        gradient: .Some(ui.Gradient { from: rgb(tint, strong), to: rgb(tint, strong * 0.34), vertical: true, rim_alpha: if !heard { 0.05 } else if now { 0.34 } else { 0.16 } })
+        radius: 7.0, corners: .Rounded, border_w: HAIR, border: .Some(rgb(if heard { mix_u32(hue, 0xFFFFFFu32, 0.22) } else { LEAD_HI }, if !heard { 0.5 } else if now { 0.55 } else { 0.2 })), pad: ui.Insets.zero(), transition: .Snap
+    }
+    v.rect("glass", ui.Box { w: .Fill, h: .Fill, style: v.style(glass) })
+    if heard && size.w > 16.0 {
+        // The light on the upper part of the glass.
+        let light = ui.Gradient { from: rgb(0xFFFFFFu32, if now { 0.13 } else { 0.07 }), to: rgb(0xFFFFFFu32, 0.0), vertical: true }
+        v.col("sheen", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(1.5) }) { mut v => v.rect("light", ui.Box { w: .Fill, h: .Fixed(size.h * 0.36), style: v.style(ui.Style { gradient: .Some(light), radius: 5.5, corners: .Rounded, pad: ui.Insets.zero(), transition: .Snap }) }) }
+    }
+    clip_notes(mut v, clip, size, now, heard, at, hue)
+}
+
+/// The notes of a scene by themselves, over whatever ground lies there; the rest as `clip_view`.
+pub fn clip_notes<Msg>(mut v: ui.View<Msg>, clip: Clip, size: ui.Size, now: bool, heard: bool, at: f32, hue: u32) {
+    let lo = clip.lo
+    let span = std.num.max<f32>(clip.hi - lo, 1.0)
+    let pad = 9.0
+    let room = size.h - pad * 2.0
+    // Notes far apart are thick, a wide chord texture is fine.
+    let thick = std.num.clamp<f32>(room / (span + 1.0), 2.0, 4.0)
+    let wide = size.w - 8.0
+    let sheets = (clip.notes.len() + CLIP_STROKES - 1u64) / CLIP_STROKES
+    for k in 0..sheets {
+        v.canvas_static("notes$k", size) { mut g =>
+            let to = std.num.min<u64>(clip.notes.len(), (k + 1u64) * CLIP_STROKES)
+            for i in k * CLIP_STROKES..to {
+                let n = clip.notes[i]
+                let x = 4.0 + ui.clamp01(n.at) * wide
+                let end = std.num.min<f32>(x + std.num.max<f32>(n.len * wide - 1.0, 2.0), size.w - 3.0)
+                let y = if clip.hi - lo < 0.5 { size.h * 0.5 } else { pad + (1.0 - (n.midi - lo) / span) * (room - thick) + thick * 0.5 }
+                let lit = heard && at > 0.0 && at >= n.at && at < n.at + std.num.max<f32>(n.len, 0.004)
+                let ink = if lit { rgb(mix_u32(hue, 0xFFFFFFu32, 0.90)) } else if !heard { rgb(0x51495Du32) } else { rgb(if now { mix_u32(hue, 0xFFFFFFu32, 0.46) } else { mix_u32(hue, 0xFFFFFFu32, 0.10) }, 0.55 + 0.45 * ui.clamp01(n.vel)) }
+                if lit { g.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(end, y), ui.canvas.StrokeStyle { width: thick * 3.6, ink: rgb(hue, 0.42) }) }
+                g.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(end, y), ui.canvas.StrokeStyle { width: if lit { thick + 1.0 } else { thick }, ink })
+            }
+        }
+    }
+}
+
+/// How hard a track is played where the playhead is, from 0 to 1; 0 while the song stands or the track is not heard.
+pub fn App.track_sounds(s: App, slot: u64) -> f32 {
+    if !s.playing || !audible(s, slot) || s.meta.scenes.len() == 0u64 { return 0.0 }
+    let now = s.scene_index()
+    let sc = s.meta.scenes[now].clone()
+    if !(sc.dur > 0.0) { return 0.0 }
+    let at = ((s.pos - sc.start) / sc.dur).to_f32()
+    let hard: f32 = 0.0
+    for k in 0..s.meta.clips.len() {
+        if s.meta.clips[k].slot != slot || s.meta.clips[k].scene != now { continue }
+        for i in 0..s.meta.clips[k].notes.len() {
+            let n = s.meta.clips[k].notes[i]
+            if at >= n.at && at < n.at + std.num.max<f32>(n.len, 0.01) && n.vel > hard { hard = n.vel }
+        }
+    }
+    ui.clamp01(hard)
+}
+
+/// A track's small lamp: dark glass that is lit from its foot as hard as the track is played.
+fn track_light<Msg>(mut v: ui.View<Msg>, hue: u32, power: f32) {
+    let size = ui.Size { w: 14.0, h: 34.0 }
+    v.canvas_static("lamp", size) { mut g =>
+        let (top, foot) = (ui.canvas.Pt.new(7.0, 3.0), ui.canvas.Pt.new(7.0, 31.0))
+        g.line(top, foot, ui.canvas.StrokeStyle { width: 4.0, ink: rgb(mix_u32(GROUND, hue, 0.30)) })
+        if power > 0.0 {
+            let to = ui.canvas.Pt.new(7.0, 31.0 - 28.0 * (0.25 + 0.75 * power))
+            g.line(to, foot, ui.canvas.StrokeStyle { width: 13.0, ink: rgb(hue, 0.24) })
+            g.line(to, foot, ui.canvas.StrokeStyle { width: 4.0, ink: rgb(mix_u32(hue, 0xFFFFFFu32, 0.10)) })
+            g.line(to, ui.canvas.Pt.new(7.0, 31.0 - 28.0 * (0.25 + 0.75 * power) * 0.6), ui.canvas.StrokeStyle { width: 2.0, ink: rgb(mix_u32(hue, 0xFFFFFFu32, 0.55), 0.85) })
+        }
+    }
+}

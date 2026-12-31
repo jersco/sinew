@@ -45,6 +45,9 @@ pub enum Msg {
     PanelMute
     /// Solo or unsolo the open instrument.
     PanelSolo
+    /// Mute or unmute, solo or unsolo the instrument of this track.
+    TrackMute(u64)
+    TrackSolo(u64)
     /// Loop the open instrument's scene, or stop looping.
     PanelLoop
     /// Control `k` of the open instrument was set to `v`.
@@ -129,6 +132,22 @@ pub enum Msg {
     SaveSound(u64)
     /// Save every sound as one zip.
     SaveAllSounds
+    /// The workbench frame was folded or unfolded: its rail (Cmd+B) or its inspector.
+    Bench(vein.WorkbenchTap)
+    /// Open the settings sheet (Cmd+, in the menu bar).
+    OpenSettings
+    /// Close the settings sheet.
+    CloseSettings
+    /// Zoom the window (Cmd+0): into full screen, or back out of it.
+    ZoomWindow
+    /// The local synth's render tick: one part, or one queued note, per tick (see local.blood).
+    LocalTick
+    /// The playhead moves on between two words of the player, which come only twice a second.
+    PlayTick
+    /// What the player plugin answered, in a build on the local synth.
+    LocalPlayer(player.Event)
+    /// What the files plugin answered, in a build on the local synth.
+    LocalFiles(files.Event)
 }
 
 /// Everything the studio holds.
@@ -186,7 +205,7 @@ pub struct App {
     pub sound_sets: Vec<SoundSetInfo> = []
     pub sounds_error: str = ""
     pub sounds_loaded: bool = false
-    pub dry_on: u64 = 0u64
+    pub dry_on: Vec<u64> = []
     pub sounds_source: str = ""
     /// Recording: a take running, its grid (0 off, 1 an eighth, 2 a sixteenth), and the notes put in so far.
     pub recording: bool = false
@@ -243,6 +262,39 @@ pub struct App {
     resume_loop: i64 = -1
     /// Dark mode, text size, the time and more, kept up to date for you.
     system: vein.System = vein.System {}
+    /// The workbench frame's folds: the rail at the left and the inspector at the right (an open instrument).
+    pub bench: vein.Workbench = vein.Workbench {}
+    /// The settings sheet is open.
+    pub settings_open: bool = false
+    /// On the local synth (local.blood): the synth plugin is not in this build, so the score is rendered here
+    /// in pieces between frames and played through the player plugin. Set the first time the host answers
+    /// that the plugin is missing; jobs, the mix being built, and the player's call all live here.
+    pub local: bool = false
+    /// How loud the mix is along the song, as `wave_take` measures it.
+    pub wave: Vec<f32> = []
+    /// Whether `Msg.PlayTick` is on its way.
+    loc_rolls: bool = false
+    loc_job: u8 = 0u8
+    loc_queue: Vec<(u64, u64)> = []
+    loc_at: u64 = 0u64
+    loc_starts: Vec<u64> = []
+    loc_score: Option<engine.Score> = .None
+    loc_mix_l: Vec<f32> = []
+    loc_mix_r: Vec<f32> = []
+    loc_done: u64 = 0u64
+    loc_total: u64 = 0u64
+    loc_frames: u64 = 0u64
+    loc_resume: bool = false
+    loc_pos: f64 = 0.0
+    loc_loop: i64 = -1
+    loc_started: bool = false
+    loc_path: str = ""
+    player_id: u64 = 0u64
+    loc_notes: Vec<LocNote> = []
+    /// A change came in while a render ran: render once more when it is over.
+    loc_again: bool = false
+    /// Panel controls moved on the local synth, by instrument, until another score is loaded.
+    loc_ctl: Vec<LocCtl> = []
 }
 
 impl ui.App<Msg> for App {
@@ -578,11 +630,23 @@ pub fn App.use_score(mut s: App, text: str) {
 pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
     if native.life(mut r) is .Some(.Started) { return .Some(.Booted) }
     if synth.heard(mut r) is .Some(e) { return .Some(.Heard(e)) }
+    if files.heard(mut r) is .Some(e) { return .Some(.LocalFiles(e)) }
+    if player.heard(mut r) is .Some(e) { return .Some(.LocalPlayer(e)) }
     .None
 }
 
 /// The score in play is loaded anew by the synth; the old sound stops.
 pub fn App.boot(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    // A fresh start forgets the local synth's render and player: the plugin is asked again, and answers again.
+    if s.loc_started && s.player_id != 0u64 { player.cancel(mut cmds, s.player_id) }
+    s.local = false
+    s.loc_job = 0u8
+    s.loc_started = false
+    s.player_id = 0u64
+    s.loc_notes = []
+    s.loc_again = false
+    s.loc_ctl = []
+    s.loc_path = ""
     s.status = "loading"
     s.playing = false
     s.loop_scene = -1
@@ -609,8 +673,27 @@ pub fn App.boot(mut s: App, mut cmds: ui.Cmds<Msg>) {
     let _ = native.send(mut cmds, synth.Call.Load { score: s.score.clone() })
 }
 
+/// Mutes instrument `i`, or lets it be heard again: one step of undo.
+pub fn App.turn_mute(mut s: App, i: u64, mut cmds: ui.Cmds<Msg>) {
+    if i >= MAX_SLOTS { return }
+    s.remember(4u8)
+    let on = !bit_on(s.muted, i)
+    s.muted = s.muted ^ (1u64 << i.to_u16())
+    if s.local { s.local_changed(mut cmds) } else { let _ = native.send(mut cmds, synth.Call.Mute { instrument: i.to_i64(), on }) }
+}
+
+/// Solos instrument `i`, or stops: one step of undo.
+pub fn App.turn_solo(mut s: App, i: u64, mut cmds: ui.Cmds<Msg>) {
+    if i >= MAX_SLOTS { return }
+    s.remember(5u8)
+    let on = !bit_on(s.soloed, i)
+    s.soloed = s.soloed ^ (1u64 << i.to_u16())
+    if s.local { s.local_changed(mut cmds) } else { let _ = native.send(mut cmds, synth.Call.Solo { instrument: i.to_i64(), on }) }
+}
+
 /// Play becomes pause and pause becomes play. Asked for before the score is ready, it is remembered until it is.
 pub fn App.toggle_play(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    if s.local { s.local_toggle_play(mut cmds); return }
     if s.status != "ready" {
         s.want_play = !s.want_play
         s.notice = if s.want_play { "Will start when the score is ready" } else { "" }
@@ -635,15 +718,16 @@ pub fn App.seek_to(mut s: App, at: f64, mut cmds: ui.Cmds<Msg>) {
         let sc = if s.meta.scenes.len() > looped { s.meta.scenes[looped].clone() } else { SceneInfo {} }
         if p < sc.start - 0.01 || p >= sc.start + sc.dur - 0.01 {
             s.loop_scene = -1
-            let _ = native.send(mut cmds, synth.Call.Loop { scene: -1 })
+            if !s.local { let _ = native.send(mut cmds, synth.Call.Loop { scene: -1 }) }
         }
     }
     s.pos = p
-    let _ = native.send(mut cmds, synth.Call.Seek { at: p })
+    if s.local { s.local_seek(mut cmds) } else { let _ = native.send(mut cmds, synth.Call.Seek { at: p }) }
 }
 
 /// Loops the scene under the playhead, or stops looping.
 pub fn App.toggle_loop(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    if s.local { s.local_toggle_loop(mut cmds); return }
     if s.loop_scene >= 0 {
         s.loop_scene = -1
         s.notice = "Loop off"
@@ -661,6 +745,8 @@ pub fn App.toggle_loop(mut s: App, mut cmds: ui.Cmds<Msg>) {
 pub fn App.open_panel(mut s: App, p: i64) {
     if p < 0 || p >= COUNT.to_i64() + s.meta.caps.len().to_i64() { return }
     s.panel = p
+    // The open instrument stands in the workbench's inspector where the window has room for it.
+    s.bench.inspector = true
     s.editor_open = false
     s.export_open = false
     s.lit_note = -1
@@ -692,7 +778,13 @@ pub fn App.open_editor(mut s: App) {
     s.run = 0u8
     s.recording = false
     s.rec_count = 0u64
-    s.draft = s.score.clone()
+    // An unsaved draft kept from before (the editor can be closed by a panel, a menu or another page, none of
+    // which save) is still the person's text: open on it, and only an explicit close throws it away.
+    if s.kept.draft != "" && s.kept.draft != s.score {
+        s.draft = s.kept.draft.clone()
+    } else {
+        s.draft = s.score.clone()
+    }
     s.draft_error = ""
     s.editor_open = true
     s.editor_view = 0u8
@@ -787,6 +879,9 @@ pub fn App.heard_from(mut s: App, e: synth.Event, mut cmds: ui.Cmds<Msg>) {
                 s.pending_notice = ""
                 s.opened_name = ""
                 s.kept.draft = if redit { s.draft.clone() } else { "" }
+                // Another score is in play: panel controls moved on the last one no longer apply.
+                s.loc_ctl = []
+                s.loc_again = false
                 s.dirty = true
                 s.run = 0u8
                 s.render_done = 0
@@ -899,10 +994,27 @@ pub fn App.heard_from(mut s: App, e: synth.Event, mut cmds: ui.Cmds<Msg>) {
             let _ = native.send(mut cmds, synth.Call.Load { score: s.pending_score.clone() })
         }
         .Failed(err) => {
-            if err.cancelled() {
+            if err.code == "missing" && !s.local {
+                // No synth plugin in this build (a Mac app): the local synth takes over (local.blood).
+                s.local_start(mut cmds)
+            } else if err.code == "missing" && s.local {
+                if s.applying { s.local_accept(mut cmds) }
+            } else if err.cancelled() {
                 // The file picker was closed with nothing chosen: back to the start text.
                 if s.cap_busy == "reading" { s.cap_busy = "" }
             } else {
+                // An add that failed is no step of undo either, and nothing about it is left pending.
+                let add_failed = s.add_pending || s.pending_cap_panel
+                let took_back = false
+                if add_failed {
+                    s.add_pending = false
+                    s.pending_cap_panel = false
+                    s.pending_notice = ""
+                    s.opened_name = ""
+                    let _snap = s.undo.pop() catch { NotFound {} => Snap {} }
+                    let _ = _snap
+                    took_back = true
+                }
                 if s.applying {
                     s.applying = false
                     s.pending_score = ""
@@ -914,8 +1026,10 @@ pub fn App.heard_from(mut s: App, e: synth.Event, mut cmds: ui.Cmds<Msg>) {
                     // A score that was refused is no step of undo: take back the snapshot Apply pushed.
                     if s.editor_open {
                         s.draft_error = err.words.clone()
-                        let _snap = s.undo.pop() catch { NotFound {} => Snap {} }
-                        let _ = _snap
+                        if !took_back {
+                            let _snap = s.undo.pop() catch { NotFound {} => Snap {} }
+                            let _ = _snap
+                        }
                     } else { s.notice = err.words.clone() }
                 } else if s.cap_busy != "" || s.cap_recording {
                     // A microphone or a take that could not be read: say so in the window, leave the song alone.
@@ -994,6 +1108,7 @@ pub fn App.restore_snap(mut s: App, snap: Snap, mut cmds: ui.Cmds<Msg>) {
         for k in 0..3u64 {
             if snap.controls[k] != old_controls[k] {
                 let _ = native.send(mut cmds, synth.Call.Control { instrument: old_panel, k: k.to_i64(), value: snap.controls[k].to_f64() })
+                if s.local { s.local_set_control(old_panel.to_u64(), k, snap.controls[k]) }
             }
         }
     }
@@ -1023,6 +1138,9 @@ pub fn App.restore_snap(mut s: App, snap: Snap, mut cmds: ui.Cmds<Msg>) {
         s.playing = false
         let _ = native.send(mut cmds, synth.Call.Load { score: snap.score.clone() })
     }
+    // On the Mac the plugin calls above do nothing, so the restored values are rendered here instead. A score
+    // load already on its way renders with them when it lands, so it is not started twice.
+    if s.local && !s.applying { s.local_changed(mut cmds) }
 }
 
 /// Undoes the last step. Nothing is lost either way: the step goes to the redo stack.
@@ -1076,6 +1194,7 @@ pub fn App.toggle_record(mut s: App, mut cmds: ui.Cmds<Msg>) {
         return
     }
     if s.status != "ready" { s.notice = "The score is not ready to record yet"; return }
+    if s.local_refuse("Recording notes is not in the Mac app yet") { return }
     s.run = 0u8
     s.remember(0u8)
     s.draft = s.score.clone()
@@ -1093,6 +1212,7 @@ pub fn App.toggle_record(mut s: App, mut cmds: ui.Cmds<Msg>) {
 /// as a note in the score text. The synth edits the JSON and answers `Recorded` with the new text.
 pub fn App.record_note(mut s: App, midi: i64, mut cmds: ui.Cmds<Msg>) {
     if !s.recording || s.panel < 0 || s.status != "ready" || s.meta.scenes.len() == 0u64 { return }
+    if s.local_refuse("Recording notes is not in the Mac app yet") { return }
     let scn = if s.loop_scene >= 0 && s.loop_scene.to_u64() < s.meta.scenes.len() { s.loop_scene.to_u64() } else { s.scene_index() }
     let sc = s.meta.scenes[scn].clone()
     let bpm = if sc.bpm > 1.0 { sc.bpm } else { 100.0 }
@@ -1128,8 +1248,16 @@ pub fn App.record_note(mut s: App, midi: i64, mut cmds: ui.Cmds<Msg>) {
 
 /// A note in the song view is heard through the instrument's note path, with the controls the song gives it in this
 /// scene (or the middle of each control when the instrument has no part there yet).
-pub fn App.roll_play(s: App, midi: i64, velocity: f64, mut cmds: ui.Cmds<Msg>) {
+pub fn App.roll_play(mut s: App, midi: i64, velocity: f64, mut cmds: ui.Cmds<Msg>) {
     if s.meta.scenes.len() == 0u64 { return }
+    if s.local {
+        if s.roll_inst < COUNT {
+            let sc = if s.roll_scene < s.meta.scenes.len() { s.meta.scenes[s.roll_scene].clone() } else { SceneInfo {} }
+            let st = stem_of(sc, s.roll_inst)
+            s.local_note(s.roll_inst, midi.to_f64(), velocity, 1.6, st.c0.to_f32(), st.c1.to_f32(), st.c2.to_f32(), mut cmds)
+        }
+        return
+    }
     if s.roll_inst >= COUNT {
         // A learned instrument's note in the song view: played through Capture with the same key-to-body transposition.
         let json = s.cap_change_of(s.roll_inst)
@@ -1146,6 +1274,7 @@ pub fn App.roll_play(s: App, midi: i64, velocity: f64, mut cmds: ui.Cmds<Msg>) {
 pub fn App.roll_edit(mut s: App, kind: str, index: i64, beat: f64, beats: f64, midi: i64, velocity: f64, mut cmds: ui.Cmds<Msg>) {
     if !s.editor_open || s.meta.scenes.len() == 0u64 { return }
     if kind == "play" { s.roll_play(midi, velocity, mut cmds); return }
+    if s.local_refuse("Editing notes in the song view is not in the Mac app yet") { return }
     s.run = 0u8
     s.remember(0u8)
     s.roll_said = if kind == "add" { "Note added" } else if kind == "delete" { "Note deleted" } else { "Note changed" }
@@ -1157,6 +1286,7 @@ pub fn App.roll_edit(mut s: App, kind: str, index: i64, beat: f64, beats: f64, m
 /// one call to the synth, one answer, one step of undo.
 pub fn App.roll_many(mut s: App, kind: str, data: str, mut cmds: ui.Cmds<Msg>) {
     if !s.editor_open || s.meta.scenes.len() == 0u64 { return }
+    if s.local_refuse("Editing notes in the song view is not in the Mac app yet") { return }
     s.run = 0u8
     s.remember(0u8)
     s.roll_said = if kind == "delete" { if s.editor_open { "" } else { "" } } else { "" }
@@ -1203,6 +1333,7 @@ pub fn App.heard_edited(mut s: App, text: str, mut cmds: ui.Cmds<Msg>) {
 pub fn App.add_instrument(mut s: App, inst: i64, mut cmds: ui.Cmds<Msg>) {
     let u = inst.to_u64()
     if inst < 0 || u >= COUNT || s.applying { return }
+    if s.local_refuse("Adding an instrument is not in the Mac app yet") { return }
     s.add_open = false
     s.run = 0u8
     s.remember(0u8)
@@ -1236,42 +1367,45 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .ClosePanel => {
             if s.recording { s.toggle_record(mut cmds) }
             s.panel = -1
+            s.bench.inspector = false
             s.lit_note = -1
             s.run = 0u8
         }
-        .PanelMute => {
-            if s.panel >= 0 {
-                s.remember(4u8)
-                let i = s.panel.to_u64()
-                let on = !bit_on(s.muted, i)
-                let bit = 1u64 << i.to_u16()
-                s.muted = s.muted ^ bit
-                let _ = native.send(mut cmds, synth.Call.Mute { instrument: s.panel, on })
-            }
+        .Bench(t) => {
+            s.bench.follow(t)
+            // Folding the inspector away closes the instrument it held; unfolding it has no instrument to show.
+            if !s.bench.inspector { s.panel = -1; s.lit_note = -1 }
         }
-        .PanelSolo => {
-            if s.panel >= 0 {
-                s.remember(5u8)
-                let i = s.panel.to_u64()
-                let on = !bit_on(s.soloed, i)
-                let bit = 1u64 << i.to_u16()
-                s.soloed = s.soloed ^ bit
-                let _ = native.send(mut cmds, synth.Call.Solo { instrument: s.panel, on })
-            }
-        }
+        .OpenSettings => { s.settings_open = true; s.export_open = false }
+        .CloseSettings => { s.settings_open = false }
+        .ZoomWindow => cmds.fullscreen()
+        .LocalTick => s.local_step(mut cmds)
+        .PlayTick => s.play_tick(mut cmds)
+        .LocalPlayer(ev) => s.local_player(ev, mut cmds)
+        .LocalFiles(ev) => s.local_files(ev, mut cmds)
+        .PanelMute => if s.panel >= 0 { s.turn_mute(s.panel.to_u64(), mut cmds) }
+        .PanelSolo => if s.panel >= 0 { s.turn_solo(s.panel.to_u64(), mut cmds) }
+        .TrackMute(i) => s.turn_mute(i, mut cmds)
+        .TrackSolo(i) => s.turn_solo(i, mut cmds)
         .PanelLoop => s.toggle_loop(mut cmds)
         .PanelControl(k, v) => if k < 8u64 && s.panel >= 0 {
+            if s.panel >= COUNT.to_i64() && s.local_refuse("A learned instrument's controls are not in the Mac app yet") { return }
             s.remember(2u8)
             if s.panel >= COUNT.to_i64() {
                 // A learned instrument: the slider writes its field of the change JSON (neutral fields are omitted) and
                 // the synth renders the part again with it.
                 let json = s.cap_move_slider(s.panel.to_u64(), k, v)
-                let _ = native.send(mut cmds, synth.Call.CaptureControl { slot: s.panel, change: json })
+                if !s.local { let _ = native.send(mut cmds, synth.Call.CaptureControl { slot: s.panel, change: json }) }
             } else if k < 3u64 {
                 s.controls[k] = ui.clamp01(v)
-                // Heard within half a second while the music plays: the synth renders this one instrument again and
-                // cross-fades it in at the playhead.
-                let _ = native.send(mut cmds, synth.Call.Control { instrument: s.panel, k: k.to_i64(), value: s.controls[k].to_f64() })
+                if s.local {
+                    s.local_set_control(s.panel.to_u64(), k, s.controls[k])
+                    s.local_changed(mut cmds)
+                } else {
+                    // Heard within half a second while the music plays: the synth renders this one instrument again and
+                    // cross-fades it in at the playhead.
+                    let _ = native.send(mut cmds, synth.Call.Control { instrument: s.panel, k: k.to_i64(), value: s.controls[k].to_f64() })
+                }
             }
         }
         .PanelLevel(v) => {
@@ -1280,7 +1414,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 let i = s.panel.to_u64()
                 s.ensure_levels()
                 if i < s.levels.len() { s.levels[i] = ui.clamp01(v) }
-                let _ = native.send(mut cmds, synth.Call.Level { instrument: s.panel, gain: ui.clamp01(v).to_f64() })
+                if s.local { s.local_changed(mut cmds) } else { let _ = native.send(mut cmds, synth.Call.Level { instrument: s.panel, gain: ui.clamp01(v).to_f64() }) }
             }
         }
         .PanelOctave(by) => {
@@ -1300,7 +1434,11 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.lit_note = midi
                 s.lit_gen += 1u64
                 let token = s.lit_gen
-                if s.panel >= COUNT.to_i64() {
+                if s.local {
+                    if s.panel < COUNT.to_i64() {
+                        s.local_note(s.panel.to_u64(), midi.to_f64(), 0.8, 2.6, s.controls[0], s.controls[1], s.controls[2], mut cmds)
+                    }
+                } else if s.panel >= COUNT.to_i64() {
                     // A learned instrument: the keys go through Capture, with the change JSON its sliders set.
                     let json = s.cap_change_of(s.panel.to_u64())
                     let _ = native.send(mut cmds, synth.Call.CaptureNote { slot: s.panel, midi: midi.to_f64(), velocity: 0.8, seconds: 2.6, change: json })
@@ -1348,12 +1486,14 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .OpenFile => {
             if !s.applying {
+                if s.local_refuse("Opening a score file is not in the Mac app yet") { return }
                 s.notice = "Choose a score file…"
                 let _ = native.send(mut cmds, synth.Call.OpenScore)
             }
         }
         .SaveFile => {
             if s.status == "ready" || s.status == "loading" {
+                if s.local_refuse("Saving to a file is not in the Mac app yet") { return }
                 s.notice = "Saving the score…"
                 let _ = native.send(mut cmds, synth.Call.SaveScore { text: s.score.clone(), name: s.meta.title.clone() })
             }
@@ -1370,12 +1510,14 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .CloseExport => { s.export_open = false }
         .ExportWhat(what, scene) => {
             s.export_open = false
-            if s.status == "ready" {
-                let sc = if scene >= 0 { scene } else { s.export_scene_now() }
-                s.notice = "Exporting…"
-                let _ = native.send(mut cmds, synth.Call.Export { what: what.clone(), scene: sc })
-            } else {
-                s.notice = "Nothing to export until the score is ready"
+            if !s.local_refuse("Export is not in the Mac synth yet — sinew_cli render writes the same files") {
+                if s.status == "ready" {
+                    let sc = if scene >= 0 { scene } else { s.export_scene_now() }
+                    s.notice = "Exporting…"
+                    let _ = native.send(mut cmds, synth.Call.Export { what: what.clone(), scene: sc })
+                } else {
+                    s.notice = "Nothing to export until the score is ready"
+                }
             }
         }
         .GoPage(p) => {
@@ -1388,33 +1530,39 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .PlaySound(i) => {
             if i < s.sounds.len() {
                 let name = s.sounds[i].name.clone()
-                let _ = native.send(mut cmds, synth.Call.PlaySound { name, dry: s.is_dry(i) })
+                if s.local { s.local_sound(i, mut cmds) } else { let _ = native.send(mut cmds, synth.Call.PlaySound { name, dry: s.is_dry(i) }) }
             }
         }
         .SaveSound(i) => {
             if i < s.sounds.len() {
+                if s.local_refuse("Saving a sound to a file is not in the Mac app yet") { return }
                 s.notice = "Saving ${s.sounds[i].name}…"
                 let _ = native.send(mut cmds, synth.Call.ExportSound { name: s.sounds[i].name.clone(), file: 0, dry: s.is_dry(i) })
             }
         }
         .SaveAllSounds => {
             if s.sounds.len() > 0u64 {
+                if s.local_refuse("Saving sounds to a file is not in the Mac app yet") { return }
                 s.notice = "Saving all sounds…"
                 let _ = native.send(mut cmds, synth.Call.ExportSounds)
             }
         }
         .SoundDry(i, on) => {
-            let bit = 1u64 << i
-            if on { s.dry_on = s.dry_on | bit } else { s.dry_on = s.dry_on & (0xFFFFFFFFu64 ^ bit) }
+            let kept: Vec<u64> = []
+            for k in 0..s.dry_on.len() { if s.dry_on[k] != i { kept.push(s.dry_on[k]) } }
+            if on { kept.push(i) }
+            s.dry_on = kept
             if i < s.sounds.len() {
                 s.notice = if on { "${s.sounds[i].title} · dry" } else { "${s.sounds[i].title} · wet" }
             }
         }
         .ImportSounds => {
+            if s.local_refuse("Importing sounds is not in the Mac app yet") { return }
             s.notice = "Choose a folder with manifest.json and its WAV files…"
             let _ = native.send(mut cmds, synth.Call.ImportPack)
         }
         .ForgetSounds => {
+            if s.local_refuse("Forgetting an imported pack is not in the Mac app yet") { return }
             s.notice = "Using the sounds shipped with Sinew…"
             let _ = native.send(mut cmds, synth.Call.ForgetPack)
         }
@@ -1441,6 +1589,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .AddInstrument(i) => if i >= 0 && i.to_u64() < COUNT && !is_coming(i.to_u64()) { s.add_instrument(i, mut cmds) }
         .CapPick => {
+            if s.local_refuse("A learned instrument from a sound is not in the Mac app yet") { return }
             if s.cap_recording { let _ = native.send(mut cmds, synth.Call.MicStop); s.cap_recording = false }
             // Nothing is read yet while the picker is open: READING THE SOUND… comes once a file was chosen.
             s.cap_busy = ""
@@ -1448,6 +1597,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let _ = native.send(mut cmds, synth.Call.PickSound)
         }
         .CapMic => {
+            if s.local_refuse("A learned instrument from a sound is not in the Mac app yet") { return }
             if s.cap_recording {
                 s.cap_recording = false
                 s.cap_busy = "reading"
@@ -1463,6 +1613,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .CapLearn => {
+            if s.local_refuse("A learned instrument from a sound is not in the Mac app yet") { return }
             if s.cap_take != "" && s.cap_end - s.cap_start > 0.02 && s.cap_busy != "learning" {
                 s.cap_busy = "learning"
                 s.cap_learned = false
@@ -1471,11 +1622,13 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .CapHearCut => {
+            if s.local_refuse("Hearing a learned instrument is not in the Mac app yet") { return }
             if s.cap_take != "" && s.cap_end - s.cap_start > 0.02 {
                 let _ = native.send(mut cmds, synth.Call.CaptureHearCut { start: s.cap_start, end: s.cap_end })
             }
         }
         .CapHearRebuilt => {
+            if s.local_refuse("Hearing a learned instrument is not in the Mac app yet") { return }
             if s.cap_take != "" && s.cap_learned && s.cap_end - s.cap_start > 0.02 {
                 let _ = native.send(mut cmds, synth.Call.CaptureHearRebuilt { start: s.cap_start, end: s.cap_end })
             }
@@ -1488,6 +1641,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 if idx < s.meta.caps.len() {
                     let c = s.meta.caps[idx].clone()
                     if cap_has_note(c.clone()) != on {
+                        if s.local_refuse("A learned instrument's home note is not in the Mac app yet") { return }
                         s.run = 0u8
                         s.remember(0u8)
                         let h = if on { cap_round_key(c.root) } else { 60i64 }
@@ -1510,6 +1664,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
                         let cur = cap_home_key(c)
                         let nh = std.num.clamp<i64>(cur + d, 0i64, 127i64)
                         if nh != cur {
+                            if s.local_refuse("A learned instrument's home note is not in the Mac app yet") { return }
                             s.run = 0u8
                             s.remember(0u8)
                             s.meta.caps[idx].has_note = true
@@ -1526,6 +1681,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .CapAdd => {
             if s.cap_learned && !s.applying {
+                if s.local_refuse("Adding a learned instrument is not in the Mac app yet") { return }
                 s.run = 0u8
                 s.remember(0u8)
                 s.add_pending = true

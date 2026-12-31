@@ -1,0 +1,122 @@
+/// Ash and Candle, the piano-alone score: the bass and accompaniment voiced from the chord sequence, the tune
+/// shaped three times over it. The score half of compose/ash_and_candle.py + ash_score.py.
+namespace sinew_compose
+
+/// One chord of the sequence: its bass note, its root name, its kind ("min", "maj", "dom"), and its length in beats.
+pub struct AshChord {
+    pub bass: str = ""
+    pub root: str = ""
+    pub kind: str = ""
+    pub len: f64 = 0.0
+}
+
+/// One scene of Ash and Candle: its name, sentence, colour, beat span and tempo.
+pub struct AshScene {
+    pub name: str = ""
+    pub about: str = ""
+    pub color: str = ""
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub bpm: i64 = 0
+}
+
+pub const ASH_TA: str = "A4!:1.5 Bb4:.5 A4:1 F4:1 | G4!:1.5 A4:.5 G4:1 E4:1 | F4!:1.5 G4:.5 F4:1 D4:1 | E4:3 -:1 | Bb4!:1.5 C5:.5 Bb4:1 G4:1 | A4!:1.5 Bb4:.5 A4:1 F4:1 | G4!:1.5 F4:.5 E4:1 C#4:1 | D4:3 -:1"
+pub const ASH_TB: str = "C5!:2 A4:1 C5:1 | Bb4!:2 G4:1 Bb4:1 | A4!:1.5 G4:.5 F4:1 G4:1 | E4:3 -:1 | D5!:2 Bb4:1 D5:1 | C5!:2 A4:1 F4:1 | Bb4!:1 A4:1 G4:1 F4:1 | E4:3 -:1"
+
+/// The chord sequence: two bars of D minor, the A section, the B section in F, then A again.
+pub fn ash_seq() -> Vec<AshChord> {
+    let out: Vec<AshChord> = []
+    let a: Vec<AshChord> = [
+        AshChord { bass: "D2", root: "D", kind: "min", len: 4.0 },
+        AshChord { bass: "C#2", root: "A", kind: "dom", len: 4.0 },
+        AshChord { bass: "C2", root: "D", kind: "min", len: 2.0 },
+        AshChord { bass: "B1", root: "G", kind: "dom", len: 2.0 },
+        AshChord { bass: "A1", root: "A", kind: "maj", len: 4.0 },
+        AshChord { bass: "G2", root: "G", kind: "min", len: 4.0 },
+        AshChord { bass: "F2", root: "D", kind: "min", len: 4.0 },
+        AshChord { bass: "G2", root: "Eb", kind: "maj", len: 2.0 },
+        AshChord { bass: "A2", root: "A", kind: "dom", len: 2.0 },
+        AshChord { bass: "D2", root: "D", kind: "min", len: 4.0 },
+    ]
+    let b: Vec<AshChord> = [
+        AshChord { bass: "F2", root: "F", kind: "maj", len: 4.0 },
+        AshChord { bass: "E2", root: "C", kind: "dom", len: 4.0 },
+        AshChord { bass: "D2", root: "D", kind: "min", len: 4.0 },
+        AshChord { bass: "C2", root: "A", kind: "min", len: 4.0 },
+        AshChord { bass: "Bb1", root: "Bb", kind: "maj", len: 4.0 },
+        AshChord { bass: "A1", root: "F", kind: "maj", len: 4.0 },
+        AshChord { bass: "G1", root: "G", kind: "min", len: 4.0 },
+        AshChord { bass: "A1", root: "A", kind: "maj", len: 4.0 },
+    ]
+    out.push(AshChord { bass: "D2", root: "D", kind: "min", len: 4.0 })
+    out.push(AshChord { bass: "D2", root: "D", kind: "min", len: 4.0 })
+    for c in a.clone() { out.push(c.clone()) }
+    for c in b.clone() { out.push(c.clone()) }
+    for c in a.clone() { out.push(c.clone()) }
+    out
+}
+
+/// Ash and Candle as score JSON, as ash_score.py wrote it to scores/ash_and_candle.json.
+pub fn ash_score_json() -> str {
+    let seq = ash_seq()
+    let chords: Vec<(str, Vec<i64>)> = []
+    for c in seq.clone() { chords.push((c.root.clone(), kind_of(c.kind.clone()))) }
+    let v = voice(chords, 50, 64)
+    let bass: Vec<Note> = []
+    let acc: Vec<Note> = []
+    let b = 0.0
+    let last_a: u64 = 20
+    for i in 0..seq.len() {
+        let c = seq[i].clone()
+        let up = v[i].clone()
+        let soft = if i < 2u64 { 0.30 } else if i < last_a { 0.34 } else { 0.30 }
+        bass.push(Note { start: b, len: c.len, pitch: m(c.bass.clone()), vel: soft + 0.10 })
+        let order: Vec<i64> = if c.len == 4.0 { [-1, 0, 1, 2, 1, 2, 1, 0] } else { [-1, 0, 1, 2] }
+        for k in 0..order.len() {
+            let o = order[k]
+            if o >= 0 {
+                acc.push(Note { start: b + k.to_f64() / 2.0, len: std.num.min<f64>(1.0, c.len - k.to_f64() / 2.0), pitch: up[o.to_u64()], vel: soft - 0.05 + (if k == 4u64 { 0.03 } else { 0.0 }) })
+            }
+        }
+        b += c.len
+    }
+    let end = b
+    let tune_a = shape(tune(ASH_TA.clone(), 8.0, 0.58), 25.0)
+    let again = shape(tune(ASH_TA.clone(), 72.0, 0.5), 89.0)
+    let all: Vec<Note> = []
+    for n in bass.clone() {
+        if n.start < end - 4.0 { all.push(n) }
+    }
+    for n in acc.clone() {
+        if n.start < end - 4.0 { all.push(n) }
+    }
+    for n in tune_a.clone() { all.push(n) }
+    for n in shape(tune(ASH_TB.clone(), 40.0, 0.6), 57.0) { all.push(n) }
+    for n in again.clone() { all.push(n) }
+    all.push(Note { start: end - 4.0, len: 4.0, pitch: m("D2".clone()), vel: 0.4 })
+    all.push(Note { start: end - 3.5, len: 3.5, pitch: m("A2".clone()), vel: 0.26 })
+    all.push(Note { start: end - 3.0, len: 3.0, pitch: m("F3".clone()), vel: 0.24 })
+    all.push(Note { start: end - 2.5, len: 2.5, pitch: m("A3".clone()), vel: 0.24 })
+
+    let scenes: Vec<AshScene> = [
+        AshScene { name: "Candle", about: "Two bars alone, then the tune over a falling bass", color: "8fa3c4", x: 0.0, y: 40.0, bpm: 72 },
+        AshScene { name: "A little light", about: "The middle, in F major", color: "c9a45c", x: 40.0, y: 72.0, bpm: 74 },
+        AshScene { name: "Ash", about: "The tune comes home, softer", color: "ac3038", x: 72.0, y: 104.0, bpm: 68 },
+    ]
+    let s = "{\"title\": \"Ash and Candle\", \"subtitle\": \"Town at dusk, for piano alone\", \"seed\": 47, \"room\": ${room_json(0.7, 0.5, 0.26)}, \"scenes\": ["
+    let first_scene = true
+    for sc in scenes.clone() {
+        if !first_scene { s.push(", ") }
+        first_scene = false
+        let notes: Vec<Note> = []
+        for n in all.clone() {
+            if n.start >= sc.x && n.start < sc.y {
+                notes.push(Note { start: r3(n.start - sc.x), len: r3(std.num.min<f64>(n.len, sc.y - n.start)), pitch: n.pitch, vel: r3(n.vel) })
+            }
+        }
+        let bars = ((sc.y - sc.x) / 4.0).to_i64()
+        s.push("{\"name\": \"${esc(sc.name.clone())}\", \"about\": \"${esc(sc.about.clone())}\", \"color\": \"${sc.color}\", \"bpm\": ${sc.bpm}, \"beats_per_bar\": 4, \"bars\": $bars, \"parts\": [${part_json("piano".clone(), 0.9, 0.0, 0.0, [("felt".clone(), 0.35), ("pedal".clone(), 0.5)], notes)}]}")
+    }
+    s.push("]}")
+    s
+}

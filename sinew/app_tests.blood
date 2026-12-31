@@ -54,13 +54,12 @@ test "first start: the default starter Blood Vigil is shown" {
     let p = testing.phone<sinew.Msg>()
     let app = studio(mut p)
     ready(mut p, mut app)
-    assert p.sees("Blood")
-    assert p.sees("Vigil")
+    assert p.sees("Blood Vigil")
     assert p.sees("Heartbeat, 0:00")
     assert p.sees("The vigil, 0:15")
     assert p.sees("Ashes, 1:49")
     assert p.sees("00:00.0 / 00:40.5 · 64 BPM")
-    assert p.sees(testing.containing("SCENE 01 / 06"))
+    assert p.sees(testing.containing("Scene 01 / 06"))
 }
 
 test "first start: the studio boots the synth with the first starter (Blood Vigil) and its look" {
@@ -109,7 +108,7 @@ test "Space pressed before the score is ready is remembered and starts playback 
     assert !app.playing && p.asked("synth.play") == 0u64
     assert p.sees("Will start when the score is ready")
     p.key(mut app, "space")
-    assert p.sees("LOADING…") || p.sees("RENDERING")
+    assert p.sees("Loading…") || p.sees(testing.containing("Rendering"))
     p.key(mut app, "space")
     p.answer(mut app, "synth.load", synth.fake.ready(33.0))
     assert p.equals(app.status, "ready", "ready after the answer")
@@ -126,7 +125,7 @@ test "seeking by scene, by arrows and by the bars" {
     let second = app.meta.scenes[1].start
     assert p.equals(app.pos, second, "the playhead after tapping the second scene")
     assert p.asked("synth.seek") == 1u64
-    assert p.sees(testing.containing("SCENE 02 / 03"))
+    assert p.sees(testing.containing("Scene 02 / 03"))
     assert p.tap(mut app, "Hearthglow, 0:27")
     assert p.equals(app.meta.scenes[2].name, "Hearthglow", "the third scene's name")
     assert app.pos == app.meta.scenes[2].start
@@ -248,13 +247,13 @@ test "the score editor shows an error in place and applies the score once it is 
     assert !app.applying && app.editor_open
     assert app.score.contains("Village Morning")
     assert app.status == "ready"
-    assert p.sees(testing.containing("SCORE NOT APPLIED"))
+    assert p.sees(testing.containing("Score not applied"))
     assert p.sees(testing.containing("unknown score field 'mood'"))
     assert p.sees(testing.containing("\"mood\": \"dark\""))
     assert p.sees(testing.containing("^"))
     // Fix it: the error goes, Apply passes, the editor closes and the new score plays.
     assert p.type(mut app, "Score JSON", good_score())
-    assert p.gone(testing.containing("SCORE NOT APPLIED"))
+    assert p.gone(testing.containing("Score not applied"))
     assert p.tap(mut app, "Check and play the score")
     p.answer(mut app, "synth.load", synth.fake.ready(12.0))
     assert !app.editor_open && !app.applying
@@ -340,7 +339,7 @@ test "a clicked card and a scrubbed bar strip reach the app from the views" {
     // In a browser the Stem canvas takes the click and says which card was picked.
     p.says(mut app, synth.fake.picked(2))
     assert p.equals(app.panel, 2i64, "the panel opened by the view's word")
-    assert p.sees("Bass clarinet") && p.sees("BREATH")
+    assert p.sees("Bass clarinet") && p.sees("Breath")
     p.key(mut app, "escape")
     assert app.panel == -1i64
     // The Timeline canvas says where the bar strip was clicked or dragged.
@@ -359,8 +358,8 @@ test "the desk fills 1440 by 900 and the phone page scrolls at 390 by 844" {
     let wide = testing.phone_of(1440, 900)
     let app = calm_app(mut wide)
     ready(mut wide, mut app)
-    assert wide.sees("Export") && wide.sees(testing.containing("Concert piano")) && wide.sees(testing.containing("Waterphone")) && wide.sees("First Light, 0:00") && wide.sees("Village")
-    assert wide.tap(mut app, testing.containing("Waterphone"))
+    assert wide.sees("Export") && wide.sees(testing.containing("Concert piano")) && wide.sees(testing.containing("Waterphone, ")) && wide.sees("First Light, 0:00") && wide.sees("Village Morning")
+    assert wide.tap(mut app, testing.containing("Waterphone, "))
     assert wide.sees("Bowed cymbal") && wide.sees(testing.containing("keys C4–E5"))
     wide.key(mut app, "escape")
     let small = testing.phone_of(390, 844)
@@ -516,7 +515,7 @@ test "record: keys played go into the scene as notes, and one take is one step o
     let take1 = good_score().replace("[[0, 1, 60, 0.6]]", "[[0, 1, 60, 0.6], [3, 0.5, 60, 0.8]]")
     p.answer(mut app, "synth.record", synth.fake.recorded(take1))
     assert app.rec_count == 1u64 && app.draft == take1
-    assert p.sees(testing.containing("1 NOTE"))
+    assert p.sees(testing.containing("1 note"))
     p.says(mut app, synth.fake.at(3.0))
     p.key(mut app, "d")
     assert p.equals(p.asked("synth.record"), 2u64, "a second note")
@@ -760,7 +759,7 @@ test "sounds: one window per spell with a wet/dry switch, and an imported pack t
     assert p.equals(p.asked("synth.import_pack"), 1u64, "import calls")
     p.answer(mut app, "synth.import_pack", synth.fake.sounds(imported_sounds()))
     assert p.equals(app.sounds_source, "newpack", "the pack's name")
-    assert app.sounds.len() == 1u64 && app.dry_on == 0u64
+    assert app.sounds.len() == 1u64 && app.dry_on.len() == 0u64
     assert p.sees(testing.containing("Imported pack · newpack"))
     assert p.sees("Use the built-in sounds")
     assert p.tap(mut app, "Use the built-in sounds")
@@ -1050,7 +1049,7 @@ test "learned note switch: HAS A NOTE / NO NOTE starts from pitch_sure, sets hom
     p.answer(mut app, "synth.load", synth.fake.ready(12.0))
     app.open_panel(sinew.COUNT.to_i64())
     p.show(mut app)
-    assert p.sees("No note") && p.sees("Has a note") && p.sees(testing.containing("HOME C4"))
+    assert p.sees("No note") && p.sees("Has a note") && p.sees(testing.containing("Home C4"))
     assert !p.sees("Raise the home note a semitone")
     // Switch to HAS A NOTE: home becomes round(root) = 111, the panel opens on its octave (C8..E9), synth is told.
     let has_score = anvil.replace("\"home\": 60, \"has_note\": false", "\"home\": 111, \"has_note\": true")
@@ -1058,12 +1057,12 @@ test "learned note switch: HAS A NOTE / NO NOTE starts from pitch_sure, sets hom
     assert p.tap(mut app, "Has a note")
     assert p.equals(p.asked("synth.capture_home"), 1u64, "switch calls capture_home")
     assert app.meta.caps[0].has_note && app.meta.caps[0].home == 111.0 && app.key_base == 108i64
-    assert p.sees(testing.containing("HOME D#8")) && p.sees("Raise the home note a semitone") && p.sees("Lower the home note a semitone")
+    assert p.sees(testing.containing("Home D#8")) && p.sees("Raise the home note a semitone") && p.sees("Lower the home note a semitone")
     p.says(mut app, synth.fake.capture_set(has_score.clone()))
     // Move the home note by semitones.
     assert p.tap(mut app, "Raise the home note a semitone")
     assert app.meta.caps[0].home == 112.0 && p.equals(p.asked("synth.capture_home"), 2u64, "home step calls")
-    assert p.sees(testing.containing("HOME E8"))
+    assert p.sees(testing.containing("Home E8"))
     p.says(mut app, synth.fake.capture_set(up_score.clone()))
     assert p.tap(mut app, "Lower the home note a semitone")
     assert app.meta.caps[0].home == 111.0 && p.equals(p.asked("synth.capture_home"), 3u64, "home step back")
@@ -1072,7 +1071,7 @@ test "learned note switch: HAS A NOTE / NO NOTE starts from pitch_sure, sets hom
     assert p.tap(mut app, "No note")
     assert !app.meta.caps[0].has_note && app.meta.caps[0].home == 60.0 && app.key_base == 60i64
     assert p.equals(p.asked("synth.capture_home"), 4u64, "no-note calls")
-    assert p.sees(testing.containing("HOME C4")) && !p.sees("Raise the home note a semitone")
+    assert p.sees(testing.containing("Home C4")) && !p.sees("Raise the home note a semitone")
     p.says(mut app, synth.fake.capture_set(anvil.clone()))
     // Undo puts both the switch and the home note back (through the score text it loads).
     p.key(mut app, "cmd+z")
@@ -1135,7 +1134,7 @@ test "every instrument's keys can shift an octave with Z and X and open on the m
     p.answer(mut app, "synth.load", synth.fake.ready(40.5))
     assert p.tap(mut app, testing.containing("Concert piano"))
     assert app.key_base == 60i64 && p.sees("Note C4") && p.sees("Octave down (Z)") && p.sees("Octave up (X)")
-    assert p.sees(testing.containing("KEYS C4–E5")) && p.sees(testing.containing("RANGE 36–96 keys"))
+    assert p.sees(testing.containing("Keys C4–E5")) && p.sees(testing.containing("range 36–96 keys"))
     p.key(mut app, "z")
     assert app.key_base == 48i64 && p.sees("Note C3")
     assert p.tap(mut app, "Note C3")
@@ -1160,9 +1159,9 @@ test "every instrument's keys can shift an octave with Z and X and open on the m
     p.key(mut app, "escape")
     // Upright bass (E1–G4) opens on C2 (36); shifted down to C1 (24) the bass notes E1.. are reachable, and keys below E1 do nothing.
     assert p.scroll_to(mut app, testing.containing("Upright bass")) && p.tap(mut app, testing.containing("Upright bass"))
-    assert app.panel == 6i64 && app.key_base == 36i64 && p.sees(testing.containing("KEYS C2–E3")) && p.sees(testing.containing("RANGE E1–G4 plucked"))
+    assert app.panel == 6i64 && app.key_base == 36i64 && p.sees(testing.containing("Keys C2–E3")) && p.sees(testing.containing("range E1–G4 plucked"))
     p.key(mut app, "z")
-    assert app.key_base == 24i64 && p.sees(testing.containing("KEYS C1–E2"))
+    assert app.key_base == 24i64 && p.sees(testing.containing("Keys C1–E2"))
     assert !p.sees("Note C1")
     p.key(mut app, "a")
     assert p.equals(p.asked("synth.note"), 2u64, "C1 is below the bass's range and does not sound")
@@ -1234,17 +1233,17 @@ test "a new instrument from a sound: pick a file, cut it, learn it, hear it, nam
     assert app.add_open
     assert p.sees("New instrument from a sound") && p.sees("Pick a sound file") && p.sees("Record from the microphone")
     assert p.equals(p.asked("synth.mic_start"), 0u64, "neither by opening the window")
-    // Pick a file: nothing is being read while the picker is still open; choosing a file says READING THE SOUND…,
+    // Pick a file: nothing is being read while the picker is still open; choosing a file says Reading the sound…,
     // and the take comes back with its length; the cut starts as the whole take.
     assert p.tap(mut app, "Pick a sound file")
     assert p.equals(p.asked("synth.pick_sound"), 1u64, "pick calls")
-    assert !p.sees("READING THE SOUND…")
+    assert !p.sees("Reading the sound…")
     p.says(mut app, synth.fake.reading())
     assert p.equals(app.cap_busy, "reading", "busy after Reading")
-    assert p.sees("READING THE SOUND…")
+    assert p.sees("Reading the sound…")
     // A cancelled picker goes back to the start text.
     p.answer(mut app, "synth.pick_sound", synth.fake.cancelled())
-    assert !p.sees("READING THE SOUND…") && p.sees(testing.containing("DROP OR PICK A WAV, MP3 OR OGG FILE"))
+    assert !p.sees("Reading the sound…") && p.sees(testing.containing("Drop or pick a WAV, MP3 or OGG file"))
     assert p.tap(mut app, "Pick a sound file")
     p.says(mut app, synth.fake.reading())
     p.answer(mut app, "synth.pick_sound", synth.fake.take("recorder-1-original.wav", 1.5))
@@ -1279,7 +1278,7 @@ test "a new instrument from a sound: pick a file, cut it, learn it, hear it, nam
     // Name and colour.
     assert p.type(mut app, "Name", "Pocket Recorder")
     assert p.equals(app.cap_name, "Pocket Recorder", "the chosen name")
-    assert p.tap(mut app, "Colour 5f9c86")
+    assert p.tap(mut app, "Colour 9a5cff")
     assert p.equals(app.cap_color, 3u8, "the chosen colour")
     // Add it: Capture writes the part into the score (body inside); it lands in the score in play and its panel opens.
     let steps = app.undo.len()
@@ -1295,7 +1294,7 @@ test "a new instrument from a sound: pick a file, cut it, learn it, hear it, nam
     assert p.equals(app.meta.caps[0].color, "5f9c86", "its colour in the score")
     assert p.equals(app.panel, 23i64, "its panel opened straight away, keys ready: learned instruments sit behind the 23 of the table")
     assert !app.add_open
-    assert p.sees("Pocket Recorder") && p.sees(testing.containing("LEARNED FROM A SOUND")) && p.sees(testing.containing("HELD"))
+    assert p.sees("Pocket Recorder") && p.sees(testing.containing("Learned from a sound")) && p.sees(testing.containing("held"))
     // A held body has Size, Attack, Release, Vibrato and Dirt.
     assert p.sees("Size") && p.sees("Attack") && p.sees("Release") && p.sees("Vibrato") && p.sees("Dirt")
     assert p.check(!p.sees("Material") && !p.sees("Hardness"), "no struck-only sliders on a held body")
@@ -1328,4 +1327,48 @@ test "a new instrument from a sound: pick a file, cut it, learn it, hear it, nam
     assert !app.cap_recording
     p.says(mut app, synth.fake.take("Microphone take", 2.0))
     assert p.equals(app.cap_name, "Microphone take", "the take's name") || p.equals(app.cap_name, "Pocket Recorder", "the name already chosen is kept")
+}
+
+test "the Sounds page on the desk shows more than sixty-four sounds, and the last of them has its own dry switch" {
+    let p = testing.phone_of<sinew.Msg>(1440, 810)
+    let app = sinew.App.fresh()
+    app.system = p.system
+    let list = ""
+    for i in 0..80u64 {
+        if i > 0u64 { list = "$list," }
+        list = "$list{\"name\":\"s$i\",\"title\":\"Sound $i\",\"set\":\"fight\",\"files\":[\"s$i.ogg\"],\"dry\":[\"s${i}_dry.ogg\"],\"length\":1.0,\"loudness\":-20.0,\"peak\":-1.0,\"peaks\":[0.5,1.0]}"
+    }
+    app.hear_sounds("{\"version\":1,\"sets\":[{\"id\":\"fight\",\"name\":\"Fight\"}],\"sounds\":[$list]}")
+    app.page = 1u8
+    p.show(mut app)
+    assert p.sees("Play Sound 0") && app.sounds.len() == 80u64
+    assert p.scroll_to(mut app, "Switch Sound 79 to its dry version")
+    assert p.tap(mut app, "Switch Sound 79 to its dry version")
+    assert app.is_dry(79u64) && !app.is_dry(15u64)
+    assert p.tap(mut app, "Switch Sound 79 to its wet version")
+    assert !app.is_dry(79u64)
+}
+
+test "a track has one clip for a scene, with the notes of all its parts there" {
+    let app = sinew.App.fresh()
+    assert app.meta.clips.len() > 0u64
+    for a in 0..app.meta.clips.len() {
+        assert app.meta.clips[a].notes.len() > 0u64
+        for b in a + 1u64..app.meta.clips.len() {
+            assert app.meta.clips[a].scene != app.meta.clips[b].scene || app.meta.clips[a].slot != app.meta.clips[b].slot
+        }
+    }
+}
+
+test "with an instrument open L plays its note and does not loop the scene" {
+    for wide in [false, true] {
+        let p: testing.Phone<sinew.Msg> = if wide { testing.phone_of(1440, 900) } else { testing.phone() }
+        let app = calm_app(mut p)
+        ready(mut p, mut app)
+        p.says(mut app, synth.fake.picked(0))
+        let (notes, loops) = (p.asked("synth.note"), p.asked("synth.loop"))
+        p.key(mut app, "l")
+        assert app.loop_scene == -1i64 && p.asked("synth.loop") == loops
+        assert p.asked("synth.note") == notes + 1u64
+    }
 }

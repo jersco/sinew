@@ -26,7 +26,7 @@ pub fn instrument_layer(s: App, mut v: ui.View<Msg>, e: vein.Env, w: f32, h: f32
     let pw = std.num.min<f32>(if wide { 900.0 } else { w - 16.0 }, w - 16.0)
     let edge = rgb(mix_u32(LEAD_HI, hex, 0.55))
     let st = dialog(mut v, ui.Insets { left: if wide { 26.0 } else { 14.0 }, top: 18.0, right: if wide { 26.0 } else { 14.0 }, bottom: 20.0 }, edge)
-    v.stack("instrument-layer", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, bg: .Some(rgb(0x030203u32, 0.84)), pad: ui.Insets.zero(), transition: .Snap }) }) { mut v =>
+    v.stack("instrument-layer", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, bg: .Some(rgb(0x030203u32, 0.66)), pad: ui.Insets.zero(), transition: .Snap }) }) { mut v =>
         v.col("around", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(if wide { 24.0 } else { 8.0 }) }) { mut v =>
             v.col("instrument", ui.Box { w: .Fixed(pw), h: .Hug, gap: if wide { 14.0 } else { 10.0 }, style: st }) { mut v =>
                 // Escape closes the panel; the computer keys play its notes; undo and redo work here too.
@@ -42,20 +42,53 @@ pub fn instrument_layer(s: App, mut v: ui.View<Msg>, e: vein.Env, w: f32, h: f32
                 panel_head(s, mut v, e, inst, col, wide, sc)
                 // The instrument's own strand, large, across the panel's top: playing a key makes it swing. (On a
                 // phone the panel has no room for it and the keys come straight under the name.)
-                if wide {
+                if wide && !s.local {
                     v.col("strand-box", ui.Box { w: .Fill, h: .Fixed(58.0), style: v.style(ui.Style { pad: ui.Insets.zero() }) }) { mut v =>
                         native.show(mut v, "strand", synth.View.Strand { instrument: inst.to_i64(), color: hex6(hex) }, .Fill, .Fill, 0.0) { ev => .Some(.Heard(ev)) }
                     }
                 }
                 panel_keys(s, mut v, e, inst, col, hex, wide, pw)
-                panel_controls(s, mut v, e, inst, col, wide)
+                panel_controls(s, mut v, e, inst, col, wide, false)
                 panel_foot(s, mut v, e, inst, col, wide)
             }
         }
     }
 }
 
-/// The panel's head: the instrument's name as written, in Grenze Gotisch, how it plays in this scene, and Close.
+/// The same instrument, standing in the workbench's inspector at the right of the wide desk instead of over it:
+/// the desk stays in sight, and pressing another track changes the instrument here. It scrolls where the window is
+/// short. Where the window has no room for the inspector beside the desk, `instrument_layer` above draws it over
+/// the desk instead.
+pub fn instrument_inspector(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    if s.panel < 0 || s.panel >= COUNT.to_i64() + s.meta.caps.len().to_i64() { return }
+    let inst = s.panel.to_u64()
+    let hex = hex_u32(s.slot_hex(inst))
+    let side = 10.0
+    let wide = v.width() - side * 2.0
+    v.scroll("inspector-scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("inspector", ui.Box { w: .Fill, h: .Hug, gap: 18.0, pad: ui.Insets { left: side, top: 6.0, right: side, bottom: 16.0 } }) { mut v =>
+            vein.bare.shortcut(mut v, "escape", Msg.ClosePanel)
+            if !(inst < COUNT && is_pads(inst)) {
+                v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods {}, Msg.PanelOctave(-1))
+                v.key(ui.KeyIn.Char { ch: 120u32 }, ui.Mods {}, Msg.PanelOctave(1))
+            }
+            v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                v.col("titles", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                    caps1(mut v, e, "name", s.slot_name(inst), 15.0, ui.FACE_SEMIBOLD, rgb(BONE))
+                    caps1(mut v, e, "how", if inst < COUNT { "${stem_words(s.scene_now(), inst)}  ·  ${control_notes(s, inst)}" } else { "Learned from a sound" }, 11.0, ui.FACE_REGULAR, rgb(ASH_DIM))
+                }
+                vein.icon_button(mut v, e, "close", "Close", "xmark", Msg.ClosePanel, vein.IconSpec { points: .Some(12.0), color: .Some(rgb(ASH)) })
+            }
+            panel_keys(s, mut v, e, inst, rgb(hex), hex, false, wide + 28.0)
+            rule(mut v, "to-controls")
+            panel_controls(s, mut v, e, inst, rgb(hex), false, true)
+            rule(mut v, "to-level")
+            panel_foot(s, mut v, e, inst, rgb(hex), false)
+        }
+    }
+}
+
+/// The panel's head: the instrument's name as written, in the plain face, how it plays in this scene, and Close.
 pub fn panel_head(s: App, mut v: ui.View<Msg>, e: vein.Env, inst: u64, col: ui.Color, wide: bool, sc: SceneInfo) {
     v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
         // A small diamond of the instrument's glass beside its name.
@@ -92,13 +125,14 @@ pub fn panel_keys(s: App, mut v: ui.View<Msg>, e: vein.Env, inst: u64, col: ui.C
                 let lit = s.lit_note == midi && s.lit_gen > 0u64
                 let key = "pad$i"
                 v.key(ui.KeyIn.Char { ch: pad_key(inst, i) }, ui.Mods {}, Msg.PlayNote(midi))
-                let bg = if lit { mix_u32(hex, BONE, 0.40) } else { mix_u32(PANEL_DEEP, hex, 0.16) }
-                let pst = v.style(ui.Style { bg: .Some(rgb(bg)), radius: 0.0, corners: .Rounded, border_w: HAIR, border: .Some(rgb(mix_u32(hex, BONE, if lit { 0.3 } else { 0.0 }), if lit { 0.95 } else { 0.6 })), pad: ui.Insets.zero(), transition: .Snap })
-                vein.bare.press(mut v, e, key, name, ui.Box { w: .Fill, h: .Fill, style: pst }, Msg.PlayNote(midi), vein.bare.PressSpec { give: 0.03, lit: .Some(rgb(mix_u32(hex, BONE, 0.40))) }) { mut v, move _p =>
+                let hue = inst_glass(inst)
+                let bg = if lit { hue } else { BUTTON }
+                let pst = v.style(ui.Style { bg: .Some(rgb(bg)), radius: 8.0, corners: .Rounded, border_w: HAIR, border: .Some(rgb(if lit { mix_u32(hue, 0xFFFFFFu32, 0.4) } else { mix_u32(LEAD_HI, hue, 0.35) })), pad: ui.Insets.zero(), transition: .Snap })
+                vein.bare.press(mut v, e, key, name, ui.Box { w: .Fill, h: .Fill, style: pst }, Msg.PlayNote(midi), vein.bare.PressSpec { give: 0.03, lit: .Some(rgb(hue, 0.5)) }) { mut v, move _p =>
                     v.col("rows", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 4.0 }) { mut v =>
                         v.decorative()
-                        display(mut v, e, "nm", name, if wide { 22.0 } else { 18.0 }, if lit { rgb(INK_DARK) } else { rgb(BONE) }, 0.2)
-                        mono(mut v, e, "hint", "${pad_hint(inst, i)}  ·  NOTE $midi", if wide { 9.0 } else { 8.0 }, ui.FACE_MEDIUM, if lit { rgb(INK_DARK) } else { col.with_alpha(0.95) }, 0.7)
+                        caps1(mut v, e, "nm", name, 13.0, ui.FACE_SEMIBOLD, rgb(BONE))
+                        caps1(mut v, e, "hint", pad_hint(inst, i), 11.0, ui.FACE_MEDIUM, rgb(if lit { BONE } else { ASH }), 0.7)
                     }
                 }
             }
@@ -149,7 +183,7 @@ pub fn panel_keys(s: App, mut v: ui.View<Msg>, e: vein.Env, inst: u64, col: ui.C
             }
             mono1(mut v, e, "keys-range", "KEYS ${midi_name(base)}–${midi_name(base + 16i64)}", if wide { 9.0 } else { 8.0 }, ui.FACE_BOLD, rgb(ASH), 0.6)
             if inst < COUNT {
-                caps1(mut v, e, "range-text", "· RANGE ${inst_range(inst)}", if wide { 8.5 } else { 7.5 }, ui.FACE_MEDIUM, rgb(ASH_DIM), 0.5)
+                caps1(mut v, e, "range-text", "· range ${inst_range(inst)}", if wide { 8.5 } else { 7.5 }, ui.FACE_MEDIUM, rgb(ASH_DIM), 0.5)
             }
             vein.spacer(mut v)
             if base < b.max_base {
@@ -200,8 +234,8 @@ pub fn panel_record(s: App, mut v: ui.View<Msg>, e: vein.Env, inst: u64, hex: u3
     let hot = mix_u32(hex, BONE, 0.40)
     v.row("record", ui.Box { w: .Fill, h: .Hug, gap: if wide { 8.0 } else { 6.0 }, align: .Center }) { mut v =>
         if s.recording {
-            pill(mut v, e, "record", "Stop recording", "STOP · REC", Msg.ToggleRecord, Pill { h: 30.0, pad_x: 12.0, pt: 9.5, tracking: 0.9, lit: BLOOD, ink: BONE, edge_a: 0.0 })
-            mono(mut v, e, "rec-now", "${s.rec_count} ${if s.rec_count == 1u64 { "NOTE" } else { "NOTES" }}", 9.5, ui.FACE_BOLD, rgb(CANDLE), 0.7)
+            pill(mut v, e, "record", "Stop recording", "STOP · REC", Msg.ToggleRecord, Pill { h: 30.0, pad_x: 12.0, pt: 9.5, tracking: 0.9, lit: RED, ink: INK_DARK, edge_a: 0.0 })
+            mono(mut v, e, "rec-now", "${s.rec_count} ${if s.rec_count == 1u64 { "NOTE" } else { "NOTES" }}", 9.5, ui.FACE_BOLD, rgb(RED), 0.7)
         } else {
             pill(mut v, e, "record", "Record", "RECORD", Msg.ToggleRecord, Pill { h: 30.0, pad_x: 12.0, pt: 9.5, tracking: 0.9, bg: 0x120e12, edge: mix_u32(hex, LEAD_HI, 0.4), edge_a: 0.9, ink: BONE })
         }
@@ -212,7 +246,7 @@ pub fn panel_record(s: App, mut v: ui.View<Msg>, e: vein.Env, inst: u64, hex: u3
         if wide {
             vein.spacer(mut v)
             if s.recording {
-                caps1(mut v, e, "hint", "PLAY THE KEYS · NOTES GO INTO THE SCENE PLAYING NOW", 9.0, ui.FACE_MEDIUM, rgb(CANDLE), 0.6)
+                caps1(mut v, e, "hint", "PLAY THE KEYS · NOTES GO INTO THE SCENE PLAYING NOW", 9.0, ui.FACE_MEDIUM, rgb(RED), 0.6)
             } else {
                 caps1(mut v, e, "hint", "RECORD PUTS THE KEYS PLAYED INTO THE SCENE AS NOTES · ONE TAKE IS ONE UNDO", 9.0, ui.FACE_MEDIUM, rgb(ASH), 0.4)
             }
@@ -241,16 +275,17 @@ pub fn white_key(mut v: ui.View<Msg>, e: vein.Env, i: u64, hex: u32, wide: bool,
     let name = midi_name(midi)
     let key = "white$i"
     // A shade darker than bone so the keys sit under the panel's light; lit in the instrument's glass while sounding.
-    let plain = if on { mix_u32(0xa89b89u32, hex, 0.08) } else { 0x2a2628u32 }
-    let hot = mix_u32(hex, BONE, 0.42)
+    let plain = if on { 0xE9E3EEu32 } else { 0x26202Fu32 }
+    let hot = mix_u32(hex, 0xFFFFFFu32, 0.25)
     let bg = if lit { hot } else { plain }
-    let st = v.style(ui.Style { bg: .Some(rgb(bg)), radius: 1.0, corners: .Rounded, border_w: HAIR, border: .Some(rgb(if lit { mix_u32(hex, BONE, 0.2) } else if on { 0x070506 } else { 0x1a1719 })), pad: ui.Insets.zero(), transition: .Snap })
+    let st = v.style(ui.Style { bg: .Some(rgb(bg)), radius: 4.0, corners: .Rounded, border_w: HAIR, border: .Some(rgb(if lit { hex } else if on { 0x070506 } else { 0x1a1719 })), pad: ui.Insets.zero(), transition: .Snap })
     if on {
         vein.bare.press(mut v, e, key, "Note $name", ui.Box { w: .Fill, h: .Fixed(kh), style: st }, Msg.PlayNote(midi), vein.bare.PressSpec { give: 0.025, lit: .Some(rgb(hot)) }) { mut v, move _p =>
             v.col("rows", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, gap: 1.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 7.0 } }) { mut v =>
                 v.decorative()
-                caps(mut v, e, "k", WHITE_HINT[i], if wide { 11.0 } else { 8.5 }, ui.FACE_BOLD, rgb(if lit { INK_DARK } else { 0x2a1f1d }), 0.2)
-                mono(mut v, e, "n", name, if wide { 7.5 } else { 6.5 }, ui.FACE_MEDIUM, rgb(if lit { INK_DARK } else { 0x453a36 }), 0.2)
+                caps(mut v, e, "k", WHITE_HINT[i], 11.0, ui.FACE_BOLD, rgb(if lit { INK_DARK } else { 0x2a1f1d }), 0.2)
+                // Only the C is named, as on a real keyboard's stickers: the rest follow from it.
+                if wide || i % 7u64 == 0u64 { mono(mut v, e, "n", name, 11.0, ui.FACE_REGULAR, rgb(if lit { INK_DARK } else { 0x7A6A6D })) }
             }
         }
     } else {
@@ -258,8 +293,7 @@ pub fn white_key(mut v: ui.View<Msg>, e: vein.Env, i: u64, hex: u32, wide: bool,
             v.decorative()
             v.col("rows", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, gap: 1.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 7.0 } }) { mut v =>
                 v.decorative()
-                caps(mut v, e, "k", WHITE_HINT[i], if wide { 11.0 } else { 8.5 }, ui.FACE_BOLD, rgb(0x4a4145u32), 0.2)
-                mono(mut v, e, "n", name, if wide { 7.5 } else { 6.5 }, ui.FACE_MEDIUM, rgb(0x4a4145u32), 0.2)
+                caps(mut v, e, "k", WHITE_HINT[i], 11.0, ui.FACE_BOLD, rgb(0x4a4145u32), 0.2)
             }
         }
     }
@@ -270,13 +304,13 @@ pub fn white_key(mut v: ui.View<Msg>, e: vein.Env, i: u64, hex: u32, wide: bool,
 pub fn black_key(mut v: ui.View<Msg>, e: vein.Env, i: u64, hex: u32, wide: bool, lit: bool, midi: i64, on: bool) {
     let name = midi_name(midi)
     let key = "black$i"
-    let hot = mix_u32(hex, BONE, 0.38)
-    let st = v.style(ui.Style { bg: .Some(rgb(if lit { hot } else if on { 0x151015u32 } else { 0x0d0b0eu32 })), radius: 1.0, corners: .Rounded, border_w: HAIR, border: .Some(rgb(if lit { mix_u32(hex, BONE, 0.25) } else if on { 0x050405 } else { 0x141114 })), pad: ui.Insets.zero(), transition: .Snap })
+    let hot = hex
+    let st = v.style(ui.Style { bg: .Some(rgb(if lit { hot } else if on { 0x151015u32 } else { 0x0d0b0eu32 })), radius: 3.0, corners: .Rounded, border_w: HAIR, border: .Some(rgb(if lit { mix_u32(hex, BONE, 0.25) } else if on { 0x050405 } else { 0x141114 })), pad: ui.Insets.zero(), transition: .Snap })
     if on {
         vein.bare.press(mut v, e, key, "Note $name", ui.Box { w: .Fill, h: .Fill, style: st }, Msg.PlayNote(midi), vein.bare.PressSpec { give: 0.03, lit: .Some(rgb(hot)) }) { mut v, move _p =>
             v.col("rows", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 6.0 } }) { mut v =>
                 v.decorative()
-                caps(mut v, e, "k", BLACK_HINT[i], if wide { 10.0 } else { 7.5 }, ui.FACE_BOLD, rgb(if lit { INK_DARK } else { 0xc9bfb0 }), 0.2)
+                caps(mut v, e, "k", BLACK_HINT[i], 10.0, ui.FACE_BOLD, rgb(if lit { INK_DARK } else { 0xc9bfb0 }), 0.2)
             }
         }
     } else {
@@ -284,21 +318,26 @@ pub fn black_key(mut v: ui.View<Msg>, e: vein.Env, i: u64, hex: u32, wide: bool,
             v.decorative()
             v.col("rows", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 6.0 } }) { mut v =>
                 v.decorative()
-                caps(mut v, e, "k", BLACK_HINT[i], if wide { 10.0 } else { 7.5 }, ui.FACE_BOLD, rgb(0x3a3336u32), 0.2)
+                caps(mut v, e, "k", BLACK_HINT[i], 10.0, ui.FACE_BOLD, rgb(0x3a3336u32), 0.2)
             }
         }
     }
 }
 
 /// The instrument's two or three controls as sliders, named as the score names them (`felt`, `pedal`, ...).
+/// Side by side where the panel is wide; `stacked` (the inspector's width) puts one slider to a row instead.
 @inline
-pub fn panel_controls(s: App, mut v: ui.View<Msg>, e: vein.Env, inst: u64, col: ui.Color, wide: bool) {
+pub fn panel_controls(s: App, mut v: ui.View<Msg>, e: vein.Env, inst: u64, col: ui.Color, wide: bool, stacked: bool) {
     if inst >= COUNT {
         // A learned instrument: five sliders for its body kind — struck: size, material, hardness, strike place, dirt;
         // held: size, attack, release, vibrato, dirt — which are its change JSON.
         if wide {
             v.row("controls", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Start }) { mut v =>
                 for k in 0..CAP_N { cap_slider(s, mut v, e, inst, k, wide) }
+            }
+        } else if stacked {
+            v.col("controls", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+                for k in 0..CAP_N { cap_slider(s, mut v, e, inst, k, false) }
             }
         } else {
             v.col("controls", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
@@ -315,8 +354,14 @@ pub fn panel_controls(s: App, mut v: ui.View<Msg>, e: vein.Env, inst: u64, col: 
         return
     }
     let nc = control_count(inst)
-    v.row("controls", ui.Box { w: .Fill, h: .Hug, gap: if wide { 26.0 } else { 14.0 }, align: .Start }) { mut v =>
-        for k in 0..nc { control_slider(s, mut v, e, inst, k, col, wide) }
+    if stacked {
+        v.col("controls", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+            for k in 0..nc { control_slider(s, mut v, e, inst, k, col, wide) }
+        }
+    } else {
+        v.row("controls", ui.Box { w: .Fill, h: .Hug, gap: if wide { 26.0 } else { 14.0 }, align: .Start }) { mut v =>
+            for k in 0..nc { control_slider(s, mut v, e, inst, k, col, wide) }
+        }
     }
 }
 
@@ -343,26 +388,17 @@ pub fn cap_slider(s: App, mut v: ui.View<Msg>, e: vein.Env, inst: u64, k: u64, w
     }
 }
 
-/// One slider: rail, fill in the instrument's glass, and a bone knob. Words are the control's name.
+/// What a slider sets: a control of the open instrument, or its level.
 pub enum SliderTarget { Control(u64), Level }
 
-/// One slider: rail, fill in the instrument's glass, and a bone knob. Words are the control's name.
+/// One slider, Vein's own. `words` are the control's name.
 @inline
-pub fn slider(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, value: f32, fill_u32: u32, target: SliderTarget) {
-    vein.bare.range(mut v, e, key, words, ui.Box { w: .Fill, h: .Fixed(32.0) }, value, { x =>
-        match target { .Control(k) => Msg.PanelControl(k, x), .Level => Msg.PanelLevel(x) }
-    }, vein.bare.RangeSpec { thumb: 14.0 }) { mut v, move r =>
-        v.col("railbox", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v =>
-            v.rect("rail", ui.Box { w: .Fill, h: .Fixed(3.0), style: fill(mut v, rgb(0x241c21), 0.0) })
-        }
-        v.col("fillbox", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v =>
-            v.col("filled", ui.Box { w: .Fixed(7.0), h: .Fixed(3.0), style: fill(mut v, rgb(fill_u32), 0.0) }) { mut v => r.fill(mut v) }
-        }
-        v.col("knob", ui.Box { w: .Fixed(14.0), h: .Fill, justify: .Center, align: .Center }) { mut v =>
-            r.thumb(mut v)
-            v.rect("knob-shape", ui.Box { w: .Fixed(9.0), h: .Fixed(9.0), style: v.style(ui.Style { bg: .Some(rgb(BONE)), rotation: 45.0, pad: ui.Insets.zero() }) })
-        }
+pub fn slider(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, value: f32, light: u32, target: SliderTarget) {
+    let low = e.with { t =>
+        t.size.slider_h = 32.0
+        t.colors.tint = vein.same(light)
     }
+    vein.slider(mut v, low, key, words, value) { x => match target { .Control(k) => Msg.PanelControl(k, x), .Level => Msg.PanelLevel(x) } }
 }
 
 /// One control: its name and value, a slider, and the words at its two ends.
@@ -400,19 +436,19 @@ pub fn panel_foot(s: App, mut v: ui.View<Msg>, e: vein.Env, inst: u64, col: ui.C
             level_slider(s, mut v, e, inst)
             v.row("acts", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                 if muted {
-                    pill(mut v, e, "mute", "Unmute", "MUTED", Msg.PanelMute, Pill { bg: 0x2a1014, edge: BLOOD, ink: BONE, h: 32.0, pad_x: 14.0, pt: 10.0, tracking: 0.9 })
+                    pill(mut v, e, "mute", "Unmute", "MUTED", Msg.PanelMute, Pill { fill: !wide, bg: 0x1A1408u32, edge: RED, ink: BONE, h: 32.0, pad_x: 14.0, pt: 10.0, tracking: 0.9 })
                 } else {
-                    pill(mut v, e, "mute", "Mute", "MUTE", Msg.PanelMute, Pill { h: 32.0, pad_x: 14.0, pt: 10.0, tracking: 0.9, bg: 0x120e12, edge: LEAD_HI, ink: BONE })
+                    pill(mut v, e, "mute", "Mute", "MUTE", Msg.PanelMute, Pill { fill: !wide, h: 32.0, pad_x: 14.0, pt: 10.0, tracking: 0.9, bg: 0x120e12, edge: LEAD_HI, ink: BONE })
                 }
                 if soloed {
-                    pill(mut v, e, "solo", "Unsolo", "SOLO ON", Msg.PanelSolo, Pill { lit: mix_u32(inst_glass(inst), BONE, 0.42), ink: INK_DARK, edge_a: 0.0, h: 32.0, pad_x: 14.0, pt: 10.0, tracking: 0.9 })
+                    pill(mut v, e, "solo", "Unsolo", "SOLO ON", Msg.PanelSolo, Pill { fill: !wide, lit: mix_u32(inst_glass(inst), BONE, 0.42), ink: INK_DARK, edge_a: 0.0, h: 32.0, pad_x: 14.0, pt: 10.0, tracking: 0.9 })
                 } else {
-                    pill(mut v, e, "solo", "Solo", "SOLO", Msg.PanelSolo, Pill { h: 32.0, pad_x: 14.0, pt: 10.0, tracking: 0.9, bg: 0x120e12, edge: LEAD_HI, ink: BONE })
+                    pill(mut v, e, "solo", "Solo", "SOLO", Msg.PanelSolo, Pill { fill: !wide, h: 32.0, pad_x: 14.0, pt: 10.0, tracking: 0.9, bg: 0x120e12, edge: LEAD_HI, ink: BONE })
                 }
                 if looping {
-                    pill(mut v, e, "loop", "Stop loop", "STOP LOOP", Msg.PanelLoop, Pill { lit: CANDLE, ink: INK_DARK, edge_a: 0.0, h: 32.0, pad_x: 14.0, pt: 10.0, tracking: 0.9 })
+                    pill(mut v, e, "loop", "Stop loop", "STOP LOOP", Msg.PanelLoop, Pill { fill: !wide, lit: RED, ink: INK_DARK, edge_a: 0.0, h: 32.0, pad_x: 14.0, pt: 10.0, tracking: 0.9 })
                 } else {
-                    pill(mut v, e, "loop", "Loop scene", "LOOP SCENE", Msg.PanelLoop, Pill { h: 32.0, pad_x: 14.0, pt: 10.0, tracking: 0.9, bg: 0x120e12, edge: LEAD_HI, ink: BONE })
+                    pill(mut v, e, "loop", "Loop scene", "LOOP SCENE", Msg.PanelLoop, Pill { fill: !wide, h: 32.0, pad_x: 14.0, pt: 10.0, tracking: 0.9, bg: 0x120e12, edge: LEAD_HI, ink: BONE })
                 }
             }
         }
@@ -421,19 +457,19 @@ pub fn panel_foot(s: App, mut v: ui.View<Msg>, e: vein.Env, inst: u64, col: ui.C
             level_slider(s, mut v, e, inst)
             v.row("acts", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                 if muted {
-                    pill(mut v, e, "mute", "Unmute", "MUTED", Msg.PanelMute, Pill { bg: 0x2a1014, edge: BLOOD, ink: BONE, h: 32.0, pad_x: 12.0, pt: 9.5, tracking: 0.8 })
+                    pill(mut v, e, "mute", "Unmute", "MUTED", Msg.PanelMute, Pill { fill: !wide, bg: 0x1A1408u32, edge: RED, ink: BONE, h: 32.0, pad_x: 12.0, pt: 9.5, tracking: 0.8 })
                 } else {
-                    pill(mut v, e, "mute", "Mute", "MUTE", Msg.PanelMute, Pill { h: 32.0, pad_x: 12.0, pt: 9.5, tracking: 0.8, bg: 0x120e12, edge: LEAD_HI, ink: BONE })
+                    pill(mut v, e, "mute", "Mute", "MUTE", Msg.PanelMute, Pill { fill: !wide, h: 32.0, pad_x: 12.0, pt: 9.5, tracking: 0.8, bg: 0x120e12, edge: LEAD_HI, ink: BONE })
                 }
                 if soloed {
-                    pill(mut v, e, "solo", "Unsolo", "SOLO ON", Msg.PanelSolo, Pill { lit: mix_u32(inst_glass(inst), BONE, 0.42), ink: INK_DARK, edge_a: 0.0, h: 32.0, pad_x: 12.0, pt: 9.5, tracking: 0.8 })
+                    pill(mut v, e, "solo", "Unsolo", "SOLO ON", Msg.PanelSolo, Pill { fill: !wide, lit: mix_u32(inst_glass(inst), BONE, 0.42), ink: INK_DARK, edge_a: 0.0, h: 32.0, pad_x: 12.0, pt: 9.5, tracking: 0.8 })
                 } else {
-                    pill(mut v, e, "solo", "Solo", "SOLO", Msg.PanelSolo, Pill { h: 32.0, pad_x: 12.0, pt: 9.5, tracking: 0.8, bg: 0x120e12, edge: LEAD_HI, ink: BONE })
+                    pill(mut v, e, "solo", "Solo", "SOLO", Msg.PanelSolo, Pill { fill: !wide, h: 32.0, pad_x: 12.0, pt: 9.5, tracking: 0.8, bg: 0x120e12, edge: LEAD_HI, ink: BONE })
                 }
                 if looping {
-                    pill(mut v, e, "loop", "Stop loop", "STOP LOOP", Msg.PanelLoop, Pill { lit: CANDLE, ink: INK_DARK, edge_a: 0.0, h: 32.0, pad_x: 12.0, pt: 9.5, tracking: 0.8 })
+                    pill(mut v, e, "loop", "Stop loop", "STOP LOOP", Msg.PanelLoop, Pill { fill: !wide, lit: RED, ink: INK_DARK, edge_a: 0.0, h: 32.0, pad_x: 12.0, pt: 9.5, tracking: 0.8 })
                 } else {
-                    pill(mut v, e, "loop", "Loop scene", "LOOP SCENE", Msg.PanelLoop, Pill { h: 32.0, pad_x: 12.0, pt: 9.5, tracking: 0.8, bg: 0x120e12, edge: LEAD_HI, ink: BONE })
+                    pill(mut v, e, "loop", "Loop scene", "LOOP SCENE", Msg.PanelLoop, Pill { fill: !wide, h: 32.0, pad_x: 12.0, pt: 9.5, tracking: 0.8, bg: 0x120e12, edge: LEAD_HI, ink: BONE })
                 }
             }
         }
@@ -443,7 +479,7 @@ pub fn panel_foot(s: App, mut v: ui.View<Msg>, e: vein.Env, inst: u64, col: ui.C
 /// The instrument's level, 0 to 1, named "Level".
 @inline
 pub fn level_slider(s: App, mut v: ui.View<Msg>, e: vein.Env, inst: u64) {
-    let lvl = s.levels[inst]
+    let lvl = if inst < s.levels.len() { s.levels[inst] } else { 1.0f32 }
     v.col("level", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
         v.row("lab", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
             mono1(mut v, e, "name", "LEVEL", 10.0, ui.FACE_BOLD, rgb(BONE), 0.8)

@@ -1,4 +1,5 @@
 .vein/
+/sinew_cli
 build/
 *.xcodeproj/
 .DS_Store

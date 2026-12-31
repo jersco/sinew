@@ -79,7 +79,7 @@ pub fn body_problems(b: Body) -> Vec<str> {
     if !finite32(b.pitch_sure) { out.push("body pitch certainty is not a finite number") }
     if b.modes.len() > MAX_MODES { out.push("body has ${b.modes.len()} modes (at most ${MAX_MODES})") }
     if b.noise.len() > 24 { out.push("body has ${b.noise.len()} noise bands (at most 24)") }
-    if !(b.noise_dt > 0.0) || !finite(b.noise_dt) { out.push("body noise step is not positive") }
+    if !(b.noise_dt > 0.0) || !finite(b.noise_dt) { out.push("body noise step is not positive") } else if b.noise_dt > 10.0 { out.push("body noise step is longer than 10 s") }
     for m in b.modes {
         if !finite(m.hz) || !finite(m.t60) || !finite(m.gain) || !finite(m.phase) {
             out.push("body has a mode with a non-finite number")
@@ -93,6 +93,9 @@ pub fn body_problems(b: Body) -> Vec<str> {
         if hd.lpc.len() < 2 { out.push("held body has no tube coefficients") }
         if hd.harmonics.len() < 1 { out.push("held body has no harmonics") }
         if !(hd.level > 0.0) || !finite(hd.level.to_f64()) { out.push("held body has no level") }
+        // None at all is a level line; half a point is a fault.
+        if hd.pitch.len() % 2 != 0 { out.push("held body has half a pitch point") }
+        if hd.pitch.any({ v => !finite32(v) }) || hd.lpc.any({ v => !finite32(v) }) || hd.harmonics.any({ v => !finite32(v) }) { out.push("held body has a number that is not finite") }
         if !(hd.attack >= 0.0) || !(hd.release > 0.0) { out.push("held body has bad attack or release") }
     }
     for band in b.noise {
@@ -135,4 +138,12 @@ test "body json round trips and pretty prints" {
     let bad = Body { name: "x", kind: "hold", root: 60.0, source: "", licence: "", sure: 1.0f32, modes: [], noise: [], noise_dt: 0.005 }
     let probs = body_problems(bad)
     assert probs.len() >= 1
+}
+
+test "a held body with half a pitch point, and one with an endless noise step, are not usable" {
+    let hd = HeldData { h0: 0.1, duration: 1.0, pitch: [0.0], harmonics: [1.0], lpc: [1.0, 0.5], vibrato_hz: 0.0, vibrato_cents: 0.0, roughness: 0.0, attack: 0.01, release: 0.1, level: 0.5, noise_dt: 0.01 }
+    let b = Body { name: "x", kind: "held", root: 60.0, source: "s", licence: "l", sure: 1.0, modes: [], noise: [], noise_dt: 0.01, held: .Some(hd.clone()) }
+    assert body_problems(b) == ["held body has half a pitch point"]
+    assert body_problems(Body { held: .Some(HeldData { pitch: [0.0, 1.0], ..hd.clone() }), ..b.clone() }).len() == 0
+    assert body_problems(Body { noise_dt: 1e13, held: .Some(HeldData { pitch: [0.0, 1.0], ..hd.clone() }), ..b.clone() }).len() == 1
 }

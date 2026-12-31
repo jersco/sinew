@@ -1,0 +1,63 @@
+/// The sidebar at the left of the wide desk, in the workbench's side slot: the Score and Sounds pages, the songs, and
+/// the settings at its foot. Cmd+B folds it away. Rows are plain, as in OpenCode and Hex: a picture, a name, and a
+/// lighter ground under the chosen one.
+namespace sinew
+
+/// A small heading in a list, in quiet words.
+@inline
+pub fn rail_head<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str) {
+    v.row(key, ui.Box { w: .Fill, h: .Fixed(28.0), align: .End, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 5.0 } }) { mut v =>
+        caps1(mut v, e, "words", words, 11.0, ui.FACE_MEDIUM, rgb(ASH_DIM))
+    }
+}
+
+/// One row of a list, as wide as it: a picture, words, and a lighter ground where it is the chosen one. `live` draws
+/// its picture in red: what plays now. `words` is what is read out, `label` what is seen.
+@inline
+pub fn list_row<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, label: str, symbol: str, move msg: Msg, on: bool, live: bool = false) {
+    let plain = ui.Style { bg: .Some(rgb(0xFFFFFFu32, 0.0)), radius: 7.0, corners: .Rounded, pad: ui.Insets.zero(), transition: .Snap }
+    let chosen = ui.Style { gradient: .Some(ui.Gradient { from: rgb(0xF0304Au32, 0.30), to: rgb(0xF0304Au32, 0.13), vertical: true, rim_alpha: 0.2 }), radius: 7.0, corners: .Rounded, border_w: HAIR, border: .Some(rgb(RED_LIGHT, 0.28)), pad: ui.Insets.zero(), transition: .Snap }
+    // A song in play has its red picture already: its ground is a plain light one.
+    let st = v.style(if on && !live { chosen } else if on { ui.Style { bg: .Some(rgb(0xFFFFFFu32, 0.08)), ..plain } } else { plain })
+    vein.bare.press(mut v, e, key, words, ui.Box { w: .Fill, h: .Fixed(30.0), style: st }, move msg, vein.bare.PressSpec { give: 0.0, lit: .Some(rgb(0xFFFFFFu32, 0.06)) }) { mut v, move _p =>
+        v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 9.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            v.decorative()
+            v.row("mark", ui.Box { w: .Fixed(18.0), h: .Hug, justify: .Center, align: .Center }) { mut v =>
+                vein.image(mut v, e, "symbol", symbol, 13.0, if live { .Tint } else if on { .Primary } else { .Secondary })
+            }
+            caps1(mut v, e, "label", label, 13.0, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, rgb(if on { BONE } else { 0xCBC2D6u32 }))
+        }
+    }
+}
+
+/// The emblem and the name over the sidebar, as the game has them over its title.
+fn rail_brand(mut v: ui.View<Msg>, e: vein.Env) {
+    v.row("brand", ui.Box { w: .Fill, h: .Fixed(60.0), align: .Center, gap: 9.0, pad: ui.Insets { left: 4.0, top: 0.0, right: 8.0, bottom: 8.0 } }) { mut v =>
+        v.stack("mark", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+            v.decorative()
+            v.picture("emblem", ui.Size { w: 41.0, h: 48.0 }, "asset:emblem.png", .Contain)
+        }
+        v.text("name", "Sinew", v.style(ui.Style { font: e.type_of(vein.family(WORDMARK), e.pt(27.0), ui.FACE_REGULAR, .Left), color: .Some(rgb(0xE6BE74u32)), pad: ui.Insets.zero() }))
+    }
+}
+
+/// The sidebar's whole content: the lists scroll where the window is short, the settings stay at the foot.
+pub fn desk_rail(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    v.col("rail", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        rail_brand(mut v, e)
+        v.scroll("rail-scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("places", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                list_row(mut v, e, "tab-score", "Score page", "Score", "slider.horizontal.3", Msg.GoPage(0u8), s.page == 0u8)
+                list_row(mut v, e, "tab-sounds", "Sounds page", "Sounds", "waveform", Msg.GoPage(1u8), s.page == 1u8)
+                v.spacer("air", .Fill, .Fixed(8.0))
+                rail_head(mut v, e, "h-songs", "Songs")
+                let songs = starters()
+                for k in 0..songs.len() {
+                    let on = s.meta.title == songs[k].title
+                    list_row(mut v, e, "song$k", songs[k].title.clone(), songs[k].title.clone(), "music.note", Msg.OpenStarter(k), on && s.page == 0u8, on)
+                }
+            }
+        }
+        list_row(mut v, e, "settings", "Settings", "Settings", "gearshape", Msg.OpenSettings, false)
+    }
+}

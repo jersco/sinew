@@ -1,6 +1,7 @@
 {
   "name": "Sinew",
   "bundle": "com.example.sinew",
+  "mac": { "window": { "width": 1440, "height": 810, "bar": "clear" } },
   "fonts": [
     {
       "file": "assets/fonts/Inter.ttf",

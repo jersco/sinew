@@ -64,6 +64,12 @@ priv fn controls_at(part: engine.Part, beat: f32) -> (f32, f32) {
     (c0, c1)
 }
 
+priv fn step_cmp(a: Step, b: Step) -> std.Ordering {
+    if a.at < b.at { return .Less }
+    if a.at > b.at { return .Greater }
+    .Equal
+}
+
 priv fn steps_of(part: engine.Part, tempo: engine.Tempo) -> Vec<Step> {
     let steps: Vec<Step> = []
     for n in part.notes {
@@ -74,15 +80,7 @@ priv fn steps_of(part: engine.Part, tempo: engine.Tempo) -> Vec<Step> {
         steps.push(Step { beat: n.beat, at, dur, midi: n.midi, vel: n.vel })
     }
     // Stable sort by start time, as capture's stock player does.
-    for i in 1..steps.len() {
-        let v = steps[i]
-        let j = i
-        while j > 0 && steps[j - 1].at > v.at {
-            steps[j] = steps[j - 1]
-            j -= 1
-        }
-        steps[j] = v
-    }
+    steps.sort_by { a, b => step_cmp(a, b) }
     steps
 }
 

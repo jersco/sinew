@@ -1,0 +1,402 @@
+/// Blood Vigil as a score for the app: the score half of compose/blood_vigil.py + vigil_score.py — the choir's
+/// four voices shaped over the tune, the low strings, ostinato, horns, drums, slam and bell, in beats. The audio
+/// rendering of the same lists (the Bloodshot players, the hall) is not ported here.
+namespace sinew_compose
+
+pub const VIG_S1: str = "A4!:1.5 Bb4:.5 A4:1 F4:1 | G4!:1.5 A4:.5 G4:1 E4:1 | F4!:1.5 G4:.5 F4:1 D4:1 | E4:3.5 -:.5 | Bb4!:1.5 C5:.5 Bb4:1 G4:1 | A4!:1.5 Bb4:.5 A4:1 F4:1 | G4!:1.5 F4:.5 E4:1 C#4:1 | D4:3.5 -:.5"
+pub const VIG_A1: str = "A3:4 | A3:4 | A3:2 B3:2 | C#4:3.5 -:.5 | D4:4 | D4:4 | Eb4:2 C#4:2 | A3:3.5 -:.5"
+pub const VIG_T1: str = "F3:4 | E3:4 | F3:2 G3:2 | E3:3.5 -:.5 | G3:4 | A3:4 | Bb3:2 G3:2 | F3:3.5 -:.5"
+pub const VIG_B1: str = "D3:4 | C#3:4 | C3:2 B2:2 | A2:3.5 -:.5 | G2:4 | F2:4 | G2:2 A2:2 | D3:3.5 -:.5"
+pub const VIG_C1: str = "-:16 | D4:2 C4:1 Bb3:1 | A3:2 D4:2 | Bb3:2 A3:1 G3:1 | F3:3.5"
+pub const VIG_HB: str = "A3!:1.5 Bb3:.5 A3:1 F3:1 | Bb3!:1.5 C4:.5 Bb3:1 F3:1 | D4!:1.5 Eb4:.5 D4:1 Bb3:1 | E4!:1.5 F4:.5 E4:.8 -:1.2"
+pub const VIG_SB: str = "F4:4 | F4:4 | G4:4 | A4:2.8"
+pub const VIG_AB: str = "D4:4 | D4:4 | D4:4 | E4:2.8"
+pub const VIG_TB: str = "F3:4 | Bb3:4 | Bb3:4 | C#4:2.8"
+pub const VIG_BB: str = "D3:4 | Bb2:4 | G2:4 | A2:2.8"
+pub const VIG_S2: str = "D5!:1.5 E5:.5 F5:1 D5:1 | F5!:1.5 Eb5:.5 D5:1 Bb4:1 | D5!:1.5 C5:.5 Bb4:1 G4:1 | A4:3.5 -:.5 | D5!:1.5 E5:.5 F5:1 E5:1 | G5!:1.5 F5:.5 Eb5:1 Bb4:1 | A4:1 C#5:1 E5:2 | D5:3.5 -:.5"
+pub const VIG_A2: str = "A4:4 | Bb4:2 F4:2 | G4:2 D4:2 | E4:3.5 -:.5 | A4:4 | Bb4:2 G4:2 | E4:2 G4:2 | F4:3.5 -:.5"
+pub const VIG_T2: str = "F4:4 | D4:4 | Bb3:4 | C#4:3.5 -:.5 | F4:2 D4:2 | Eb4:4 | C#4:4 | D4:3.5 -:.5"
+pub const VIG_B2: str = "D3:4 | Bb2:4 | G2:4 | A2:3.5 -:.5 | D3:4 | Eb3:4 | A2:4 | D3:3.5 -:.5"
+pub const VIG_B3: str = "D3:4 | C#3:4 | C3:2 B2:2 | A2:3.5 -:.5 | G2:4 | D3:4 | Eb3:2 A2:2 | D3:3.5 -:.5"
+pub const VIG_D3: str = "D5:4 | E5:4 | F5:2 D5:2 | E5:3.5 -:.5 | G5:4 | A5!:4 | G5:2 E5:2 | D5:3.5 -:.5"
+
+/// One shaped voice line: a tune at a start, leaned and lifted towards its peak.
+pub fn vl(text: str, start: f64, vel: f64, peak: f64, am: f64) -> Vec<Note> {
+    shape(tune(text.clone(), start, vel), start + peak, am)
+}
+
+/// The choir's notes in one section ("hum", "verse", "wake", "fight", "back", "ash"), all voices together.
+pub fn vigil_choir(sec: str) -> Vec<Note> {
+    let out: Vec<Note> = []
+    match sec.clone() {
+        "verse" => {
+            for n in vl(VIG_S1.clone(), 16.0, 0.5, 17.0, 0.10) { out.push(n) }
+            for n in vl(VIG_A1.clone(), 16.0, 0.5, 17.0, 0.1) { out.push(n) }
+            for n in vl(VIG_T1.clone(), 16.0, 0.5, 17.0, 0.1) { out.push(n) }
+            for n in vl(VIG_B1.clone(), 16.0, 0.5, 17.0, 0.1) { out.push(n) }
+        },
+        "wake" => {
+            for n in vl(VIG_SB.clone(), 48.0, 0.46, 14.0, 0.26) { out.push(n) }
+            for n in vl(VIG_AB.clone(), 48.0, 0.46, 14.0, 0.26) { out.push(n) }
+            for n in vl(VIG_TB.clone(), 48.0, 0.46, 14.0, 0.26) { out.push(n) }
+            for n in vl(VIG_BB.clone(), 48.0, 0.46, 14.0, 0.26) { out.push(n) }
+        },
+        "fight" => {
+            for n in vl(VIG_S2.clone(), 64.0, 0.74, 21.0, 0.10) { out.push(n) }
+            for n in vl(VIG_A2.clone(), 64.0, 0.72, 21.0, 0.1) { out.push(n) }
+            for n in vl(VIG_T2.clone(), 64.0, 0.72, 21.0, 0.1) { out.push(n) }
+            for n in vl(VIG_B2.clone(), 64.0, 0.74, 21.0, 0.1) { out.push(n) }
+        },
+        "back" => {
+            for n in vl(VIG_S1.clone(), 96.0, 0.86, 21.0, 0.08) { out.push(n) }
+            for n in vl(VIG_D3.clone(), 96.0, 0.80, 21.0, 0.12) { out.push(n) }
+            for n in vl(VIG_A1.clone(), 96.0, 0.80, 21.0, 0.08) { out.push(n) }
+            for n in vl(VIG_T1.clone(), 96.0, 0.80, 21.0, 0.08) { out.push(n) }
+            for n in vl(VIG_B3.clone(), 96.0, 0.84, 21.0, 0.08) { out.push(n) }
+        },
+        "hum" => {
+            out.push(Note { start: 8.0, len: 7.5, pitch: m("A2".clone()), vel: 0.34 })
+            out.push(Note { start: 8.0, len: 7.5, pitch: m("D3".clone()), vel: 0.36 })
+        },
+        _ => {
+            out.push(Note { start: 128.0, len: 17.0, pitch: m("D4".clone()), vel: 0.34 })
+            out.push(Note { start: 128.0, len: 17.0, pitch: m("A3".clone()), vel: 0.36 })
+            out.push(Note { start: 128.0, len: 17.0, pitch: m("D3".clone()), vel: 0.4 })
+        },
+    }
+    out
+}
+
+/// The low strings' line: D and A drones, the bass voice under the verse and wake an octave down, the ash hum.
+pub fn vigil_low() -> Vec<Note> {
+    let out: Vec<Note> = [
+        Note { start: 0.0, len: 8.0, pitch: m("D2".clone()), vel: 0.34 },
+        Note { start: 0.0, len: 8.0, pitch: m("A2".clone()), vel: 0.3 },
+        Note { start: 8.0, len: 8.0, pitch: m("D2".clone()), vel: 0.42 },
+        Note { start: 8.0, len: 8.0, pitch: m("A2".clone()), vel: 0.36 },
+    ]
+    for n in tune(VIG_B1.clone(), 16.0, 0.5) {
+        out.push(Note { start: n.start, len: n.len, pitch: if n.pitch > 45 { n.pitch - 12 } else { n.pitch }, vel: 0.44 })
+    }
+    let i: u64 = 0
+    for n in tune(VIG_BB.clone(), 48.0, 0.5) {
+        out.push(Note { start: n.start, len: n.len, pitch: if n.pitch > 45 { n.pitch - 12 } else { n.pitch }, vel: 0.4 + 0.03 * i.to_f64() })
+        i += 1
+    }
+    out.push(Note { start: 128.0, len: 18.0, pitch: m("D2".clone()), vel: 0.42 })
+    out.push(Note { start: 128.0, len: 18.0, pitch: m("A2".clone()), vel: 0.34 })
+    out
+}
+
+/// One chord stab: its start, its length in beats, and its three pitches.
+pub struct Stab {
+    pub start: f64 = 0.0
+    pub len: f64 = 0.0
+    pub pitches: Vec<i64> = []
+}
+
+/// A named chord's three pitches (root position, low).
+pub fn chord_pitches(name: str) -> Vec<i64> {
+    match name.clone() {
+        "Bb" => [m("Bb1".clone()), m("F2".clone()), m("Bb2".clone())],
+        "G" => [m("G1".clone()), m("D2".clone()), m("G2".clone())],
+        "A" => [m("A1".clone()), m("E2".clone()), m("A2".clone())],
+        "Eb" => [m("Eb2".clone()), m("Bb2".clone()), m("Eb3".clone())],
+        "F" => [m("F1".clone()), m("C2".clone()), m("F2".clone())],
+        _ => [m("D2".clone()), m("A2".clone()), m("D3".clone())],
+    }
+}
+
+/// Chord stabs from a list of chord names, one every `step` beats from `s`.
+pub fn stabs(names: str, s: f64, step: f64) -> Vec<Stab> {
+    let out: Vec<Stab> = []
+    let i: u64 = 0
+    for n in names.split(" ") {
+        if n == "" { continue }
+        out.push(Stab { start: s + step * i.to_f64(), len: step, pitches: chord_pitches(n.clone()) })
+        i += 1
+    }
+    out
+}
+
+/// The ostinato: the stab chords arpeggiated in the wake and the fight, galloping under the return.
+pub fn vigil_ost() -> Vec<Note> {
+    let out: Vec<Note> = []
+    let wake = stabs("D Bb G A".clone(), 48.0, 4.0)
+    let fight = stabs("D Bb G A D Eb A D".clone(), 64.0, 4.0)
+    let back = stabs("D D A A F G A A G G D D Eb A D D".clone(), 96.0, 2.0)
+    let pat: Vec<u64> = [0, 1, 2, 1, 0, 1, 2, 1]
+    for st in wake.clone() {
+        for k in 0..8u64 {
+            let at = st.start + k.to_f64() / 2.0
+            if at < 63.0 {
+                let extra = if k == 0u64 || k == 3u64 || k == 6u64 { 0.08 } else { 0.0 }
+                out.push(Note { start: at, len: 0.42, pitch: st.pitches[pat[k]], vel: 0.30 + 0.045 * (st.start - 48.0) / 2.0 + extra })
+            }
+        }
+    }
+    for st in fight.clone() {
+        for k in 0..8u64 {
+            let at = st.start + k.to_f64() / 2.0
+            let extra = if k == 0u64 || k == 3u64 || k == 6u64 { 0.12 } else { 0.0 }
+            out.push(Note { start: at, len: 0.42, pitch: st.pitches[pat[k]], vel: 0.58 + 0.02 * (st.start - 64.0) / 4.0 + extra })
+        }
+    }
+    for st in back.clone() {
+        for k in 0..2u64 {
+            let offs: Vec<f64> = [0.0, 0.5, 0.75]
+            let lens: Vec<f64> = [0.44, 0.21, 0.21]
+            let digs: Vec<u64> = [0, 0, 2]
+            for j in 0..3u64 {
+                let at = st.start + k.to_f64() + offs[j]
+                if at < 127.0 {
+                    out.push(Note { start: at, len: lens[j], pitch: st.pitches[digs[j]], vel: 0.70 + (if offs[j] == 0.0 { 0.14 } else { 0.0 }) })
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Raise a low horn pitch into its range.
+pub fn up12(p: i64) -> i64 {
+    if p < 33 { p + 12 } else { p }
+}
+
+/// The horns' stabs in the fight and the return; and the tune's head they call with, an octave down.
+pub fn vigil_horn() -> (Vec<Note>, Vec<Note>) {
+    let fight = stabs("D Bb G A D Eb A D".clone(), 64.0, 4.0)
+    let back = stabs("D D A A F G A A G G D D Eb A D D".clone(), 96.0, 2.0)
+    let horn: Vec<Note> = []
+    let i: u64 = 0
+    for st in fight.clone() {
+        horn.push(Note { start: st.start, len: 3.7, pitch: up12(st.pitches[0]), vel: 0.6 + 0.02 * i.to_f64() })
+        i += 1
+    }
+    for st in back.clone() {
+        horn.push(Note { start: st.start, len: 1.95, pitch: up12(st.pitches[0]), vel: 0.72 })
+    }
+    let call: Vec<Note> = []
+    for n in shape(tune(VIG_S2.clone(), 64.0, 0.6), 84.0) {
+        call.push(Note { start: n.start, len: n.len * 0.96, pitch: n.pitch - 12, vel: n.vel })
+    }
+    for n in shape(tune(VIG_S1.clone(), 96.0, 0.78), 117.0) {
+        call.push(Note { start: n.start, len: n.len * 0.96, pitch: n.pitch - 12, vel: std.num.min<f64>(0.95, n.vel) })
+    }
+    (horn, call)
+}
+
+/// The drum pattern: heartbeat, gathering hits, the fight's pattern, the ash hits.
+pub fn vigil_drum() -> Vec<Note> {
+    let out: Vec<Note> = []
+    for i in 0..4u64 {
+        out.push(Note { start: 4.0 * i.to_f64(), len: 1.0, pitch: 38, vel: 0.42 })
+        out.push(Note { start: 4.0 * i.to_f64() + 0.45, len: 1.0, pitch: 38, vel: 0.28 })
+    }
+    for i in 4..12u64 {
+        out.push(Note { start: 4.0 * i.to_f64(), len: 1.0, pitch: 38, vel: 0.34 })
+    }
+    for i in 0..2u64 {
+        out.push(Note { start: 48.0 + 4.0 * i.to_f64(), len: 1.0, pitch: 38, vel: 0.44 + 0.07 * i.to_f64() })
+        out.push(Note { start: 48.0 + 4.0 * i.to_f64() + 0.45, len: 1.0, pitch: 38, vel: 0.3 + 0.07 * i.to_f64() })
+        out.push(Note { start: 48.0 + 4.0 * i.to_f64() + 2.0, len: 1.0, pitch: 38, vel: 0.34 + 0.07 * i.to_f64() })
+    }
+    for k in 0..8u64 {
+        out.push(Note { start: 56.0 + k.to_f64() * 0.5, len: 0.5, pitch: 38, vel: 0.34 + 0.035 * k.to_f64() })
+    }
+    for k in 0..12u64 {
+        out.push(Note { start: 60.0 + k.to_f64() * 0.25, len: 0.3, pitch: 38, vel: 0.44 + 0.035 * k.to_f64() })
+    }
+    for i in 0..8u64 {
+        let alt = if i % 2u64 == 0u64 { 0.5 } else { 0.55 }
+        out.push(Note { start: 64.0 + 4.0 * i.to_f64(), len: 1.4, pitch: 38, vel: 0.86 + 0.02 * i.to_f64() })
+        out.push(Note { start: 64.0 + 4.0 * i.to_f64() + 1.5, len: 1.4, pitch: 38, vel: 0.6 + 0.02 * i.to_f64() })
+        out.push(Note { start: 64.0 + 4.0 * i.to_f64() + 2.0, len: 1.4, pitch: 38, vel: 0.72 + 0.02 * i.to_f64() })
+        out.push(Note { start: 64.0 + 4.0 * i.to_f64() + 3.5, len: 1.4, pitch: 38, vel: alt + 0.05 * (i % 2u64).to_f64() + 0.02 * i.to_f64() })
+    }
+    for i in 0..8u64 {
+        let base = 96.0 + 4.0 * i.to_f64()
+        out.push(Note { start: base, len: 1.4, pitch: 38, vel: 0.95 })
+        out.push(Note { start: base + 0.75, len: 1.4, pitch: 38, vel: 0.5 })
+        out.push(Note { start: base + 1.5, len: 1.4, pitch: 38, vel: 0.7 })
+        out.push(Note { start: base + 2.0, len: 1.4, pitch: 38, vel: 0.85 })
+        out.push(Note { start: base + 2.75, len: 1.4, pitch: 38, vel: 0.5 })
+        out.push(Note { start: base + 3.5, len: 1.4, pitch: 38, vel: 0.62 })
+        out.push(Note { start: base + 3.75, len: 1.4, pitch: 38, vel: 0.55 })
+    }
+    out.push(Note { start: 128.0, len: 2.0, pitch: 38, vel: 0.95 })
+    out.push(Note { start: 136.0, len: 1.0, pitch: 38, vel: 0.4 })
+    out.push(Note { start: 136.45, len: 1.0, pitch: 38, vel: 0.26 })
+    out.push(Note { start: 140.0, len: 1.0, pitch: 38, vel: 0.32 })
+    out.push(Note { start: 140.45, len: 1.0, pitch: 38, vel: 0.2 })
+    out
+}
+
+/// The building slam: the great drum's teeth on the fight and return beats.
+pub fn vigil_slam() -> Vec<Note> {
+    let out: Vec<Note> = []
+    for i in 0..8u64 {
+        out.push(Note { start: 64.0 + 4.0 * i.to_f64(), len: 2.0, pitch: 2, vel: 0.8 })
+    }
+    for i in 4..8u64 {
+        out.push(Note { start: 64.0 + 4.0 * i.to_f64() + 2.0, len: 1.0, pitch: 1, vel: 0.45 })
+    }
+    for i in 0..8u64 {
+        out.push(Note { start: 96.0 + 4.0 * i.to_f64(), len: 2.0, pitch: 2, vel: 1.0 })
+    }
+    for i in 0..8u64 {
+        out.push(Note { start: 96.0 + 4.0 * i.to_f64() + 2.0, len: 1.0, pitch: 1, vel: 0.6 })
+    }
+    out.push(Note { start: 128.0, len: 2.0, pitch: 2, vel: 1.0 })
+    out
+}
+
+/// The bell strokes.
+pub fn vigil_bell() -> Vec<Note> {
+    let out: Vec<Note> = []
+    let xs: Vec<f64> = [0.0, 16.0, 64.0, 96.0, 128.0, 136.0, 144.0]
+    let vs: Vec<f64> = [0.5, 0.4, 0.6, 0.66, 0.5, 0.36, 0.3]
+    for i in 0..7u64 {
+        out.push(Note { start: xs[i], len: 3.4, pitch: m("D3".clone()), vel: vs[i] })
+    }
+    out
+}
+
+/// The lead line (horn and cello together, waking), the cello's answer and its ash line.
+pub fn vigil_lead() -> Vec<Note> {
+    shape(tune(VIG_HB.clone(), 48.0, 0.46), 62.0, 0.34)
+}
+
+pub fn vigil_ans() -> Vec<Note> {
+    let out = shape(tune(VIG_C1.clone(), 16.0, 0.44), 38.0)
+    for n in vigil_lead() { out.push(n) }
+    out
+}
+
+pub fn vigil_cel() -> Vec<Note> {
+    shape(tune("A3!:1.5 Bb3:.5 A3:1 F3:1 | G3:1.5 F3:.5 E3:2 | D3:6".clone(), 132.0, 0.55), 133.0)
+}
+
+/// The tempo points of the whole piece: (beat, bpm).
+pub fn vigil_tempo_pts() -> Vec<(f64, f64)> {
+    [(0.0, 64.0), (28.0, 66.0), (31.5, 60.0), (32.5, 66.0), (44.0, 66.0), (47.5, 57.0), (48.5, 67.0), (62.0, 75.0), (63.0, 68.0), (64.0, 76.0), (94.0, 77.0), (95.8, 66.0), (96.2, 75.0), (122.0, 75.0), (127.8, 54.0), (128.5, 60.0), (140.0, 58.0), (148.0, 44.0)]
+}
+
+/// Notes of `v` inside [x, y), moved to the scene's own beats, clipped at its end, velocity scaled and clipped.
+pub fn vigil_slice(v: Vec<Note>, x: f64, y: f64, k: f64 = 1.0) -> Vec<Note> {
+    let out: Vec<Note> = []
+    for n in v.clone() {
+        if n.start >= x && n.start < y {
+            out.push(Note { start: r3(n.start - x), len: r3(std.num.min<f64>(n.len, y - n.start)), pitch: n.pitch, vel: r3(clamp64(n.vel * k, 0.05, 1.0)) })
+        }
+    }
+    sorted_notes(out)
+}
+
+/// Blood Vigil as score JSON, as vigil_score.py wrote it.
+pub fn vigil_score_json() -> str {
+    let pts = vigil_tempo_pts()
+    let (horn_v, call_v) = vigil_horn()
+    let lead = vigil_lead()
+    let scenes_info: Vec<(str, str, f64, f64, str, str)> = [
+        ("Heartbeat".clone(), "A drum like a slow heart, a hum in the dark".clone(), 0.0, 16.0, "5c3a44".clone(), "hum".clone()),
+        ("The vigil".clone(), "The town tune, sung low by a choir".clone(), 16.0, 48.0, "8f93b8".clone(), "verse".clone()),
+        ("Something wakes".clone(), "The head of the tune climbs, the drums gather, a breath of silence".clone(), 48.0, 64.0, "6a4a6e".clone(), "wake".clone()),
+        ("The walls shake".clone(), "The rhythm of the tune turned upwards, with horns and dirt".clone(), 64.0, 96.0, "ac3038".clone(), "fight".clone()),
+        ("The tune returns".clone(), "Everything at once, a second soprano above".clone(), 96.0, 128.0, "d8743a".clone(), "back".clone()),
+        ("Ashes".clone(), "A hum, a line for strings alone, the heart again".clone(), 128.0, 148.0, "6f6a72".clone(), "ash".clone()),
+    ]
+    let s = "{\"title\": \"Blood Vigil\", \"subtitle\": \"Night, and what comes with it\", \"seed\": 11, \"room\": ${room_json(0.95, 0.45, 0.34)}, \"scenes\": ["
+    let first_scene = true
+    for info in scenes_info.clone() {
+        if !first_scene { s.push(", ") }
+        first_scene = false
+        let name = info.0.clone()
+        let about = info.1.clone()
+        let x = info.2
+        let y = info.3
+        let col = info.4.clone()
+        let sec = info.5.clone()
+        let parts: Vec<str> = []
+        let choir_gain: f64 = match sec.clone() {
+            "hum" => 0.8,
+            "verse" => 0.6,
+            "wake" => 0.72,
+            "fight" => 0.85,
+            "back" => 1.05,
+            _ => 0.75,
+        }
+        let vowel: f64 = match sec.clone() {
+            "verse" => 0.5,
+            "fight" => 1.0,
+            "back" => 1.0,
+            _ => 0.0,
+        }
+        let ch_notes = vigil_slice(vigil_choir(sec.clone()), x, y)
+        if ch_notes.len() > 0u64 {
+            parts.push(part_json("choir".clone(), choir_gain, 0.0, 0.0, [("vowel".clone(), vowel), ("breath".clone(), 0.35)], ch_notes))
+        }
+        let low_notes = vigil_slice(vigil_low(), x, y)
+        if low_notes.len() > 0u64 {
+            parts.push(part_json("strings".clone(), 0.95, 0.0, 0.35, [("bridge".clone(), 0.2), ("pressure".clone(), 0.5), ("vibrato".clone(), 0.3)], low_notes))
+        }
+        let ost_notes = vigil_slice(vigil_ost(), x, y)
+        if ost_notes.len() > 0u64 {
+            parts.push(part_json("strings".clone(), 1.1, 0.12, 0.45, [("bridge".clone(), 0.6), ("pressure".clone(), 0.7), ("vibrato".clone(), 0.1)], ost_notes))
+        }
+        let cel_all: Vec<Note> = []
+        for n in vigil_slice(vigil_cel(), x, y) { cel_all.push(n) }
+        let ans_before: Vec<Note> = []
+        for n in vigil_ans() {
+            if n.start < 96.0 { ans_before.push(n) }
+        }
+        for n in vigil_slice(ans_before, x, y) { cel_all.push(n) }
+        for n in vigil_slice(lead.clone(), x, y, 0.8) { cel_all.push(n) }
+        if cel_all.len() > 0u64 {
+            parts.push(part_json("cello".clone(), 1.5, 0.25, 0.0, [("bow".clone(), 0.45), ("vibrato".clone(), 0.6)], cel_all))
+        }
+        let bell_notes = vigil_slice(vigil_bell(), x, y)
+        if bell_notes.len() > 0u64 {
+            parts.push(part_json("greatbell".clone(), 2.2, -0.15, 0.0, [("strike".clone(), 0.35), ("size".clone(), 0.5)], bell_notes))
+        }
+        let horn_notes = vigil_slice(horn_v.clone(), x, y)
+        if horn_notes.len() > 0u64 {
+            parts.push(part_json("horns".clone(), 0.95, -0.1, 0.3, [("grit".clone(), 0.5), ("bell".clone(), 0.4)], horn_notes))
+        }
+        let call_notes = vigil_slice(call_v.clone(), x, y)
+        if call_notes.len() > 0u64 {
+            parts.push(part_json("horns".clone(), 1.2, -0.25, 0.0, [("grit".clone(), 0.25), ("bell".clone(), 0.6)], call_notes))
+        }
+        let lead_notes = vigil_slice(lead.clone(), x, y)
+        if lead_notes.len() > 0u64 {
+            parts.push(part_json("horns".clone(), 0.95, -0.2, 0.0, [("grit".clone(), 0.15), ("bell".clone(), 0.4)], lead_notes))
+        }
+        let drum_notes: Vec<Note> = []
+        for n in vigil_slice(vigil_drum(), x, y) {
+            drum_notes.push(Note { start: n.start, len: n.len, pitch: n.pitch, vel: r3(std.num.min<f64>(1.0, std.f64.pow(n.vel, 1.8) * 1.1)) })
+        }
+        if drum_notes.len() > 0u64 {
+            parts.push(part_json("taiko".clone(), 0.58, 0.0, 0.2, [("size".clone(), 0.45), ("hit".clone(), 0.55)], drum_notes))
+        }
+        let slam_notes: Vec<Note> = []
+        for n in vigil_slice(vigil_slam(), x, y) {
+            slam_notes.push(Note { start: n.start, len: n.len, pitch: 36, vel: n.vel })
+        }
+        if slam_notes.len() > 0u64 {
+            parts.push(part_json("taiko".clone(), 0.62, 0.0, 0.9, [("size".clone(), 0.25), ("hit".clone(), 0.9)], slam_notes))
+        }
+        let tempo = "[[0, ${pyf((interp(pts.clone(), x + 0.001) * 100.0).round() / 100.0)}]"
+        let bpm0 = interp(pts.clone(), x + 0.001)
+        for pt in pts.clone() {
+            let q = pt.0
+            let v = pt.1
+            if q > x && q < y {
+                tempo.push(", [${pyf(r3(q - x))}, ${pyf(v)}]")
+            }
+        }
+        tempo.push("]")
+        s.push("{\"name\": \"${esc(name.clone())}\", \"about\": \"${esc(about.clone())}\", \"color\": \"$col\", \"bpm\": ${pyf((bpm0 * 100.0).round() / 100.0)}, \"tempo\": $tempo, \"beats_per_bar\": 4, \"bars\": ${((y - x) / 4.0).to_i64()}, \"parts\": [${std.text.join(parts, ", ")}]}")
+    }
+    s.push("]}")
+    s
+}

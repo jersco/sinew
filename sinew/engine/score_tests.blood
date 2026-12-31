@@ -160,3 +160,45 @@ test "fields may come in any order and numbers in any JSON form" {
     assert sc.parts[0].notes[0].vel == 0.5
     assert sc.parts[0].controls.len() == 3 && sc.parts[0].controls[2][0].value == 0.2
 }
+
+test "tiny bpm, tempo bpm and beats_per_bar that become zero as f32 are refused" {
+    expect_bad("{\"title\":\"T\",\"scenes\":[{\"name\":\"A\",\"bpm\":1e-320,\"beats_per_bar\":4,\"bars\":1,\"parts\":[]}]}", "bpm must be more than 0 and at most 1000")
+    expect_bad("{\"title\":\"T\",\"scenes\":[{\"name\":\"A\",\"bpm\":120,\"beats_per_bar\":1e-320,\"bars\":1,\"parts\":[]}]}", "beats_per_bar must be more than 0 and at most 64")
+    expect_bad("{\"title\":\"T\",\"scenes\":[{\"name\":\"A\",\"bpm\":120,\"tempo\":[[0,1e-320]],\"beats_per_bar\":4,\"bars\":1,\"parts\":[]}]}", "tempo bpm must be more than 0 and at most 1000")
+}
+
+test "a scene longer than 2 hours and a score longer than 6 hours are refused" {
+    expect_bad("{\"title\":\"T\",\"scenes\":[{\"name\":\"Long\",\"bpm\":60,\"beats_per_bar\":4,\"bars\":7201,\"parts\":[]}]}", "scene 'Long' is longer than 2 hours")
+    let one = "{\"name\":\"A\",\"bpm\":60,\"beats_per_bar\":4,\"bars\":1799,\"parts\":[]}"
+    expect_bad("{\"title\":\"T\",\"scenes\":[$one,$one,$one,$one]}", "the whole score is longer than 6 hours")
+    let s = ok("{\"title\":\"T\",\"scenes\":[$one,$one,$one]}")?
+    assert s.scenes.len() == 3
+}
+
+test "a note at or after the end of its scene is refused" {
+    expect_bad(wrap("{\"instrument\":\"piano\",\"notes\":[[4,1,60,0.5]]}"), "note beat must be before the end of its scene")
+    expect_bad(wrap("{\"instrument\":\"piano\",\"notes\":[[9,1,60,0.5]]}"), "scenes[0].parts[0].notes[0].beat")
+    let s = ok(wrap("{\"instrument\":\"piano\",\"notes\":[[3.999,1,60,0.5]]}"))?
+    assert s.scenes[0].parts[0].notes[0].beat > 3.99
+}
+
+test "phrases and stock steps sort a large unsorted part, equal times by pitch in phrases" {
+    let tempo = engine.Tempo.constant(120.0)
+    let ns: Vec<engine.Note> = []
+    ns.push(engine.Note { beat: 0.0, len: 1.0, midi: 72.0, vel: 0.6 })
+    ns.push(engine.Note { beat: 0.0, len: 1.0, midi: 60.0, vel: 0.6 })
+    ns.push(engine.Note { beat: 0.0, len: 1.0, midi: 67.0, vel: 0.6 })
+    let ph = engine.consort.phrases(ns, tempo)
+    assert ph.len() == 3 && ph[0].notes[0].midi == 60.0 && ph[1].notes[0].midi == 67.0 && ph[2].notes[0].midi == 72.0
+    let big: Vec<engine.Note> = []
+    for i in 0..20000u64 {
+        let b: u64 = 19999 - i
+        big.push(engine.Note { beat: b.to_f32(), len: 1.0, midi: 60.0, vel: 0.6 })
+    }
+    let ph2 = engine.consort.phrases(big.clone(), tempo)
+    assert ph2.len() == 1 && ph2[0].notes.len() == 20000
+    assert ph2[0].notes[0].beat == 0.0 && ph2[0].notes[19999].beat == 19999.0
+    let part = engine.Part { instrument: 12, gain: 1.0, pan: 0.0, dirt: 0.0, controls: [], notes: big }
+    let end = engine.stock.part_end(part, tempo)
+    assert end > 480000000 && end < 481000000
+}

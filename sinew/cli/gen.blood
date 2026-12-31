@@ -1,0 +1,470 @@
+/// The build's generators, in Blood instead of Python: `sinew_cli starters` writes starters.blood and
+/// test_scores.blood from the score folders; `sinew_cli manifest` writes assets/sounds/manifest.json from the
+/// Foundry's WAVs there (measured here: length, loudness as RMS in dBFS, sample peak in dBFS, and the waveform
+/// peaks the Sounds page draws); `sinew_cli web_prune DIR` leaves only what a manifest names in a web build's
+/// sounds folder. `scripts/build_web.sh` runs these three, then `vein build web`.
+namespace sinew_cli
+
+/// Say a line on the standard output.
+priv fn gsay(s: str) needs { std.sys.Stdio } {
+    let line = s.clone()
+    line.push("\n")
+    std.sys.Stdio.write_out(line) catch { _ => () }
+}
+
+/// Say why a generator stopped, on the standard error.
+priv fn gfail(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("sinew: $s")
+}
+
+/// The repository prefix: "sinew/" from the repository root, "" inside sinew/ itself.
+priv fn gen_prefix() -> str needs { std.sys.Fs } {
+    if std.sys.Fs.exists("sinew/scores") catch { _ => false } { "sinew/".clone() } else { "".clone() }
+}
+
+/// A string escaped for a Blood string literal or for JSON text (the same escapes serve both here).
+priv fn esc(s: str) -> str {
+    s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+}
+
+/// Round to three places, one, two and four respectively, as the manifest's numbers are written.
+priv fn r3(x: f64) -> f64 { (x * 1000.0).round() / 1000.0 }
+
+priv fn r1(x: f64) -> f64 { (x * 10.0).round() / 10.0 }
+
+priv fn r2(x: f64) -> f64 { (x * 100.0).round() / 100.0 }
+
+priv fn r4(x: f64) -> f64 { (x * 10000.0).round() / 10000.0 }
+
+/// Decibels of a linear amplitude.
+priv fn gen_db(x: f64) -> f64 {
+    if x <= 0.0 { -120.0 } else { 20.0 * (x.ln() / 10.0f64.ln()) }
+}
+
+// ---- starters ----
+
+/// A file name as a title, as Python's title() made it: every word's first letter up, the rest down.
+priv fn file_title(name: str) -> str {
+    let spaced = name.replace("_", " ")
+    let out = ""
+    let word = true
+    for c in spaced.chars() {
+        if c == ' ' {
+            word = true
+            out.push_char(c)
+        } else if word {
+            out.push_char(std.text.upper_char(c))
+            word = false
+        } else {
+            out.push_char(std.text.lower_char(c))
+        }
+    }
+    out
+}
+
+/// A score file's title and subtitle as written in it, falling back to its file name.
+priv fn score_title(text: str, name: str) -> (str, str) {
+    let fallback = file_title(name[0..name.len() - 5].clone())
+    let doc = match (try std.json.Value.parse(text.clone())).ok() {
+        .Some(v) => v,
+        .None => return (fallback, "".clone()),
+    }
+    let title = match doc.get_view("title".clone()) {
+        .Some(x) => match x.as_str() { .Some(s) => if s.clone() == "" { fallback.clone() } else { s.clone() }, .None => fallback.clone() },
+        .None => fallback.clone(),
+    }
+    let subtitle = match doc.get_view("subtitle".clone()) {
+        .Some(x) => match x.as_str() { .Some(s) => s.clone(), .None => "".clone() },
+        .None => "".clone(),
+    }
+    (title, subtitle)
+}
+
+/// The .json file names directly in `dir`, sorted; Blood Vigil first when `vigil` is set.
+priv fn json_names(dir: str, vigil: bool) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    let entries = std.sys.Fs.list(dir.clone()) ?? []
+    for e in entries {
+        if e.name.ends_with(".json") && !(e.kind is .Dir) { names.push(e.name.clone()) }
+    }
+    names.sort()
+    if vigil {
+        let out: Vec<str> = []
+        for n in names.clone() {
+            if n == "blood_vigil.json" { out.push(n.clone()) }
+        }
+        for n in names.clone() {
+            if n != "blood_vigil.json" { out.push(n.clone()) }
+        }
+        return out
+    }
+    names
+}
+
+/// `sinew_cli starters`: write starters.blood from scores/ and test_scores.blood from scores/old/.
+pub fn cmd_starters() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let pre = gen_prefix()
+    let names = json_names("${pre}scores", true)
+    if names.len() == 0u64 {
+        gfail("no starter songs in scores/")
+        return 1
+    }
+    let out = "/// The starter songs, written by `sinew_cli starters` from the JSON files directly in `scores/`.\n/// The list comes from the folder: every song there is offered, Blood Vigil first, then in file-name order;\n/// default (first start and START OVER). Edit or add scores in `scores/` and run the command again.\nnamespace sinew\n\n/// One starter song: its key (the file name without .json), its title and subtitle as written in it, and\n/// the whole score text.\npub struct Starter {\n    pub key: str = \"\"\n    pub title: str = \"\"\n    pub subtitle: str = \"\"\n    pub text: str = \"\"\n}\n\n/// Every starter song, in the order of `scores/`.\npub fn starters() -> Vec<Starter> {\n    let out: Vec<Starter> = []\n"
+    let said: Vec<str> = []
+    for name in names.clone() {
+        let path = "${pre}scores/$name"
+        let bytes = std.sys.Fs.read(path.clone()) catch { _ => { gfail("cannot read $path"); return 1 } }
+        let text = std.text.from_utf8_lossy(bytes.view_of())
+        if text.contains("\"##") {
+            gfail("$path contains a raw-string terminator")
+            return 1
+        }
+        let key = name[0..name.len() - 5].clone()
+        let (title, subtitle) = score_title(text.clone(), name.clone())
+        out.push("    out.push(Starter { key: \"${esc(key.clone())}\", title: \"${esc(title.clone())}\", subtitle: \"${esc(subtitle.clone())}\", text: r##\"$text\"## })\n")
+        said.push("$key ($title)")
+    }
+    out.push("    out\n}\n\n/// The default starter: the first song of `scores/`.\npub fn starter_default() -> str {\n    let all = starters()\n    if all.len() == 0u64 { return \"\" }\n    all[0].text.clone()\n}\n\n/// The default starter's title.\npub fn starter_default_title() -> str {\n    let all = starters()\n    if all.len() == 0u64 { return \"\" }\n    all[0].title.clone()\n}\n")
+    std.sys.Fs.write("${pre}starters.blood", std.bytes.of_str(out.clone())) catch { _ => { gfail("cannot write starters.blood"); return 1 } }
+    gsay("starters.blood: ${std.text.join(said, ", ")}")
+
+    let old_names = json_names("${pre}scores/old", false)
+    let tout = "/// Test scores only: the retired starter songs from `scores/old/`, written by `sinew_cli starters`. The app\n/// does not offer them; the unit tests use them as sample scores.\nnamespace sinew\n\n"
+    let old_said: Vec<str> = []
+    for name in old_names.clone() {
+        let path = "${pre}scores/old/$name"
+        let bytes = std.sys.Fs.read(path.clone()) catch { _ => { gfail("cannot read $path"); return 1 } }
+        let text = std.text.from_utf8_lossy(bytes.view_of())
+        if text.contains("\"##") {
+            gfail("$path contains a raw-string terminator")
+            return 1
+        }
+        let key = name[0..name.len() - 5].clone()
+        let fn_name = if key.starts_with("starter_") { key.clone() } else { "old_$key".clone() }
+        tout.push("pub fn $fn_name() -> str { r##\"$text\"## }\n\n")
+        old_said.push(key.clone())
+    }
+    std.sys.Fs.write("${pre}test_scores.blood", std.bytes.of_str(tout.clone())) catch { _ => { gfail("cannot write test_scores.blood"); return 1 } }
+    gsay("test_scores.blood: ${std.text.join(old_said, ", ")}")
+    0
+}
+
+// ---- the sounds manifest ----
+
+/// The set a sound belongs to, by its plain name (SOUNDS.md's order lives in `set_order`).
+priv fn set_of(plain: str) -> str {
+    match plain.clone() {
+        "sword_clash" | "sword_slide" | "sword_flesh" | "great_blow" | "shield_guard" | "knife_throw" | "arrow_volley" | "arrow_hit" | "gore" | "riders" | "blast" => "fight".clone(),
+        "wolf" | "troll" | "dead_rise" | "kings_call" => "creatures".clone(),
+        "build_place" | "build_stone" | "build_tick" | "build_done" | "build_upgrade" | "build_wrong" | "castle_rises" | "door_barred" | "build_groove" => "building".clone(),
+        "city_day" | "city_night" | "smith" | "market" | "church_bell" | "crowd_cheer" => "city".clone(),
+        "forest_day" | "forest_night" | "river" | "wind_hill" | "rain" | "storm" => "nature".clone(),
+        "theme" | "town" | "night" | "battle" | "victory" | "defeat" => "music".clone(),
+        _ => "magic".clone(),
+    }
+}
+
+/// Where a set stands in SOUNDS.md's order, and its display words, for `set_at`.
+priv fn set_at(i: u64) -> (str, str) {
+    match i {
+        0u64 => ("fight".clone(), "Fight".clone()),
+        1u64 => ("magic".clone(), "Magic".clone()),
+        2u64 => ("creatures".clone(), "Creatures".clone()),
+        3u64 => ("building".clone(), "Building".clone()),
+        4u64 => ("city".clone(), "City".clone()),
+        5u64 => ("nature".clone(), "Nature".clone()),
+        _ => ("music".clone(), "Music".clone()),
+    }
+}
+
+/// The words a sound is given on the Sounds page: the written titles, else its name with spaces, dry marked.
+priv fn title_of(name: str) -> str {
+    let dry = name.ends_with("_dry")
+    let base = if dry { name[0..name.len() - 4].clone() } else { name.clone() }
+    let t: str = match base.clone() {
+        "sword_clash" => "Sword clash".clone(),
+        "sword_slide" => "Sword slide".clone(),
+        "sword_flesh" => "Sword flesh".clone(),
+        "great_blow" => "Great blow".clone(),
+        "shield_guard" => "Shield guard".clone(),
+        "knife_throw" => "Knife throw".clone(),
+        "arrow_volley" => "Arrow volley".clone(),
+        "arrow_hit" => "Arrow hit".clone(),
+        "gore" => "Gore".clone(),
+        "riders" => "Riders".clone(),
+        "blast" => "Blast".clone(),
+        "spell_fire" => "Spell: fire".clone(),
+        "spell_ice" => "Spell: ice".clone(),
+        "spell_lightning" => "Spell: lightning".clone(),
+        "spell_heal" => "Spell: heal".clone(),
+        "spell_curse" => "Spell: curse".clone(),
+        "spell_shield" => "Spell: shield".clone(),
+        "vanish" => "Vanish".clone(),
+        "summon" => "Summon".clone(),
+        "portal" => "Portal".clone(),
+        "spell_medley" => "Spells medley".clone(),
+        "build_place" => "Build place".clone(),
+        "build_tick" => "Build tick".clone(),
+        "build_done" => "Build done".clone(),
+        "build_upgrade" => "Build upgrade".clone(),
+        "build_groove" => "Build groove".clone(),
+        _ => {
+            let spaced = base.replace("_", " ")
+            let out = ""
+            let first = true
+            for c in spaced.chars() {
+                if first {
+                    out.push_char(std.text.upper_char(c))
+                    first = false
+                } else {
+                    out.push_char(std.text.lower_char(c))
+                }
+            }
+            out
+        },
+    }
+    if dry { "$t (dry)".clone() } else { t }
+}
+
+/// The variation number in a stem like "sword_clash-3" (the name without .wav), or none.
+priv fn var_num(stem: str) -> Option<u64> {
+    let dash: i64 = -1
+    for i in 0..stem.len() {
+        if stem.byte(i) == 45u8 { dash = i.to_i64() }
+    }
+    if dash < 0 { return .None }
+    let suffix = stem[(dash + 1).to_u64()..stem.len()].clone()
+    if suffix == "" { return .None }
+    match (try std.num.parse_i64(suffix)).ok() {
+        .Some(n) => if n >= 0 { .Some(n.to_u64()) } else { .None },
+        .None => .None,
+    }
+}
+
+/// The base a variation belongs to: its stem without the "-N", or the stem itself.
+priv fn var_base(stem: str) -> str {
+    match var_num(stem.clone()) {
+        .Some(_) => {
+            let dash: i64 = -1
+            for i in 0..stem.len() {
+                if stem.byte(i) == 45u8 { dash = i.to_i64() }
+            }
+            stem[0..dash.to_u64()].clone()
+        },
+        .None => stem.clone(),
+    }
+}
+
+/// One measured sound: its length in seconds, loudness and peak in dBFS, and 128 waveform peaks (0..1).
+priv struct GenMeasured {
+    seconds: f64
+    loud_db: f64
+    peak_db: f64
+    peaks: Vec<f64>
+}
+
+/// Measure one WAV file's base sound from its mono samples.
+priv fn measure_wav(bytes: Vec<u8>) -> Option<GenMeasured> {
+    let mono = match (try capture.wav_read_mono(bytes.clone())).ok() {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let info = match (try capture.wav_info(bytes.clone())).ok() {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let seconds = if info.rate > 0 { info.frames.to_f64() / info.rate.to_f64() } else { 0.0 }
+    let peak: f32 = 0.0
+    let sumsq: f64 = 0.0
+    for x in mono.clone() {
+        if x.abs() > peak { peak = x.abs() }
+        sumsq += x.to_f64() * x.to_f64()
+    }
+    let rms = if mono.len() > 0u64 { (sumsq / mono.len().to_f64()).sqrt() } else { 0.0 }
+    let bins: u64 = 128
+    let frames = mono.len()
+    let step = std.num.max<u64>(1u64, frames / (bins * 96u64))
+    let raw: Vec<f64> = []
+    for b in 0..bins {
+        let f0 = (b * frames) / bins
+        let f1 = ((b + 1u64) * frames) / bins
+        if f1 <= f0 { f1 = f0 + 1u64 }
+        let mx: f32 = 0.0
+        let f = f0
+        while f < f1 && f < frames {
+            if mono[f].abs() > mx { mx = mono[f].abs() }
+            f += step
+        }
+        raw.push(mx.to_f64())
+    }
+    let top: f64 = 0.0
+    for v in raw.clone() {
+        if v > top { top = v }
+    }
+    let scale = if top > 0.0 { top } else { 1.0 }
+    let peaks: Vec<f64> = []
+    for v in raw.clone() { peaks.push(r3(std.num.min<f64>(1.0, v / scale))) }
+    .Some(GenMeasured {
+        seconds,
+        loud_db: if peak > 0.0f32 { gen_db(rms) } else { 0.0 },
+        peak_db: gen_db(peak.to_f64()),
+        peaks,
+    })
+}
+
+/// A WAV file name as its OGG copy's name.
+priv fn ogg_of(f: str) -> str {
+    let stem = f[0..f.len() - 4].clone()
+    "$stem.ogg".clone()
+}
+
+/// One sound's manifest entry as JSON text; (false, why) when its OGG copy is missing or it cannot be read.
+priv fn sound_entry(dir: str, name: str, base: str, files: Vec<str>, mut why: Vec<str>) -> (bool, str) needs { std.sys.Fs } {
+    // Variations are NAME-1..NAME-5.wav beside the base: one digit, so name order is variation order.
+    let variant_names: Vec<str> = []
+    for f in files.clone() {
+        let stem = f[0..f.len() - 4].clone()
+        match var_num(stem.clone()) {
+            .Some(_) => if var_base(stem.clone()) == name { variant_names.push(f.clone()) },
+            .None => {}
+        }
+    }
+    variant_names.sort()
+    let oggs: Vec<str> = [ogg_of(base.clone())]
+    for f in variant_names.clone() {
+        oggs.push(ogg_of(f.clone()))
+    }
+    for o in oggs.clone() {
+        if !(std.sys.Fs.exists("$dir/$o") catch { _ => false }) {
+            why.push("missing OGG copy $o beside $base")
+            return (false, "".clone())
+        }
+    }
+    let bytes = std.sys.Fs.read("$dir/$base") catch { _ => { why.push("cannot read $base"); return (false, "".clone()) } }
+    let meas = match measure_wav(bytes) {
+        .Some(v) => v,
+        .None => { why.push("$base is not a WAV file"); return (false, "".clone()) },
+    }
+    let plain = if name.ends_with("_dry") { name[0..name.len() - 4].clone() } else { name.clone() }
+    let files_json: Vec<str> = []
+    for o in oggs.clone() { files_json.push("\"${esc(o)}\"") }
+    let entry = "{\"name\":\"${esc(name.clone())}\",\"title\":\"${esc(title_of(name.clone()))}\",\"set\":\"${esc(set_of(plain.clone()))}\",\"files\":[${std.text.join(files_json, ",")}],\"length\":${r3(meas.seconds)},\"loudness\":${r1(meas.loud_db)},\"peak\":${r2(meas.peak_db)},\"peaks\":["
+    let peak_words: Vec<str> = []
+    for p in meas.peaks.clone() { peak_words.push("$p") }
+    entry.push(std.text.join(peak_words, ","))
+    entry.push("],\"seed\":0,\"source\":\"foundry\",\"licence\":\"Sinew original, rendered by the Foundry\"")
+    if name == "portal" || name == "build_tick" {
+        entry.push(",\"loop_points\":{\"start\":0.0,\"end\":${r4(meas.seconds)}}")
+    }
+    let dry_wav = "${name}_dry.wav".clone()
+    if files.contains(dry_wav.clone()) {
+        let dry_ogg = ogg_of(dry_wav.clone())
+        if !(std.sys.Fs.exists("$dir/$dry_ogg") catch { _ => false }) {
+            why.push("missing OGG copy $dry_ogg beside $base")
+            return (false, "".clone())
+        }
+        entry.push(",\"dry\":[\"${esc(dry_ogg)}\"]")
+    }
+    entry.push("}")
+    (true, entry)
+}
+
+/// `sinew_cli manifest`: write assets/sounds/manifest.json from the WAVs beside their OGG copies.
+pub fn cmd_manifest() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let pre = gen_prefix()
+    let dir = "${pre}assets/sounds"
+    let files: Vec<str> = []
+    let entries = std.sys.Fs.list(dir.clone()) ?? []
+    for e in entries {
+        if e.name.ends_with(".wav") && !(e.kind is .Dir) { files.push(e.name.clone()) }
+    }
+    files.sort()
+    // The base sounds: not a variation, not a dry version, and not the two the manifest leaves out.
+    let bases: Vec<str> = []
+    for f in files.clone() {
+        let stem = f[0..f.len() - 4].clone()
+        if stem == "spell_medley" || stem == "build_groove" { continue }
+        if var_num(stem.clone()) is .Some(_) { continue }
+        if stem.ends_with("_dry") { continue }
+        bases.push(f.clone())
+    }
+    // Sets in SOUNDS.md order; inside a set the forged sounds alphabetically by name.
+    let used: Vec<str> = []
+    for b in bases.clone() {
+        let s = set_of(b[0..b.len() - 4].clone())
+        if !used.contains(s.clone()) { used.push(s) }
+    }
+    let set_words: Vec<str> = []
+    for i in 0..7u64 {
+        let (sid, title) = set_at(i)
+        if used.contains(sid.clone()) { set_words.push("{\"id\":\"$sid\",\"name\":\"$title\"}") }
+    }
+    let sound_words: Vec<str> = []
+    let said: Vec<str> = []
+    let total_files: u64 = 0
+    for i in 0..7u64 {
+        let (sid, _) = set_at(i)
+        for b in bases.clone() {
+            let name = b[0..b.len() - 4].clone()
+            if set_of(name.clone()) != sid { continue }
+            let why: Vec<str> = []
+            let (ok, entry) = sound_entry(dir.clone(), name.clone(), b.clone(), files.clone(), mut why)
+            if !ok {
+                for w in why.clone() { gfail(w.clone()) }
+                return 1
+            }
+            sound_words.push(entry)
+            total_files += 1u64
+            said.push("  $sid $name")
+        }
+    }
+    let manifest = "{\"version\":1,\"generator\":\"sinew_cli manifest (OGG files shipped from assets/sounds, measured from their WAV sources in Blood)\",\"sets\":[${std.text.join(set_words, ",")}],\"sounds\":[${std.text.join(sound_words, ",")}]}\n"
+    std.sys.Fs.write("$dir/manifest.json", std.bytes.of_str(manifest.clone())) catch { _ => { gfail("cannot write $dir/manifest.json"); return 1 } }
+    gsay("manifest: ${sound_words.len()} sounds, $total_files base files, sets: ${std.text.join(used, ", ")}")
+    for line in said.clone() { gsay(line.clone()) }
+    0
+}
+
+// ---- web prune ----
+
+/// `sinew_cli web_prune DIR`: leave only what DIR's manifest.json names (and the manifest) in DIR.
+pub fn cmd_web_prune(dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let bytes = std.sys.Fs.read("$dir/manifest.json") catch { _ => { gfail("cannot read $dir/manifest.json"); return 1 } }
+    let text = std.text.from_utf8_lossy(bytes.view_of())
+    let doc = match (try std.json.Value.parse(text.clone())).ok() {
+        .Some(v) => v,
+        .None => { gfail("$dir/manifest.json is not JSON"); return 1 },
+    }
+    let keep: Vec<str> = ["manifest.json".clone()]
+    let sounds = match doc.get_view("sounds".clone()) {
+        .Some(v) => v.to_owned(),
+        .None => { gfail("$dir/manifest.json has no sounds"); return 1 },
+    }
+    for i in 0..sounds.len() {
+        let snd = sounds.at_view(i).map { move x => x.to_owned() } ?? .Null
+        for key in ["files".clone(), "dry".clone()] {
+            match snd.get_view(key.clone()) {
+                .Some(arr) => {
+                    for j in 0..arr.len() {
+                        let item = arr.at_view(j).map { move x => x.to_owned() } ?? .Null
+                        match item.as_str() {
+                            .Some(s) => if !keep.contains(s.clone()) { keep.push(s.clone()) },
+                            .None => {}
+                        }
+                    }
+                },
+                .None => {}
+            }
+        }
+    }
+    let removed: u64 = 0
+    let entries = std.sys.Fs.list(dir.clone()) ?? []
+    for e in entries {
+        if e.kind is .Dir { continue }
+        if keep.contains(e.name.clone()) { continue }
+        std.sys.Fs.remove("$dir/${e.name}") catch { _ => gfail("cannot remove ${e.name}") }
+        removed += 1u64
+    }
+    gsay("web sounds: ${keep.len() - 1u64} OGG files kept, $removed other files left out of the build")
+    0
+}

@@ -71,6 +71,14 @@ priv struct VoiceState {
     phrase: u64
 }
 
+priv fn step_cmp(a: Step, b: Step) -> std.Ordering {
+    if a.at < b.at { return .Less }
+    if a.at > b.at { return .Greater }
+    if a.midi < b.midi { return .Less }
+    if a.midi > b.midi { return .Greater }
+    .Equal
+}
+
 /// Split a part's notes into voices and phrases. A note joins a voice when it starts within 0.12 s
 /// of that voice's last end without sounding over it; notes sounding together go to different
 /// voices, nearest pitch first. A longer gap starts a new phrase in the same voice.
@@ -80,16 +88,8 @@ pub fn phrases(notes: [engine.Note], tempo: engine.Tempo) -> Vec<Phrase> {
         let b0 = n.beat.to_f64()
         a.push(Step { beat: n.beat, at: tempo.seconds_at(b0), len: tempo.length_seconds(b0, n.len.to_f64()), midi: n.midi, vel: n.vel })
     }
-    // Stable insertion sort by start time, then pitch (low voices settle first).
-    for i in 1..a.len() {
-        let v = a[i]
-        let j = i
-        while j > 0 && (a[j - 1].at > v.at || (a[j - 1].at == v.at && a[j - 1].midi > v.midi)) {
-            a[j] = a[j - 1]
-            j -= 1
-        }
-        a[j] = v
-    }
+    // Stable sort by start time, then pitch (low voices settle first).
+    a.sort_by { x, y => step_cmp(x, y) }
     let voices: Vec<VoiceState> = []
     let out: Vec<Phrase> = []
     let eps = 1.0e-6f64

@@ -156,9 +156,10 @@ pub fn capture_render(body: [u8], notes: [u8], change: [u8], mut left: [f32], mu
     let b = match parse_body(body) { .Some(v) => v, .None => return -1 }
     let ns = match parse_notes(notes) { .Some(v) => v, .None => return -1 }
     let c = match parse_change(change) { .Some(v) => v, .None => return -1 }
+    // Asked before anything is rendered: a note far out in time would need more memory than there is.
+    if capture.tune_frames(b, ns, c) > 2000000000u64 { return -1 }
     let st = capture.tune(b, ns, c)
     let n = st.left.len()
-    if n > 2000000000u64 { return -1 }
     if left.len() < n { return n.to_i32() }
     for i in 0..n {
         left[i] = st.left[i]

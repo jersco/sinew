@@ -8,6 +8,27 @@ pub fn scope_panel(s: App, mut v: ui.View<Msg>, e: vein.Env, h: f32) {
     let sc = s.scene_now()
     let edge = if sc.color == "" { rgb(LEAD) } else { scene_color(sc, 0.55) }
     v.stack("scope-panel", ui.Box { w: .Fill, h: .Fixed(h), style: panel_edge(mut v, ui.Insets.zero(), 0.0, edge) }) { mut v =>
-        native.show(mut v, "scope", synth.View.Scope { color: sc.color.clone() }, .Fill, .Fill, 0.0) { ev => .Some(.Heard(ev)) }
+        if s.local {
+            // No synth plugin in this build: the scene's name and sentence stand where its strands would, and
+            // the instruments that sound in the scene are named along the foot of the panel in their colours.
+            v.col("scope-words", ui.Box { w: .Fill, h: .Fill, gap: 7.0, pad: ui.Insets.all(18.0) }) { mut v =>
+                display1(mut v, e, "scene", sc.name.clone(), 30.0, scene_color(sc, 0.98), 0.15)
+                if sc.about != "" { caps1(mut v, e, "about", sc.about.clone(), 11.5, ui.FACE_MEDIUM, rgb(ASH), 0.35) }
+                caps1(mut v, e, "synth", "SOUND BY THE BUILT-IN SYNTH", 10.0, ui.FACE_BOLD, rgb(RED), 1.1)
+                vein.spacer(mut v)
+                v.row("in-scene", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
+                    for i in 0..COUNT {
+                        if stem_of(sc, i).on {
+                            v.row("stem$i", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                                v.rect("dot", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: v.style(ui.Style { bg: .Some(glass(i)), rotation: 45.0, pad: ui.Insets.zero() }) })
+                                caps1(mut v, e, "nm", std.text.upper(inst_name(i)), 9.5, ui.FACE_BOLD, rgb(ASH), 0.8)
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            native.show(mut v, "scope", synth.View.Scope { color: sc.color.clone() }, .Fill, .Fill, 0.0) { ev => .Some(.Heard(ev)) }
+        }
     }
 }

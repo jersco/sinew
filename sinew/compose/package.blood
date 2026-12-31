@@ -1,0 +1,5 @@
+Package {
+    name: "sinew_compose"
+    entry: "sinew_compose.main"
+    caps: [.Fs, .Stdio, .Env]
+}

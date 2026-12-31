@@ -1,5 +1,5 @@
-/// The top of the page: the title in Grenze Gotisch with its first word in blood red, the line under it in ash, and
-/// the transport: Play (the main button, blood), the clock, Edit score and Export.
+/// The top of the phone's page: the song's title, the line under it in ash, and
+/// the transport: Play (the main button, red glass), the clock, Edit score and Export.
 namespace sinew
 
 /// "00:18.4 / 00:40.5 · 88 BPM", or what the synth is busy with.
@@ -35,8 +35,8 @@ pub fn play_key(s: App, mut v: ui.View<Msg>, e: vein.Env) {
     }
 }
 
-/// The main button's red: blood, a touch deeper so bone words on it hold 4.5 to 1.
-pub const MAIN_BUTTON: u32 = 0xb01b27u32
+/// The main button's red: the accent, with white words on it.
+pub const MAIN_BUTTON: u32 = RED
 
 /// The Export key.
 @inline
@@ -48,7 +48,7 @@ pub fn export_key(mut v: ui.View<Msg>, e: vein.Env) {
 @inline
 pub fn edit_key(s: App, mut v: ui.View<Msg>, e: vein.Env) {
     if s.editor_open {
-        pill(mut v, e, "edit", "Edit score", "EDIT SCORE", Msg.OpenEditor, Pill { h: 32.0, pad_x: 14.0, pt: 10.5, tracking: 1.0, bg: 0x2a1014, edge: BLOOD, ink: BONE })
+        pill(mut v, e, "edit", "Edit score", "EDIT SCORE", Msg.OpenEditor, Pill { h: 32.0, pad_x: 14.0, pt: 10.5, tracking: 1.0, bg: 0x1A1408u32, edge: RED, ink: BONE })
     } else {
         pill(mut v, e, "edit", "Edit score", "EDIT SCORE", Msg.OpenEditor, Pill { h: 32.0, pad_x: 14.0, pt: 10.5, tracking: 1.0, bg: 0x120e12, edge: LEAD_HI, ink: BONE })
     }
@@ -84,21 +84,6 @@ pub fn brand(s: App, mut v: ui.View<Msg>, e: vein.Env, w: f32, wide: bool) {
     }
 }
 
-/// Wide header: one row, title on the left, the Score and Sounds pages, then transport on the right.
-@inline
-pub fn desk_header(s: App, mut v: ui.View<Msg>, e: vein.Env, h: f32, w: f32) {
-    v.row("header", ui.Box { w: .Fill, h: .Fixed(h), gap: 14.0, align: .Center }) { mut v =>
-        brand(s, mut v, e, w, true)
-        page_tabs(s, mut v, e)
-        v.row("transport", ui.Box { w: .Hug, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
-            play_key(s, mut v, e)
-            mono1(mut v, e, "clock", clock_line(s), 11.5, ui.FACE_MEDIUM, rgb(0xbbb1a5), 0.5)
-            edit_key(s, mut v, e)
-            export_key(mut v, e)
-        }
-    }
-}
-
 /// Phone header: title, transport, and Edit score under it.
 @inline
 pub fn phone_header(s: App, mut v: ui.View<Msg>, e: vein.Env, w: f32) {
@@ -106,7 +91,7 @@ pub fn phone_header(s: App, mut v: ui.View<Msg>, e: vein.Env, w: f32) {
         brand(s, mut v, e, w, false)
         v.row("transport", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
             play_key(s, mut v, e)
-            mono1(mut v, e, "clock", clock_line(s), 10.5, ui.FACE_MEDIUM, rgb(0xbbb1a5), 0.3)
+            mono1(mut v, e, "clock", clock_line(s), 11.5, ui.FACE_MEDIUM, rgb(ASH))
             vein.spacer(mut v)
             export_key(mut v, e)
         }

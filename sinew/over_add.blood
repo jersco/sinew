@@ -8,11 +8,11 @@ namespace sinew
 /// instrument the engine cannot play yet, a quiet row marked "coming" that cannot be pressed.
 @inline
 pub fn add_row(mut v: ui.View<Msg>, e: vein.Env, i: u64, wide: bool) {
-    let hex = inst_glass(i)
+    let hex = RED
     let col = rgb(hex)
     if is_coming(i) {
         let st = v.style(ui.Style {
-            bg: .Some(rgb(PANEL_DEEP, 0.7)), radius: 0.0, corners: .Rounded,
+            bg: .Some(rgb(PANEL_DEEP, 0.7)), radius: 8.0, corners: .Rounded,
             border_w: HAIR, border: .Some(rgb(LEAD, 0.9)),
             pad: ui.Insets.zero(), transition: .Snap,
         })
@@ -26,8 +26,8 @@ pub fn add_row(mut v: ui.View<Msg>, e: vein.Env, i: u64, wide: bool) {
         return
     }
     let st = v.style(ui.Style {
-        bg: .Some(rgb(PANEL, 0.9)), radius: 0.0, corners: .Rounded,
-        border_w: HAIR, border: .Some(rgb(mix_u32(LEAD, hex, 0.55), 0.9)),
+        bg: .Some(rgb(PANEL, 0.9)), radius: 8.0, corners: .Rounded,
+        border_w: HAIR, border: .Some(rgb(LEAD_HI)),
         pad: ui.Insets.zero(), transition: .Snap,
     })
     vein.bare.press(mut v, e, "add$i", "Add ${inst_name(i)}", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: if wide { 14.0 } else { 11.0 }, top: if wide { 10.0 } else { 9.0 }, right: if wide { 14.0 } else { 11.0 }, bottom: if wide { 10.0 } else { 9.0 } }, style: st }, Msg.AddInstrument(i.to_i64()), vein.bare.PressSpec { give: 0.01, lit: .Some(rgb(hex, 0.28)) }) { mut v, move _p =>
@@ -36,7 +36,7 @@ pub fn add_row(mut v: ui.View<Msg>, e: vein.Env, i: u64, wide: bool) {
             v.rect("gem", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: v.style(ui.Style { bg: .Some(col), rotation: 45.0, pad: ui.Insets.zero() }) })
             display1(mut v, e, "name", inst_name(i), if wide { 19.0 } else { 16.5 }, rgb(BONE), 0.1)
             vein.spacer(mut v)
-            mono(mut v, e, "add", "ADD", if wide { 9.0 } else { 8.0 }, ui.FACE_BOLD, col.with_alpha(0.95), 0.8)
+            mono(mut v, e, "add", "ADD", if wide { 9.0 } else { 8.0 }, ui.FACE_BOLD, rgb(ASH))
         }
     }
 }
@@ -46,20 +46,20 @@ pub fn add_row(mut v: ui.View<Msg>, e: vein.Env, i: u64, wide: bool) {
 pub fn cap_swatch(s: App, mut v: ui.View<Msg>, e: vein.Env, i: u8) {
     let hex = hex_u32(PALETTE_HEX[i.to_u64()])
     let on = s.cap_color == i
-    let st = v.style(ui.Style { bg: .Some(rgb(hex)), radius: 0.0, corners: .Rounded, border_w: if on { 2.0 } else { 1.0 }, border: .Some(rgb(if on { BONE } else { LEAD_HI })), pad: ui.Insets.zero(), transition: .Snap })
+    let st = v.style(ui.Style { bg: .Some(rgb(hex)), radius: 8.0, corners: .Rounded, border_w: if on { 2.0 } else { 1.0 }, border: .Some(rgb(if on { BONE } else { LEAD_HI })), pad: ui.Insets.zero(), transition: .Snap })
     vein.bare.press(mut v, e, "cap-col$i", "Colour ${PALETTE_HEX[i.to_u64()]}", ui.Box { w: .Fixed(if on { 20.0 } else { 16.0 }), h: .Fixed(if on { 20.0 } else { 16.0 }), style: st }, Msg.CapColour(i), vein.bare.PressSpec { give: 0.02 }) { mut v, move _p => v.decorative() }
 }
 
 /// The New instrument from a sound panel inside the Add instrument window.
 @inline
 pub fn new_sound_panel(s: App, mut v: ui.View<Msg>, e: vein.Env, wide: bool) {
-    let box = v.style(ui.Style { bg: .Some(rgb(PANEL_DEEP, 0.72)), radius: 0.0, corners: .Rounded, border_w: HAIR, border: .Some(rgb(LEAD_HI, 0.9)), pad: ui.Insets.all(if wide { 12.0 } else { 9.0 }), transition: .Snap })
+    let box = v.style(ui.Style { bg: .Some(rgb(PANEL_DEEP, 0.72)), radius: 8.0, corners: .Rounded, border_w: HAIR, border: .Some(rgb(LEAD_HI, 0.9)), pad: ui.Insets.all(if wide { 12.0 } else { 9.0 }), transition: .Snap })
     v.col("cap-panel", ui.Box { w: .Fill, h: .Hug, gap: if wide { 8.0 } else { 6.0 }, style: box }) { mut v =>
         v.row("cap-head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
             display1(mut v, e, "title", "New instrument from a sound", if wide { 21.0 } else { 17.0 }, rgb(BONE), 0.1)
             vein.spacer(mut v)
             if s.cap_recording {
-                pill(mut v, e, "cap-mic", "Stop recording from the microphone", "STOP · REC", Msg.CapMic, Pill { h: 30.0, pad_x: 12.0, pt: 9.5, tracking: 0.8, lit: BLOOD, ink: BONE, edge_a: 0.0 })
+                pill(mut v, e, "cap-mic", "Stop recording from the microphone", "STOP · REC", Msg.CapMic, Pill { h: 30.0, pad_x: 12.0, pt: 9.5, tracking: 0.8, lit: RED, ink: BONE, edge_a: 0.0 })
             } else {
                 pill(mut v, e, "cap-mic", "Record from the microphone", "RECORD", Msg.CapMic, Pill { h: 30.0, pad_x: 12.0, pt: 9.5, tracking: 0.8, bg: 0x120e12, edge: LEAD_HI, ink: BONE })
             }
@@ -67,7 +67,7 @@ pub fn new_sound_panel(s: App, mut v: ui.View<Msg>, e: vein.Env, wide: bool) {
         }
         if s.cap_take == "" {
             if s.cap_busy == "recording" {
-                caps(mut v, e, "hint", "RECORDING FROM THE MICROPHONE… PRESS STOP WHEN DONE.", 10.0, ui.FACE_MEDIUM, rgb(CANDLE), 0.6)
+                caps(mut v, e, "hint", "RECORDING FROM THE MICROPHONE… PRESS STOP WHEN DONE.", 10.0, ui.FACE_MEDIUM, rgb(RED), 0.6)
             } else if s.cap_busy == "reading" {
                 mono1(mut v, e, "hint", "READING THE SOUND…", 10.0, ui.FACE_MEDIUM, rgb(ASH), 0.6)
             } else {
@@ -82,7 +82,7 @@ pub fn new_sound_panel(s: App, mut v: ui.View<Msg>, e: vein.Env, wide: bool) {
                 mono1(mut v, e, "take", "${s.cap_take} · ${fmt_secs(s.cap_secs)} s · CUT ${fmt_secs(s.cap_start)}–${fmt_secs(s.cap_end)} s", 9.5, ui.FACE_MEDIUM, rgb(ASH), 0.4)
                 vein.spacer(mut v)
                 if s.cap_busy == "learning" {
-                    mono1(mut v, e, "busy", "LEARNING…", 9.5, ui.FACE_BOLD, rgb(CANDLE), 0.8)
+                    mono1(mut v, e, "busy", "LEARNING…", 9.5, ui.FACE_BOLD, rgb(RED), 0.8)
                 } else if !s.cap_learned {
                     pill(mut v, e, "cap-learn", "Learn this sound", "LEARN THIS SOUND", Msg.CapLearn, Pill { h: 30.0, pad_x: 14.0, pt: 9.5, tracking: 0.9, gold: true, bg: MAIN_BUTTON, ink: BONE })
                 } else {
@@ -99,7 +99,7 @@ pub fn new_sound_panel(s: App, mut v: ui.View<Msg>, e: vein.Env, wide: bool) {
             }
             if s.cap_learned && s.cap_summary != "" {
                 // What was found, in plain words: kind, pitch, how sure; honest when it is unsure.
-                let sure_col = if s.cap_summary.starts_with("Several") { CANDLE } else { BONE }
+                let sure_col = if s.cap_summary.starts_with("Several") { RED } else { BONE }
                 caps(mut v, e, "found", "FOUND: ${s.cap_summary}", if wide { 12.0 } else { 10.5 }, ui.FACE_MEDIUM, rgb(sure_col), 0.1)
                 // On a wide screen the name field sits beside the colour swatches; on a phone it goes above them so
                 // the field keeps the whole width and the twelve swatches fit in one row.
@@ -132,7 +132,7 @@ pub fn new_sound_panel(s: App, mut v: ui.View<Msg>, e: vein.Env, wide: bool) {
                 }
                 v.row("add-row", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
                     if s.cap_busy == "adding" {
-                        mono1(mut v, e, "adding", "ADDING…", 10.0, ui.FACE_BOLD, rgb(CANDLE), 0.8)
+                        mono1(mut v, e, "adding", "ADDING…", 10.0, ui.FACE_BOLD, rgb(RED), 0.8)
                     } else {
                         pill(mut v, e, "cap-add", "Add it to the song and play it on the keys", "ADD AND PLAY ON THE KEYS", Msg.CapAdd, Pill { h: 32.0, pad_x: 15.0, pt: 10.0, tracking: 0.9, gold: true, bg: MAIN_BUTTON, ink: BONE })
                     }
@@ -160,24 +160,29 @@ pub fn add_layer(s: App, mut v: ui.View<Msg>, e: vein.Env, w: f32, h: f32) {
     let unused = s.unused_instruments()
     let cols = if wide { 3u64 } else { 2u64 }
     let rows = (unused.len() + cols - 1u64) / cols
-    let scroll_h = std.num.max<f32>(200.0, h - if wide { 130.0 } else { 70.0 })
-    v.stack("add-layer", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, bg: .Some(rgb(0x030203u32, 0.84)), pad: ui.Insets.zero(), transition: .Snap }) }) { mut v =>
+    // A list that is all there is stands as high as it is; with the panel for a sound over it, it takes the window.
+    let room = std.num.max<f32>(200.0, h - if wide { 130.0 } else { 70.0 })
+    let scroll_h = if s.local { std.num.clamp<f32>(rows.to_f32() * 48.0 + 6.0, 48.0, room) } else { room }
+    v.stack("add-layer", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, bg: .Some(rgb(0x030203u32, 0.66)), pad: ui.Insets.zero(), transition: .Snap }) }) { mut v =>
         v.col("around", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(if wide { 20.0 } else { 8.0 }) }) { mut v =>
             v.col("add", ui.Box { w: .Fixed(pw), h: .Hug, gap: if wide { 10.0 } else { 8.0 }, style: st }) { mut v =>
                 vein.bare.shortcut(mut v, "escape", Msg.CloseAddInstrument)
                 v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
                     v.col("titles", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
                         display1(mut v, e, "title", "Add instrument", if wide { 30.0 } else { 25.0 }, rgb(BONE), 0.2)
-                        caps1(mut v, e, "sub", "A new instrument from a sound, or one of the instruments of the table this song does not use yet. One added gets a part in this scene.", if wide { 10.0 } else { 8.8 }, ui.FACE_MEDIUM, rgb(ASH), 0.1)
+                        caps1(mut v, e, "sub", if s.local { "It gets a part in the scene that plays now." } else { "From a sound of your own, or one this song does not use yet. It gets a part in this scene." }, if wide { 10.0 } else { 8.8 }, ui.FACE_MEDIUM, rgb(ASH), 0.1)
                     }
                     pill(mut v, e, "close-add", "Close the Add instrument window", "CLOSE", Msg.CloseAddInstrument, Pill { h: 30.0, pad_x: 13.0, pt: 10.0, tracking: 0.9, bg: 0x120e12, edge: LEAD_HI, ink: BONE })
                 }
                 v.scroll("add-scroll", ui.Box { w: .Fill, h: .Fixed(scroll_h) }) { mut v =>
                     v.col("add-body", ui.Box { w: .Fill, h: .Hug, gap: if wide { 12.0 } else { 9.0 }, pad: ui.Insets { left: 0.0, top: 0.0, right: 6.0, bottom: 6.0 } }) { mut v =>
+                        // Learning an instrument from a sound is the web synth's: without it the panel would only refuse.
+                        if !s.local {
                         new_sound_panel(s, mut v, e, wide)
                         v.row("or", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
                             mono1(mut v, e, "lab", "OR AN INSTRUMENT OF THE TABLE", if wide { 9.0 } else { 8.0 }, ui.FACE_BOLD, rgb(ASH), 0.7)
                             v.rect("rule", ui.Box { w: .Fill, h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(rgb(LEAD)), pad: ui.Insets.zero() }) })
+                        }
                         }
                         if unused.len() == 0u64 {
                             caps(mut v, e, "all", "Every instrument of the table is already in the song.", 11.0, ui.FACE_MEDIUM, rgb(ASH), 0.2)

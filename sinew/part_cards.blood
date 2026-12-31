@@ -1,11 +1,11 @@
 /// Stem cards: only the instruments the song uses, each a pressable in its stained-glass colour; the face of the card
-/// (a gothic window: frame, pointed arch, tracery, glass, name in Grenze Gotisch, words, the instrument's own drawing
+/// (a gothic window: frame, pointed arch, tracery, glass, name in the plain face, words, the instrument's own drawing
 /// and the 18-step meter) is drawn by the synth's `Stem` view at the screen's own rate. After the cards of the used
 /// instruments comes the Add instrument card, which opens the window over the rest of the instrument table.
 namespace sinew
 
 /// Whether bit `i` of a mask is set.
-pub fn bit_on(mask: u64, i: u64) -> bool { ((mask >> i.to_u16()) & 1u64) == 1u64 }
+pub fn bit_on(mask: u64, i: u64) -> bool { i < 64u64 && ((mask >> i.to_u16()) & 1u64) == 1u64 }
 
 /// Whether an instrument can be heard now: not muted, and either nothing is soloed or it is.
 pub fn audible(s: App, i: u64) -> bool {
@@ -79,14 +79,25 @@ pub fn stem_card(s: App, mut v: ui.View<Msg>, e: vein.Env, cw: f32, i: u64, _com
     let st = v.style(ui.Style { pad: ui.Insets.zero(), transition: .Snap })
     let key = "card$i"
     vein.bare.press(mut v, e, key, "${s.slot_name(i)}, ${stem_words(sc, i)}", ui.Box { w: .Fixed(cw), h: .Fill, style: st }, Msg.OpenInstrument(i.to_i64()), vein.bare.PressSpec { give: 0.012 }) { mut v, move _p =>
-        native.show(mut v, "stem", synth.View.Stem { instrument: i.to_i64(), color: s.slot_hex(i) }, .Fill, .Fill, 0.0, { ev => .Some(.Heard(ev)) }, true)
+        if s.local {
+            // No synth plugin in this build: the card's face is drawn here instead of by its Stem view.
+            let face = panel(mut v, ui.Insets.all(12.0), 6.0)
+            let hex = hex_u32(s.slot_hex(i))
+            v.col("face", ui.Box { w: .Fill, h: .Fill, gap: 6.0, justify: .Center, style: face }) { mut v =>
+                display1(mut v, e, "name", s.slot_name(i), 21.0, rgb(hex), 0.15)
+                caps1(mut v, e, "words", stem_words(sc, i), 10.0, ui.FACE_MEDIUM, rgb(ASH), 0.3)
+                v.rect("rule", ui.Box { w: .Fixed(34.0), h: .Fixed(2.0), style: v.style(ui.Style { bg: .Some(rgb(hex, 0.55)), pad: ui.Insets.zero() }) })
+            }
+        } else {
+            native.show(mut v, "stem", synth.View.Stem { instrument: i.to_i64(), color: s.slot_hex(i) }, .Fill, .Fill, 0.0, { ev => .Some(.Heard(ev)) }, true)
+        }
     }
 }
 
 /// The card that opens the Add instrument window: a dark pane with a hairline and "+ Add instrument".
 @inline
 pub fn add_card(mut v: ui.View<Msg>, e: vein.Env, cw: f32) {
-    let st = v.style(ui.Style { bg: .Some(rgb(PANEL, 0.6)), radius: 0.0, corners: .Rounded, border_w: HAIR, border: .Some(rgb(LEAD_HI, 0.9)), pad: ui.Insets.zero(), transition: .Snap })
+    let st = v.style(ui.Style { bg: .Some(rgb(PANEL, 0.6)), radius: 6.0, corners: .Rounded, border_w: HAIR, border: .Some(rgb(LEAD_HI, 0.9)), pad: ui.Insets.zero(), transition: .Snap })
     vein.bare.press(mut v, e, "add-instrument-card", "Add instrument", ui.Box { w: .Fixed(cw), h: .Fill, style: st }, Msg.OpenAddInstrument, vein.bare.PressSpec { give: 0.012, lit: .Some(rgb(LEAD, 0.6)) }) { mut v, move _p =>
         v.col("in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 4.0 }) { mut v =>
             v.decorative()

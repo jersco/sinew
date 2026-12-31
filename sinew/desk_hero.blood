@@ -1,0 +1,154 @@
+/// The top of the arrangement: the song itself as a wave of lit glass, over the very scenes it belongs to and in their light, with
+/// the scene that plays named beside it in large. The wave is measured from the sound the engine has made so far, so
+/// it grows while a song renders; before there is any, it is drawn from how much the score plays. What has been heard
+/// is bright, what is to come is dark glass, and under the line lies its reflection.
+namespace sinew
+
+/// How many bars the wave has, and how high the whole strip stands.
+pub const WAVE_BARS: u64 = 220u64
+pub const HERO_H: f32 = 156.0
+/// Where the wave stands, as a part of the strip's height, and how high it may rise over it.
+const WAVE_LINE: f32 = 0.70
+const WAVE_RISE: f32 = 0.56
+
+/// Takes `n` new frames of the mix from `base` into the wave: each bar is how loud its stretch is, as a mean square.
+pub fn App.wave_take(mut s: App, base: u64, n: u64) {
+    if s.loc_frames == 0u64 || n == 0u64 { return }
+    if s.wave.len() != WAVE_BARS { s.wave = Vec.filled(WAVE_BARS, 0.0f32) }
+    let each = s.loc_frames / WAVE_BARS + 1u64
+    let from = base / each
+    let to = std.num.min<u64>((base + n) / each + 1u64, WAVE_BARS)
+    for b in from..to {
+        let sum: f32 = 0.0
+        let many = 0u64
+        let at = b * each
+        // Every eighth frame says enough of a stretch thousands of frames long.
+        while at < (b + 1u64) * each && at < s.loc_mix_l.len() {
+            sum += s.loc_mix_l[at] * s.loc_mix_l[at] + s.loc_mix_r[at] * s.loc_mix_r[at]
+            many += 1u64
+            at += 8u64
+        }
+        s.wave[b] = if many == 0u64 { 0.0 } else { (sum / many.to_f32()).sqrt() }
+    }
+}
+
+/// The wave to draw, from 0 to 1: the sound's own, or the score's where nothing has sounded yet.
+pub fn App.wave_now(s: App) -> Vec<f32> {
+    let from = if s.wave.len() == WAVE_BARS { s.wave.clone() } else { score_wave(s.meta) }
+    let top: f32 = 0.0
+    for x in from { if x > top { top = x } }
+    let out: Vec<f32> = []
+    for x in from { out.push(if top > 0.0 { (x / top).sqrt() } else { 0.0 }) }
+    out
+}
+
+/// How much the score plays along the song: the notes that sound in each bar, by how hard they are played.
+fn score_wave(m: Meta) -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled(WAVE_BARS, 0.0f32)
+    if !(m.seconds > 0.0) { return out }
+    for c in 0..m.clips.len() {
+        let sc = m.scenes[m.clips[c].scene].clone()
+        for k in 0..m.clips[c].notes.len() {
+            let n = m.clips[c].notes[k]
+            let from = (sc.start + n.at.to_f64() * sc.dur) / m.seconds
+            let to = from + n.len.to_f64() * sc.dur / m.seconds
+            let a = (std.num.clamp<f64>(from, 0.0, 1.0) * WAVE_BARS.to_f64()).to_u64()
+            let b = std.num.min<u64>((std.num.clamp<f64>(to, 0.0, 1.0) * WAVE_BARS.to_f64()).to_u64() + 1u64, WAVE_BARS)
+            for i in a..b { out[i] += n.vel * n.vel }
+        }
+    }
+    out
+}
+
+/// How loud it is where the song plays now, from 0 to 1; silent while it stands.
+pub fn App.loud_now(s: App) -> f32 {
+    if !s.playing || s.wave.len() != WAVE_BARS || !(s.meta.seconds > 0.0) { return 0.0 }
+    let top: f32 = 0.0
+    for x in s.wave { if x > top { top = x } }
+    let at = std.num.min<u64>((share(s.pos, s.meta.seconds) * WAVE_BARS.to_f32()).to_u64(), WAVE_BARS - 1u64)
+    if top > 0.0 { (s.wave[at] / top).sqrt() } else { 0.0 }
+}
+
+/// The strip: the scene in words over the tracks' names, the wave over their lanes.
+pub fn desk_hero(s: App, mut v: ui.View<Msg>, e: vein.Env, lane: f32) {
+    let sc = s.scene_now()
+    let mood = scene_light(sc)
+    let ground = ui.Style { gradient: .Some(ui.Gradient { from: rgb(mix_u32(GROUND, mood, 0.20)), to: rgb(GROUND), vertical: true, eased: true }), corners: .Sharp, pad: ui.Insets.zero(), transition: .Snap }
+    v.row("hero", ui.Box { w: .Fill, h: .Fixed(HERO_H), style: v.style(ground) }) { mut v =>
+        v.col("words", ui.Box { w: .Fixed(TRACK_NAMES), h: .Fill, justify: .Center, gap: 5.0, pad: ui.Insets { left: 16.0, top: 0.0, right: 18.0, bottom: 0.0 } }) { mut v =>
+            let at = if s.loop_scene >= 0 { s.loop_scene.to_u64() } else { s.scene_index() }
+            caps1(mut v, e, "where", if s.loop_scene >= 0 { "Looping scene ${at + 1u64}" } else { "Scene ${at + 1u64} of ${s.meta.scenes.len()}" }, 11.0, ui.FACE_MEDIUM, rgb(mix_u32(mood, 0xFFFFFFu32, 0.30)))
+            let big = e.type_at(e.pt(23.0), ui.FACE_SEMIBOLD, .Left)
+            v.text("scene", sc.name.clone(), v.style(ui.Style { font: big, color: .Some(rgb(0xFFFFFFu32)), pad: ui.Insets.zero() }))
+            if sc.about != "" { caps(mut v, e, "about", sc.about.clone(), 12.0, ui.FACE_REGULAR, rgb(ASH)) }
+        }
+        v.stack("wave", ui.Box { w: .Fixed(lane), h: .Fill }) { mut v =>
+            if v.tap() is .Some(t) {
+                if t.rect.w > 1.0 { v.answer(Msg.Seek(ui.clamp01((t.x - t.rect.x) / t.rect.w).to_f64() * s.meta.seconds)) }
+            }
+            if s.meta.seconds > 0.0 && s.meta.scenes.len() > 0u64 {
+                // The scene that plays stands in a soft light.
+                let now = if s.loop_scene >= 0 { s.loop_scene.to_u64() } else { s.scene_index() }
+                let here = s.meta.scenes[now].clone()
+                v.row("here", ui.Box { w: .Fixed(share(here.dur, s.meta.seconds) * lane), h: .Fill }) { mut v =>
+                    v.shift(share(here.start, s.meta.seconds) * lane, 0.0)
+                    v.decorative()
+                    v.rect("light", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(mood, 0.0), to: rgb(mood, 0.20), vertical: true }), corners: .Sharp, pad: ui.Insets.zero(), transition: .Snap }) })
+                }
+            }
+            wave_glass(mut v, s.wave_now(), wave_lights(s.meta), ui.Size { w: lane, h: HERO_H }, if s.meta.seconds > 0.0 { share(s.pos, s.meta.seconds) } else { 0.0 })
+        }
+    }
+}
+
+/// The light of each bar of the wave: that of the scene it lies in.
+fn wave_lights(m: Meta) -> Vec<u32> {
+    let out: Vec<u32> = Vec.filled(WAVE_BARS, BLOOD)
+    if !(m.seconds > 0.0) { return out }
+    for i in 0..m.scenes.len() {
+        let hue = scene_light(m.scenes[i].clone())
+        let from = (share(m.scenes[i].start, m.seconds) * WAVE_BARS.to_f32()).round().to_u64()
+        let to = std.num.min<u64>((share(m.scenes[i].start + m.scenes[i].dur, m.seconds) * WAVE_BARS.to_f32()).round().to_u64(), WAVE_BARS)
+        for b in from..to { out[b] = hue }
+    }
+    out
+}
+
+/// The wave: a halo, the glass, the light in it, and the reflection, each on its own sheet.
+fn wave_glass<Msg>(mut v: ui.View<Msg>, wave: Vec<f32>, lights: Vec<u32>, size: ui.Size, heard: f32) {
+    let step = size.w / WAVE_BARS.to_f32()
+    let thick = std.num.clamp<f32>(step * 0.58, 1.5, 4.0)
+    let base = size.h * WAVE_LINE
+    let rise = size.h * WAVE_RISE
+    for sheet in 0..5u64 {
+        v.canvas_static("wave$sheet", size) { mut g =>
+            for i in 0..wave.len() {
+                let x = (i.to_f32() + 0.5) * step
+                let tall = std.num.max<f32>(wave[i] * rise, 1.0)
+                let past = (i.to_f32() + 0.5) / WAVE_BARS.to_f32() <= heard
+                let foot = ui.canvas.Pt.new(x, base)
+                let hue = lights[i]
+                if sheet == 0u64 {
+                    if past { g.line(foot, ui.canvas.Pt.new(x, base - tall), ui.canvas.StrokeStyle { width: thick * 4.2, ink: rgb(hue, 0.10) }) }
+                } else if sheet == 1u64 {
+                    g.line(foot, ui.canvas.Pt.new(x, base - tall), ui.canvas.StrokeStyle { width: thick, ink: if past { rgb(mix_u32(hue, GROUND, 0.08)) } else { rgb(mix_u32(hue, GROUND, 0.56)) } })
+                } else if sheet == 2u64 {
+                    // The light gathers towards the top of the glass, in two soft steps.
+                    g.line(ui.canvas.Pt.new(x, base - tall * 0.34), ui.canvas.Pt.new(x, base - tall), ui.canvas.StrokeStyle { width: thick, ink: if past { rgb(mix_u32(hue, 0xFFFFFFu32, 0.18), 0.55) } else { rgb(mix_u32(hue, GROUND, 0.36), 0.4) } })
+                } else if sheet == 3u64 {
+                    g.line(ui.canvas.Pt.new(x, base - tall * 0.68), ui.canvas.Pt.new(x, base - tall), ui.canvas.StrokeStyle { width: thick, ink: if past { rgb(mix_u32(hue, 0xFFFFFFu32, 0.48), 0.6) } else { rgb(mix_u32(hue, GROUND, 0.16), 0.35) } })
+                } else {
+                    g.line(ui.canvas.Pt.new(x, base + 4.0), ui.canvas.Pt.new(x, base + 4.0 + tall * 0.34), ui.canvas.StrokeStyle { width: thick, ink: if past { rgb(hue, 0.24) } else { rgb(mix_u32(hue, GROUND, 0.5), 0.26) } })
+                }
+            }
+        }
+    }
+}
+
+/// A round light behind something, fading outwards: `power` from 0 to 1.
+pub fn round_glow<Msg>(mut v: ui.View<Msg>, key: str, across: f32, power: f32) {
+    v.canvas_static(key, ui.Size { w: across, h: across }) { mut g =>
+        let mid = ui.canvas.Pt.new(across * 0.5, across * 0.5)
+        for i in 0..24u64 { g.circle(mid, across * 0.5 * (1.0 - i.to_f32() / 26.0), rgb(0xFF1F3Cu32, 0.034 * power)) }
+    }
+}

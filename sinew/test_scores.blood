@@ -1,4 +1,4 @@
-/// Test scores only: the retired starter songs from `scores/old/`, written by `scripts/make_starters.py`. The app
+/// Test scores only: the retired starter songs from `scores/old/`, written by `sinew_cli starters`. The app
 /// does not offer them; the unit tests use them as sample scores.
 namespace sinew
 

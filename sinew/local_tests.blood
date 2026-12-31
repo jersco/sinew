@@ -1,0 +1,247 @@
+/// The Mac build's built-in synth (local.blood): a key pressed during a render, a change during a render, a
+/// moved panel control, a looping scene's lengths, a player failure, the calls the Mac cannot do, a failed
+/// add, and an unsaved draft when the editor reopens. The synth plugin is missing here, as on a Mac.
+namespace sinew.local_tests
+
+/// One piano note, felt 0.5 and pedal 0.35 in the score, one short scene.
+priv fn tiny_score() -> str {
+    "{\n  \"title\": \"Tiny\",\n  \"subtitle\": \"One note\",\n  \"seed\": 3,\n  \"room\": {\"size\": 0.5, \"damp\": 0.5, \"wet\": 0},\n  \"scenes\": [\n    {\"name\": \"One\", \"about\": \"Short\", \"color\": \"8fa3c4\", \"bpm\": 120, \"beats_per_bar\": 4, \"bars\": 1,\n      \"parts\": [{\"instrument\": \"piano\", \"gain\": 0.8, \"pan\": 0.0, \"controls\": {\"felt\": [[0, 0.5], [4, 0.5]], \"pedal\": [[0, 0.35], [4, 0.35]]}, \"notes\": [[0, 1, 60, 0.6]]}]}\n  ]\n}"
+}
+
+/// Another short score, felt 0.9: what a load of a different score should sound like.
+priv fn other_score() -> str {
+    "{\n  \"title\": \"Other\",\n  \"subtitle\": \"Another note\",\n  \"seed\": 3,\n  \"room\": {\"size\": 0.5, \"damp\": 0.5, \"wet\": 0},\n  \"scenes\": [\n    {\"name\": \"One\", \"about\": \"Short\", \"color\": \"8fa3c4\", \"bpm\": 120, \"beats_per_bar\": 4, \"bars\": 1,\n      \"parts\": [{\"instrument\": \"piano\", \"gain\": 0.8, \"pan\": 0.0, \"controls\": {\"felt\": [[0, 0.9], [4, 0.9]], \"pedal\": [[0, 0.35], [4, 0.35]]}, \"notes\": [[0, 1, 62, 0.6]]}]}\n  ]\n}"
+}
+
+/// Two scenes of four bars at 100 bpm: 9.6 seconds each, the second starting at 9.6.
+priv fn two_scene_score() -> str {
+    "{\n  \"title\": \"Two\",\n  \"subtitle\": \"Two scenes\",\n  \"seed\": 3,\n  \"room\": {\"size\": 0.5, \"damp\": 0.5, \"wet\": 0},\n  \"scenes\": [\n    {\"name\": \"First\", \"about\": \"One\", \"color\": \"8fa3c4\", \"bpm\": 100, \"beats_per_bar\": 4, \"bars\": 4,\n      \"parts\": [{\"instrument\": \"piano\", \"gain\": 0.8, \"pan\": 0.0, \"controls\": {}, \"notes\": [[0, 1, 60, 0.6]]}]},\n    {\"name\": \"Second\", \"about\": \"Two\", \"color\": \"8fa3c4\", \"bpm\": 100, \"beats_per_bar\": 4, \"bars\": 4,\n      \"parts\": [{\"instrument\": \"piano\", \"gain\": 0.8, \"pan\": 0.0, \"controls\": {}, \"notes\": [[0, 1, 62, 0.6]]}]}\n  ]\n}"
+}
+
+/// The answer of a plugin that is not in this build.
+priv fn missing_synth() -> synth.Event {
+    .Failed(native.Error { code: "missing", words: "no synth plugin" })
+}
+
+/// The app started on `score`, the synth answered missing, and the local render is running.
+priv fn loc_boot(mut p: testing.Phone<sinew.Msg>, score: str) -> sinew.App {
+    let app = sinew.App.fresh()
+    app.system = p.system
+    app.use_score(score.clone())
+    p.says(mut app, native.Life.Started)
+    p.says(mut app, missing_synth())
+    app
+}
+
+/// Lets the running render tick to its file, then says the file was written.
+priv fn loc_render_done(mut p: testing.Phone<sinew.Msg>, mut app: sinew.App, path: str) {
+    p.wait(mut app, 0.05)
+    p.says(mut app, files.Event.Done(path.clone()))
+}
+
+test "local 1: a key pressed while a render runs is played when the render ends" {
+    let p = testing.phone<sinew.Msg>()
+    let app = loc_boot(mut p, tiny_score())
+    assert app.local && app.loc_job != 0u8
+    p.says(mut app, synth.fake.picked(0))
+    assert app.panel == 0i64
+    p.key(mut app, "a")
+    assert app.loc_notes.len() == 1u64
+    loc_render_done(mut p, mut app, "tmp:local_mix.wav")
+    p.wait(mut app, 0.05)
+    assert p.equals(p.asked("files.write", "local_note"), 1u64, "the pressed note is written once the render is over")
+    assert app.loc_notes.len() == 0u64
+}
+
+test "local 2: a change during a render renders once more, and a change after Ended reaches the next play" {
+    let p = testing.phone<sinew.Msg>()
+    let app = loc_boot(mut p, tiny_score())
+    p.says(mut app, synth.fake.picked(0))
+    // Two changes while the render runs: level, then mute.
+    p.less(mut app, "Level")
+    assert p.tap(mut app, "Mute")
+    loc_render_done(mut p, mut app, "tmp:local_mix.wav")
+    assert app.loc_job != 0u8
+    loc_render_done(mut p, mut app, "tmp:local_mix.wav")
+    assert p.equals(p.asked("files.write", "local_mix"), 2u64, "one more render, not one per change")
+    assert app.loc_job == 0u8
+    // After the player ended, a change still renders, ready for the next play.
+    p.says(mut app, player.Event.Ended)
+    assert !app.loc_started
+    p.less(mut app, "Level")
+    assert app.loc_job != 0u8
+}
+
+test "local 3: a moved panel control is in the next render, undo brings it back, a new score drops it" {
+    let p = testing.phone<sinew.Msg>()
+    let app = loc_boot(mut p, tiny_score())
+    loc_render_done(mut p, mut app, "tmp:local_mix.wav")
+    assert app.loc_job == 0u8
+    p.says(mut app, synth.fake.picked(0))
+    assert app.controls[0] == 0.5f32
+    p.less(mut app, "felt")
+    assert app.controls[0] < 0.5f32
+    assert app.loc_job != 0u8
+    let .Some(sc) = app.loc_score.clone() else { assert false; return }
+    let part = sc.scenes[0].parts[0].clone()
+    assert part.control_at(0, 0.0) == app.controls[0]
+    assert part.control_at(0, 2.0) == app.controls[0]
+    assert (part.control_at(1, 0.0) - 0.35f32).abs() < 0.001f32
+    loc_render_done(mut p, mut app, "tmp:local_mix.wav")
+    // Undo puts the control back, and the sound follows.
+    p.key(mut app, "cmd+z")
+    assert app.controls[0] == 0.5f32
+    assert app.loc_job != 0u8
+    let .Some(back) = app.loc_score.clone() else { assert false; return }
+    assert (back.scenes[0].parts[0].clone().control_at(0, 0.0) - 0.5f32).abs() < 0.001f32
+    loc_render_done(mut p, mut app, "tmp:local_mix.wav")
+    // Another score loaded: its own felt line plays, not the moved control.
+    app.pending_score = other_score()
+    app.applying = true
+    p.says(mut app, missing_synth())
+    assert app.score == other_score()
+    assert app.loc_job != 0u8
+    let .Some(other) = app.loc_score.clone() else { assert false; return }
+    assert (other.scenes[0].parts[0].clone().control_at(0, 0.0) - 0.9f32).abs() < 0.001f32
+}
+
+test "local 4: a loop render leaves the song length and the playhead in song time" {
+    let p = testing.phone<sinew.Msg>()
+    let app = sinew.App.fresh()
+    app.system = p.system
+    app.use_score(two_scene_score())
+    app.local = true
+    app.total = 25.0
+    app.pos = 15.0
+    app.loop_scene = 1
+    app.loc_loop = 1
+    app.loc_job = 3u8
+    app.loc_path = "tmp:local_loop.wav"
+    app.loc_frames = 460800u64
+    app.loc_resume = false
+    app.want_play = false
+    p.says(mut app, files.Event.Done("tmp:local_loop.wav"))
+    assert app.total == 25.0 && app.pos == 15.0
+    // A seek inside the later looped scene stays inside it, at the song's own seconds.
+    p.says(mut app, synth.fake.scrubbed(15.0))
+    assert app.loop_scene == 1i64 && app.pos == 15.0 && app.total == 25.0
+    assert p.equals(p.asked("player.seek"), 1u64, "the seek reaches the player inside the loop file")
+}
+
+test "local 5: a player failure stops the playing state" {
+    let p = testing.phone<sinew.Msg>()
+    let app = loc_boot(mut p, tiny_score())
+    loc_render_done(mut p, mut app, "tmp:local_mix.wav")
+    p.key(mut app, "space")
+    assert app.playing
+    p.says(mut app, player.Event.Failed(native.Error { code: "failed", words: "the player could not start" }))
+    assert !app.playing && !app.loc_started
+}
+
+test "local 6: calls the Mac cannot do are refused before anything is changed or remembered" {
+    let p = testing.phone<sinew.Msg>()
+    let app = loc_boot(mut p, tiny_score())
+    loc_render_done(mut p, mut app, "tmp:local_mix.wav")
+    let steps = app.undo.len()
+    assert p.tap(mut app, "Edit score")
+    assert p.tap(mut app, "Save the score to a file")
+    assert app.notice == "Saving to a file is not in the Mac app yet"
+    assert p.equals(p.asked("synth.save_score"), 0u64, "no save call")
+    assert app.undo.len() == steps
+    // A song-view edit is refused with its undo step unspent.
+    p.says(mut app, synth.fake.rolled("add", 0i64, 2.0, 0.25, 62i64, 0.8))
+    assert app.notice == "Editing notes in the song view is not in the Mac app yet"
+    assert p.equals(p.asked("synth.edit_note"), 0u64, "no edit call")
+    assert app.undo.len() == steps
+    assert p.tap(mut app, "Close the editor without playing")
+    // Recording never starts, and spends no undo step either.
+    p.says(mut app, synth.fake.picked(0))
+    assert p.tap(mut app, "Record")
+    assert !app.recording
+    assert app.notice == "Recording notes is not in the Mac app yet"
+    assert p.equals(p.asked("synth.record"), 0u64, "no record call")
+    assert app.undo.len() == steps
+}
+
+test "local 7: a failed add takes its undo step back, and a refused local score leaves nothing pending" {
+    let p = testing.phone<sinew.Msg>()
+    let app = sinew.App.fresh()
+    app.system = p.system
+    app.use_score(tiny_score())
+    p.fake("synth.load", synth.fake.ready(12.0))
+    p.says(mut app, native.Life.Started)
+    p.show(mut app)
+    assert app.status == "ready"
+    let before = app.undo.len()
+    assert p.scroll_to(mut app, "Add instrument")
+    assert p.tap(mut app, "Add instrument")
+    assert p.tap(mut app, "Add Lute")
+    assert p.equals(p.asked("synth.edit_note"), 1u64, "the add goes through the score text")
+    assert app.add_pending && app.undo.len() == before + 1u64
+    app.pending_notice = "Lute added"
+    app.opened_name = "somewhere.json"
+    p.answer(mut app, "synth.edit_note", synth.fake.failed("The note could not be written."))
+    assert !app.add_pending && !app.pending_cap_panel
+    assert app.pending_notice == "" && app.opened_name == ""
+    assert app.undo.len() == before
+    assert app.notice == "The note could not be written."
+    // The same refusal through the local synth's own load.
+    let p2 = testing.phone<sinew.Msg>()
+    let local = loc_boot(mut p2, tiny_score())
+    local.pending_score = "{ not json"
+    local.applying = true
+    local.pending_notice = "Undone"
+    local.opened_name = "village.json"
+    p2.says(mut local, missing_synth())
+    assert !local.applying
+    assert local.pending_notice == "" && local.opened_name == ""
+    assert local.notice != ""
+}
+
+test "local 8: reopening the editor keeps an unsaved draft, and only Close throws it away" {
+    let p = testing.phone<sinew.Msg>()
+    let app = sinew.App.fresh()
+    app.system = p.system
+    app.use_score(tiny_score())
+    p.fake("synth.load", synth.fake.ready(12.0))
+    p.says(mut app, native.Life.Started)
+    p.show(mut app)
+    assert p.tap(mut app, "Edit score")
+    assert p.tap(mut app, "JSON text")
+    assert p.type(mut app, "Score JSON", other_score())
+    assert app.draft == other_score() && app.kept.draft == other_score()
+    // Opening a panel closes the editor without saving: the draft is kept, not overwritten.
+    p.says(mut app, synth.fake.picked(0))
+    assert !app.editor_open && app.panel == 0i64
+    assert p.tap(mut app, "Close")
+    assert p.tap(mut app, "Edit score")
+    assert app.editor_open && app.draft == other_score()
+    // An explicit close does throw it away.
+    assert p.tap(mut app, "Close the editor without playing")
+    assert app.kept.draft == ""
+    assert p.tap(mut app, "Edit score")
+    assert app.draft == app.score
+}
+
+test "local 9: a change at the end of the song leaves Play at the beginning, and a seek during a render is kept" {
+    let p = testing.phone<sinew.Msg>()
+    let app = loc_boot(mut p, two_scene_score())
+    loc_render_done(mut p, mut app, "tmp:local_mix.wav")
+    p.key(mut app, "space")
+    assert app.playing
+    app.pos = app.total
+    p.says(mut app, player.Event.Ended)
+    p.says(mut app, synth.fake.picked(0))
+    p.less(mut app, "Level")
+    loc_render_done(mut p, mut app, "tmp:local_mix.wav")
+    let seeks = p.asked("player.seek")
+    assert p.tap(mut app, "Close")
+    assert p.tap(mut app, "Play")
+    assert app.playing && app.pos < 0.1
+    assert p.asked("player.seek") == seeks + 1u64
+    p.says(mut app, synth.fake.picked(0))
+    p.less(mut app, "Level")
+    assert app.loc_job != 0u8
+    p.says(mut app, synth.fake.scrubbed(12.0))
+    assert app.loc_pos == 12.0
+}

@@ -1,1 +1,1 @@
-Workspace { members: ["capture", "capture/wasm", "capture_cli", "engine", "foundry", "foundry_cli", ".", "players/audio", "players/audio/sfx", "players", "synth/fake", "synth", "wasm", ".vein/pkg/**", ".vein/declare/**", ".vein/bridge/**", ".vein/words", ".vein/fonts"] }
+Workspace { members: ["capture", "capture/wasm", "capture_cli", "cli", "compose", "engine", "foundry", "foundry_cli", ".", "players/audio", "players/audio/sfx", "players", "synth/fake", "synth", "wasm", ".vein/pkg/**", ".vein/declare/**", ".vein/bridge/**", ".vein/words", ".vein/fonts"] }
