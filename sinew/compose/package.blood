@@ -1,5 +1,6 @@
 Package {
     name: "sinew_compose"
     entry: "sinew_compose.main"
-    caps: [.Fs, .Stdio, .Env]
+    deps: [Dep { name: "numbers", source: .Path { path: "../numbers" }, caps: [] }, Dep { name: "engine", source: .Path { path: "../engine" }, caps: [] }, Dep { name: "capture", source: .Path { path: "../capture" }, caps: [] }, Dep { name: "players", source: .Path { path: "../players" }, caps: [] }, Dep { name: "audio", source: .Path { path: "../players/audio" }, caps: [] }]
+    caps: [.Fs, .Stdio, .Env, .Process]
 }

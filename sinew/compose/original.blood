@@ -1,0 +1,481 @@
+/// original.py ABC_FOLDER 'tune' [...]: does a tune copy a known one? It looks for its shape
+/// in thousands of old tunes and a list of famous ones. Shape is steps of the scale (so a song
+/// hidden in another key, or in minor, is still found) with repeated notes joined; fewer than
+/// 7 steps alike in a row is common to all music. ABC files are music21's corpus shapes:
+/// X: tunes with T: titles, chord brackets taken at their last note, grace notes and inline
+/// fields stripped. Rhythms are exact fractions, as Python's Fraction kept them.
+namespace sinew_compose
+
+/// A rhythm as an exact fraction.
+@derive(Copy)
+struct Frac {
+    num: i64
+    den: i64
+}
+
+fn gcd_of(a: i64, b: i64) -> i64 {
+    let x = if a < 0i64 { -a } else { a }
+    let y = if b < 0i64 { -b } else { b }
+    while y != 0i64 {
+        let r = x % y
+        x = y
+        y = r
+    }
+    if x == 0i64 { 1i64 } else { x }
+}
+
+fn frac_new(num: i64, den: i64) -> Frac {
+    if den == 0i64 { return Frac { num: 0i64, den: 1i64 } }
+    let g = gcd_of(num, den)
+    Frac { num: num / g, den: den / g }
+}
+
+fn frac_add(a: Frac, b: Frac) -> Frac {
+    frac_new(a.num * b.den + b.num * a.den, a.den * b.den)
+}
+
+fn frac_cmp(a: Frac, b: Frac) -> i64 {
+    let left = a.num * b.den
+    let right = b.num * a.den
+    if left < right { -1i64 } else if left > right { 1i64 } else { 0i64 }
+}
+
+/// A decimal string like Python's Fraction accepted it ("1.5", ".5", "2") as a fraction.
+fn frac_decimal(s: str) -> Frac {
+    let digits = ""
+    let scale: i64 = 1
+    let seen_dot = false
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == 46u8 {
+            seen_dot = true
+        } else if c >= 48u8 && c <= 57u8 {
+            digits.push_byte(c)
+            if seen_dot { scale *= 10i64 }
+        }
+    }
+    if digits.is_empty() { return Frac { num: 0i64, den: 1i64 } }
+    let num = std.num.parse_i64(digits.clone()) catch { _ => 0i64 }
+    frac_new(num, scale)
+}
+
+/// One scale step with its rhythm.
+@derive(Copy)
+struct ScaledNote {
+    step: i64
+    dur: Frac
+}
+
+fn scale_index(letter: u8) -> i64 {
+    match letter {
+        67u8 => 0i64,
+        68u8 => 1i64,
+        69u8 => 2i64,
+        70u8 => 3i64,
+        71u8 => 4i64,
+        65u8 => 5i64,
+        _ => 6i64,
+    }
+}
+
+/// Our tunes as written ('D3:3 F3:3 ...') to scale steps with rhythms.
+fn ours_scaled(text: str) -> Vec<ScaledNote> {
+    let out: Vec<ScaledNote> = []
+    let bytes = text.clone()
+    let i: u64 = 0
+    while i < bytes.len() {
+        let c = bytes.byte(i)
+        if c >= 65u8 && c <= 71u8 {
+            let j = i + 1u64
+            if j < bytes.len() && (bytes.byte(j) == 35u8 || bytes.byte(j) == 98u8 || bytes.byte(j) == 110u8) {
+                j += 1u64
+            }
+            let oct_start = j
+            while j < bytes.len() && bytes.byte(j) >= 48u8 && bytes.byte(j) <= 57u8 {
+                j += 1u64
+            }
+            if j > oct_start && j < bytes.len() && bytes.byte(j) == 33u8 {
+                j += 1u64
+            }
+            if j < bytes.len() && bytes.byte(j) == 58u8 {
+                let oct = std.num.parse_i64(bytes[oct_start..(if bytes.byte(j - 1u64) == 33u8 { j - 1u64 } else { j })].clone()) catch { _ => 0i64 }
+                let dstart = j + 1u64
+                let dend = dstart
+                while dend < bytes.len() && ((bytes.byte(dend) >= 48u8 && bytes.byte(dend) <= 57u8) || bytes.byte(dend) == 46u8) {
+                    dend += 1u64
+                }
+                out.push(ScaledNote { step: scale_index(c) + 7i64 * oct, dur: frac_decimal(bytes[dstart..dend].clone()) })
+                i = dend
+                continue
+            }
+        }
+        i += 1u64
+    }
+    out
+}
+
+fn join_notes(notes: Vec<ScaledNote>) -> Vec<ScaledNote> {
+    let out: Vec<ScaledNote> = []
+    for n in notes.clone() {
+        if out.len() > 0u64 && out[out.len() - 1u64].step == n.step {
+            let last = out[out.len() - 1u64]
+            out[out.len() - 1u64] = ScaledNote { step: n.step, dur: frac_add(last.dur, n.dur) }
+        } else {
+            out.push(n)
+        }
+    }
+    out
+}
+
+fn is_note_letter(c: u8) -> bool {
+    (c >= 65u8 && c <= 71u8) || (c >= 97u8 && c <= 103u8)
+}
+
+/// The last note of a chord bracket's text, as a scale step, or none.
+fn bracket_last_note(text: str) -> Option<i64> {
+    let found: Option<i64> = .None
+    let i: u64 = 0
+    while i < text.len() {
+        let j = i
+        while j < text.len() && (text.byte(j) == 95u8 || text.byte(j) == 94u8 || text.byte(j) == 61u8) {
+            j += 1u64
+        }
+        if j < text.len() && is_note_letter(text.byte(j)) {
+            let letter = text.byte(j)
+            let lower = letter >= 97u8
+            let upper = if lower { letter - 32u8 } else { letter }
+            let k = j + 1u64
+            let shift: i64 = 0
+            while k < text.len() && (text.byte(k) == 44u8 || text.byte(k) == 39u8) {
+                if text.byte(k) == 39u8 { shift += 1i64 } else { shift -= 1i64 }
+                k += 1u64
+            }
+            found = .Some(scale_index(upper) + (if lower { 7i64 } else { 0i64 }) + 7i64 * shift)
+            i = k
+        } else {
+            i += 1u64
+        }
+    }
+    found
+}
+
+/// Clean an ABC body as abc() did: quoted strings, decorations, grace notes and inline fields
+/// out, chord brackets replaced by their last note.
+fn abc_clean(body_in: str) -> str {
+    let first = body_in.clone()
+    let stage = ""
+    let i: u64 = 0
+    while i < first.len() {
+        let c = first.byte(i)
+        if c == 34u8 {
+            let j = i + 1u64
+            while j < first.len() && first.byte(j) != 34u8 {
+                j += 1u64
+            }
+            i = if j < first.len() { j + 1u64 } else { first.len() }
+        } else if c == 33u8 {
+            let j = i + 1u64
+            while j < first.len() && ((first.byte(j) >= 65u8 && first.byte(j) <= 90u8) || (first.byte(j) >= 97u8 && first.byte(j) <= 122u8)) {
+                j += 1u64
+            }
+            if j < first.len() && first.byte(j) == 33u8 { j += 1u64 }
+            i = j
+        } else if c == 123u8 {
+            let j = i + 1u64
+            while j < first.len() && first.byte(j) != 125u8 {
+                j += 1u64
+            }
+            i = if j < first.len() { j + 1u64 } else { first.len() }
+        } else if c == 91u8 && i + 2u64 < first.len() && ((first.byte(i + 1u64) >= 65u8 && first.byte(i + 1u64) <= 90u8) || (first.byte(i + 1u64) >= 97u8 && first.byte(i + 1u64) <= 122u8)) && first.byte(i + 2u64) == 58u8 {
+            let j = i + 3u64
+            while j < first.len() && first.byte(j) != 93u8 {
+                j += 1u64
+            }
+            i = if j < first.len() { j + 1u64 } else { first.len() }
+        } else {
+            stage.push(first[i..i + 1u64].clone())
+            i += 1u64
+        }
+    }
+    let out_s = ""
+    let i2: u64 = 0
+    while i2 < stage.len() {
+        if stage.byte(i2) == 91u8 {
+            let j = i2 + 1u64
+            while j < stage.len() && stage.byte(j) != 93u8 {
+                j += 1u64
+            }
+            if j < stage.len() {
+                let inside = stage[i2 + 1u64..j].clone()
+                match bracket_last_note(inside) {
+                    .Some(step) => {
+                        out_s.push("CDEFGAB"[(step % 7i64).to_u64()..(step % 7i64).to_u64() + 1u64].clone())
+                        out_s.push_byte(39u8)
+                        let octs = (step / 7i64).to_u64()
+                        for _ in 0..octs {
+                            out_s.push_byte(48u8)
+                        }
+                        out_s.push(":1 ")
+                    },
+                    .None => {}
+                }
+                i2 = j + 1u64
+                continue
+            }
+        }
+        out_s.push(stage[i2..i2 + 1u64].clone())
+        i2 += 1u64
+    }
+    out_s
+}
+
+/// The tunes of one ABC file's text: (title, notes) each, notes not yet joined.
+fn abc_tunes(text: str) -> Vec<(str, Vec<ScaledNote>)> {
+    let out: Vec<(str, Vec<ScaledNote>)> = []
+    let chunks = "\n${text}".clone().split("\nX:")
+    let ci: u64 = 1
+    while ci < chunks.len() {
+        let block = chunks[ci].clone()
+        ci += 1u64
+        let lines = block.split("\n")
+        let title = "?"
+        for line in lines.clone() {
+            if line.starts_with("T:") {
+                title = line[2..line.len()].trim().clone()
+            }
+        }
+        let body = ""
+        let li: u64 = 1
+        while li < lines.len() {
+            let line = lines[li].clone()
+            li += 1u64
+            let is_field = line.len() >= 2u64 && ((line.byte(0) >= 65u8 && line.byte(0) <= 90u8) || (line.byte(0) >= 97u8 && line.byte(0) <= 122u8)) && line.byte(1) == 58u8
+            if !is_field && !line.starts_with("%") {
+                body.push(line.clone())
+                body.push("\n")
+            }
+        }
+        let cleaned = abc_clean(body.clone())
+        let notes: Vec<ScaledNote> = []
+        let i: u64 = 0
+        while i < cleaned.len() {
+            let j = i
+            while j < cleaned.len() && (cleaned.byte(j) == 95u8 || cleaned.byte(j) == 94u8 || cleaned.byte(j) == 61u8) {
+                j += 1u64
+            }
+            if j < cleaned.len() && (is_note_letter(cleaned.byte(j)) || cleaned.byte(j) == 122u8) {
+                let letter = cleaned.byte(j)
+                let k = j + 1u64
+                let shift: i64 = 0
+                while k < cleaned.len() && (cleaned.byte(k) == 44u8 || cleaned.byte(k) == 39u8) {
+                    if cleaned.byte(k) == 39u8 { shift += 1i64 } else { shift -= 1i64 }
+                    k += 1u64
+                }
+                let num_start = k
+                while k < cleaned.len() && cleaned.byte(k) >= 48u8 && cleaned.byte(k) <= 57u8 {
+                    k += 1u64
+                }
+                let num_text = cleaned[num_start..k].clone()
+                let slashes: u64 = 0
+                while k < cleaned.len() && cleaned.byte(k) == 47u8 {
+                    slashes += 1u64
+                    k += 1u64
+                }
+                let den_start = k
+                while k < cleaned.len() && cleaned.byte(k) >= 48u8 && cleaned.byte(k) <= 57u8 {
+                    k += 1u64
+                }
+                let den_text = cleaned[den_start..k].clone()
+                if letter != 122u8 {
+                    let upper = if letter >= 97u8 { letter - 32u8 } else { letter }
+                    let lower_extra = if letter >= 97u8 { 7i64 } else { 0i64 }
+                    let num = if num_text.is_empty() { 1i64 } else { std.num.parse_i64(num_text.clone()) catch { _ => 1i64 } }
+                    let den = if den_text.is_empty() {
+                        let d: i64 = 1
+                        for _ in 0..slashes {
+                            d *= 2i64
+                        }
+                        d
+                    } else {
+                        std.num.parse_i64(den_text.clone()) catch { _ => 1i64 }
+                    }
+                    notes.push(ScaledNote { step: scale_index(upper) + lower_extra + 7i64 * shift, dur: frac_new(num, den) })
+                }
+                i = k
+            } else {
+                i += 1u64
+            }
+        }
+        out.push((title.clone(), notes.clone()))
+    }
+    out
+}
+
+/// The longest run of equal steps between two joined tunes, and how alike its rhythm is.
+fn longest_run(a: Vec<ScaledNote>, b: Vec<ScaledNote>) -> (u64, f64) {
+    let steps_a: Vec<i64> = []
+    for i in 1..a.len() {
+        steps_a.push(a[i].step - a[i - 1u64].step)
+    }
+    let steps_b: Vec<i64> = []
+    for i in 1..b.len() {
+        steps_b.push(b[i].step - b[i - 1u64].step)
+    }
+    let best_k: u64 = 0
+    let best_s: f64 = 0.0
+    let prev: Vec<u64> = Vec.filled(steps_b.len() + 1u64, 0u64)
+    for i in 0..steps_a.len() {
+        let cur: Vec<u64> = Vec.filled(steps_b.len() + 1u64, 0u64)
+        for j in 0..steps_b.len() {
+            if steps_a[i] == steps_b[j] {
+                let k = prev[j] + 1u64
+                cur[j + 1u64] = k
+                if k >= best_k && k > 3u64 {
+                    let ratios: Vec<Frac> = []
+                    for h in 0..k {
+                        let da = a[i + 1u64 + h - k].dur
+                        let db = b[j + 1u64 + h - k].dur
+                        ratios.push(frac_new(da.num * db.den, da.den * db.num))
+                    }
+                    let sorted_ratios: Vec<Frac> = ratios.clone()
+                    let si: u64 = 1
+                    while si < sorted_ratios.len() {
+                        let sj = si
+                        while sj > 0u64 && frac_cmp(sorted_ratios[sj - 1u64], sorted_ratios[sj]) > 0i64 {
+                            let held = sorted_ratios[sj - 1u64]
+                            sorted_ratios[sj - 1u64] = sorted_ratios[sj]
+                            sorted_ratios[sj] = held
+                            sj -= 1u64
+                        }
+                        si += 1u64
+                    }
+                    let med = sorted_ratios[k / 2u64]
+                    let alike: u64 = 0
+                    for q in ratios.clone() {
+                        let ratio = frac_new(q.num * med.den, q.den * med.num)
+                        if frac_cmp(ratio, frac_new(2i64, 3i64)) > 0i64 && frac_cmp(ratio, frac_new(3i64, 2i64)) < 0i64 {
+                            alike += 1u64
+                        }
+                    }
+                    let s_val = alike.to_f64() / k.to_f64()
+                    if k > best_k || (k == best_k && s_val > best_s) {
+                        best_k = k
+                        best_s = s_val
+                    }
+                }
+            }
+        }
+        prev = cur.clone()
+    }
+    (best_k, best_s)
+}
+
+fn famous_tunes() -> Vec<(str, Vec<ScaledNote>)> {
+    let table: Vec<(str, str)> = [
+        ("Row your boat", "C4:3 C4:3 C4:2 D4:1 E4:3 E4:2 D4:1 E4:2 F4:1 G4:6 C5:3 G4:3 E4:3 C4:3 G4:2 F4:1 E4:2 D4:1 C4:6"),
+        ("Dies irae", "F4:2 E4:2 F4:2 D4:2 E4:2 C4:2 D4:2 D4:4"),
+        ("Dona nobis pacem", "F4:1 C4:1 A4:2 G4:1 C4:1 Bb4:2 A4:2 G4:1 F4:1 F4:2 E4:2 D5:2 C5:1 Bb4:1 A4:1 G4:1 A4:1 Bb4:1 A4:2 G4:2 F4:4"),
+        ("Volga boatmen", "C4:2 A3:2 D4:2 A3:4 C4:2 A3:2 D4:2 A3:4 E4:3 F4:1 G4:2 F4:1 E4:1"),
+        ("Wellerman", "C4:1 F4:2 F4:1 F4:1 F4:2 A4:2 C5:2 C5:2 D5:2 Bb4:2 Bb4:1 D5:2 C5:2"),
+        ("Drunken sailor", "A4:2 A4:1 A4:1 A4:2 A4:1 A4:1 A4:2 D4:2 F4:2 A4:2 G4:2 G4:1 G4:1 G4:2 G4:1 G4:1 G4:2 C4:2 E4:2 G4:2"),
+        ("Greensleeves", "A3:1 C4:2 D4:1 E4:3 F4:1 E4:2 D4:2 B3:1 G3:3 A3:1 B3:2 C4:2 A3:1 A3:3 G3:1 A3:2 B3:3"),
+        ("God rest ye merry", "D4:1 D4:1 A4:1 A4:1 G4:1 F4:1 E4:1 D4:1 C4:1 D4:1 E4:1 F4:1 G4:1 A4:3"),
+        ("Scarborough fair", "D4:2 D4:1 A4:2 A4:1 E4:2 F4:1 E4:1 D4:6 A4:1 C5:2 D5:1 C5:2 A4:1 B4:1 G4:1 A4:6"),
+        ("Frere Jacques", "C4:2 D4:2 E4:2 C4:2 C4:2 D4:2 E4:2 C4:2 E4:2 F4:2 G4:4"),
+        ("Hey ho nobody home", "D4:2 C4:2 D4:1 D4:1 A3:2 D4:1 D4:1 E4:1 E4:1 F4:1 F4:1 E4:2"),
+        ("Wayfaring stranger", "A3:1 D4:2 F4:1 E4:1 D4:2 A3:1 C4:1 D4:3"),
+        ("Coventry carol", "G4:2 G4:2 F#4:2 G4:4 Bb4:2 A4:4 G4:2 F#4:6"),
+        ("Veni Emmanuel", "E4:1 G4:1 B4:1 B4:1 B4:1 A4:1 C5:1 B4:1 A4:1 G4:3 A4:1 B4:1 G4:1 E4:1 G4:1 A4:1 F4:1 E4:1 D4:1 E4:3"),
+        ("House of the rising sun", "A3:1 A3:2 B3:1 C4:2 E4:1 D4:1 A3:3"),
+        ("Carol of the bells", "C5:2 B4:1 C5:1 A4:2"),
+        ("Johnny I hardly knew ye", "E4:1 A4:2 A4:1 A4:2 B4:1 C5:2 B4:1 C5:2 A4:1 G4:2 E4:1 G4:4"),
+    ]
+    let out: Vec<(str, Vec<ScaledNote>)> = []
+    for (name, text) in table {
+        out.push(("${name} (famous)".clone(), join_notes(ours_scaled(text.clone()))))
+    }
+    out
+}
+
+fn collect_abc(dir_in: str, mut out: Vec<str>) needs { std.sys.Fs } {
+    let dir = if dir_in.ends_with("/") { dir_in.clone() } else { "$dir_in/".clone() }
+    let entries = std.sys.Fs.list(dir.clone()) catch { _ => return }
+    let names: Vec<str> = []
+    for e in entries.clone() {
+        match e.kind.clone() {
+            std.sys.FileKind.Dir => {
+                names.push("${e.name}/".clone())
+            },
+            _ => {
+                if e.name.ends_with(".abc") {
+                    names.push(e.name.clone())
+                }
+            }
+        }
+    }
+    names.sort()
+    for name in names.clone() {
+        if name.ends_with("/") {
+            collect_abc("$dir$name".clone(), mut out)
+        } else {
+            out.push("$dir$name".clone())
+        }
+    }
+}
+
+/// original FOLDER TUNE... : how alike each tune is to the famous ones and the folder's tunes.
+pub fn original_command(folder: str, tunes: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let corpus: Vec<(str, Vec<ScaledNote>)> = famous_tunes()
+    let files: Vec<str> = []
+    collect_abc(folder.clone(), mut files)
+    for path in files.clone() {
+        let bytes = std.sys.Fs.read(path.clone()) catch { _ => continue }
+        let text = std.text.from_utf8_lossy(bytes.clone())
+        for (name, notes) in abc_tunes(text.clone()) {
+            if notes.len() > 7u64 {
+                corpus.push((name.clone(), join_notes(notes.clone())))
+            }
+        }
+    }
+    say_line("${corpus.len()} tunes to compare with")
+    for text in tunes.clone() {
+        let ours = join_notes(ours_scaled(text.clone()))
+        let results: Vec<(u64, f64, str)> = []
+        for (name, other) in corpus.clone() {
+            let (k, s_val) = longest_run(ours.clone(), other.clone())
+            results.push((k, s_val, name.clone()))
+        }
+        results.sort_by { a, b => {
+            if a.0 != b.0 { if a.0 > b.0 { .Less } else { .Greater } }
+            else if a.1 != b.1 { if a.1 > b.1 { .Less } else { .Greater } }
+            else if a.2 > b.2 { .Less } else if a.2 < b.2 { .Greater } else { .Equal }
+        } }
+        let shown_len = if text.len() > 60u64 { 60u64 } else { text.len() }
+        say_line("")
+        say_line("${text[0..shown_len].clone()} ... ${ours.len()} notes")
+        let alike = "  most alike: "
+        let shown: u64 = 0
+        for (k, s_val, name) in results.clone() {
+            if shown >= 4u64 { break }
+            if shown > 0u64 { alike.push(" | ") }
+            let name_shown = if name.len() > 34u64 { name[0..34u64].clone() } else { name.clone() }
+            let pct = pyr(s_val * 100.0, 0i64).to_i64()
+            alike.push("${name_shown}: $k steps, rhythm $pct%")
+            shown += 1u64
+        }
+        say_line(alike.clone())
+        let famous = "  famous: "
+        let shown_f: u64 = 0
+        for (k, _s_val, name) in results.clone() {
+            if shown_f >= 4u64 { break }
+            if name.ends_with("(famous)") {
+                if shown_f > 0u64 { famous.push(" | ") }
+                let trimmed = if name.len() > 9u64 { name[0..name.len() - 9u64].clone() } else { name.clone() }
+                famous.push("$trimmed $k")
+                shown_f += 1u64
+            }
+        }
+        say_line(famous.clone())
+    }
+    0
+}

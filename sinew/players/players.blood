@@ -62,7 +62,7 @@ pub struct Swell {
     pub c2: f32 = 0.0
 }
 
-priv fn Swell.span_at(n: Swell, sr: u32) -> (u64, u64) {
+fn Swell.span_at(n: Swell, sr: u32) -> (u64, u64) {
     if !std.f64.is_finite(n.start_s) || !std.f64.is_finite(n.crest_s)
         || !std.f64.is_finite(n.end_s) || !std.f64.is_finite(n.hz)
         || !std.f32.is_finite(n.level_db) || !std.f32.is_finite(n.pan)
@@ -83,34 +83,34 @@ priv fn Swell.span_at(n: Swell, sr: u32) -> (u64, u64) {
 }
 
 @derive(Copy)
-priv struct Phasor { c: f64, s: f64, dc: f64, ds: f64 }
+struct Phasor { c: f64, s: f64, dc: f64, ds: f64 }
 
 @inline @budget(max_heap_allocs: 0)
-priv fn Phasor.new(phase: f64, step: f64) -> Phasor {
+fn Phasor.new(phase: f64, step: f64) -> Phasor {
     Phasor { c: std.f64.cos(phase), s: std.f64.sin(phase), dc: std.f64.cos(step), ds: std.f64.sin(step) }
 }
 
 @inline @budget(max_heap_allocs: 0)
-priv fn Phasor.advance(mut p: Phasor) {
+fn Phasor.advance(mut p: Phasor) {
     let nc = p.c * p.dc - p.s * p.ds
     p.s = p.s * p.dc + p.c * p.ds
     p.c = nc
 }
 
 @inline @budget(max_heap_allocs: 0)
-priv fn Phasor.renorm(mut p: Phasor) {
+fn Phasor.renorm(mut p: Phasor) {
     let inv = 0.5 * (3.0 - (p.c * p.c + p.s * p.s))
     p.c *= inv
     p.s *= inv
 }
 
-priv struct SwellEnv { crest: f64, hold: f64, end: f64 }
-priv fn SwellEnv.new(crest_s: f64, hold_s: f64, tail_s: f64, srf: f64) -> SwellEnv {
+struct SwellEnv { crest: f64, hold: f64, end: f64 }
+fn SwellEnv.new(crest_s: f64, hold_s: f64, tail_s: f64, srf: f64) -> SwellEnv {
     let h = if hold_s > crest_s && hold_s < tail_s { hold_s } else { crest_s }
     SwellEnv { crest: crest_s * srf, hold: h * srf, end: tail_s * srf }
 }
 @inline
-priv fn SwellEnv.next(mut env: SwellEnv, i: u64) -> f64 {
+fn SwellEnv.next(mut env: SwellEnv, i: u64) -> f64 {
     let x = i.to_f64()
     if x < env.crest { return 0.5 - 0.5 * std.f64.cos(std.f64.PI * x / env.crest) }
     if x <= env.hold { return 1.0 }

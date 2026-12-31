@@ -1,0 +1,93 @@
+/// Ash and Candle as sound: the piano score's notes in seconds on its clock, the cello and
+/// recorder lines held on captured bodies, the bell struck, all mixed in the hall. The score
+/// half is in ash.blood; this is the rendering half of ash_and_candle.py.
+namespace sinew_compose
+
+/// The cello line under the last A, and the recorder's tune over it, in beats.
+pub const ASH_CA: str = "F3:4 | E3:4 | D3:4 | C#3:3 -:1 | D3:4 | D3:4 | Eb3:2 C#3:2 | D3:4"
+
+struct AshSoundParts {
+    bell: Vec<Note>
+    piano: Vec<Note>
+    cello: Vec<Note>
+    recorder: Vec<Note>
+    tune_a: Vec<Note>
+    tune_b: Vec<Note>
+}
+
+/// The four voices in seconds, drawn from the meter in the Python's order (bell, piano, cello,
+/// recorder) so every nudge lands on the same note.
+fn ash_sound_parts() -> AshSoundParts {
+    let (bass, acc, end) = ash_bass_acc()
+    let tune_a = shape(tune(ASH_TA.clone(), 8.0, 0.58), 25.0)
+    let tune_b = shape(tune(ASH_TB.clone(), 40.0, 0.58), 57.0)
+    let again = shape(tune(ASH_TA.clone(), 72.0, 0.5), 89.0)
+    let piano_notes: Vec<Note> = []
+    for n in bass.clone() {
+        if n.start < end - 4.0 { piano_notes.push(n) }
+    }
+    for n in acc.clone() {
+        if n.start < end - 4.0 { piano_notes.push(n) }
+    }
+    for n in tune_a.clone() { piano_notes.push(n) }
+    for n in again.clone() { piano_notes.push(n) }
+    piano_notes.push(Note { start: end - 4.0, len: 4.0, pitch: m("D2"), vel: 0.4 })
+    piano_notes.push(Note { start: end - 3.5, len: 3.5, pitch: m("A2"), vel: 0.26 })
+    piano_notes.push(Note { start: end - 3.0, len: 3.0, pitch: m("F3"), vel: 0.24 })
+    piano_notes.push(Note { start: end - 2.5, len: 2.5, pitch: m("A3"), vel: 0.24 })
+    let cello_notes: Vec<Note> = []
+    for n in shape(tune(ASH_TB.clone(), 40.0, 0.62, -12i64), 57.0) { cello_notes.push(n) }
+    for n in tune(ASH_CA.clone(), 72.0, 0.45) { cello_notes.push(n) }
+    let recorder_notes = shape(tune(ASH_TA.clone(), 72.0, 0.55), 89.0)
+    for n in tune_b.clone() {
+        piano_notes.push(Note { start: n.start, len: n.len, pitch: n.pitch, vel: n.vel - 0.2 })
+    }
+    let bell_beats: Vec<Note> = []
+    for b in [0.0f64, 8.0, 48.0, 72.0, 100.0] {
+        bell_beats.push(Note { start: b, len: 3.6, pitch: m("D3"), vel: 0.4 })
+    }
+    let clock = beat_clock(72.0, [(20.0, 24.0, 0.10), (36.0, 40.0, 0.22), (52.0, 56.0, 0.10), (68.0, 72.0, 0.28), (84.0, 88.0, 0.10), (96.0, 104.0, 0.55)], 0.012)
+    // The meter is one stream drawn through the voices in order.
+    let live = numbers.Rng.from_seed(7u64)
+    let bell2 = in_seconds(bell_beats.clone(), clock.clone(), mut live, 0.0)
+    let piano2 = in_seconds(piano_notes.clone(), clock.clone(), mut live, 0.007)
+    let cello2 = in_seconds(notes_scaled_len(cello_notes.clone(), 1.02), clock.clone(), mut live, 0.012)
+    let recorder2 = in_seconds(notes_scaled_len(recorder_notes.clone(), 0.97), clock.clone(), mut live, 0.010)
+    AshSoundParts { bell: bell2.clone(), piano: piano2.clone(), cello: cello2.clone(), recorder: recorder2.clone(), tune_a: tune_a.clone(), tune_b: tune_b.clone() }
+}
+
+/// Render Ash and Candle to `out_path` (a WAV), with its notes beside it and the ear's report.
+pub fn ash_sound(out_path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let parts = ash_sound_parts()
+    let alln: Vec<EarNote> = []
+    for n in parts.bell.clone() { alln.push(EarNote { start: n.start, len: n.len, pitch: n.pitch, vel: n.vel, voice: "bell" }) }
+    for n in parts.piano.clone() { alln.push(EarNote { start: n.start, len: n.len, pitch: n.pitch, vel: n.vel, voice: "piano" }) }
+    for n in parts.cello.clone() { alln.push(EarNote { start: n.start, len: n.len, pitch: n.pitch, vel: n.vel, voice: "cello" }) }
+    for n in parts.recorder.clone() { alln.push(EarNote { start: n.start, len: n.len, pitch: n.pitch, vel: n.vel, voice: "recorder" }) }
+    write_notes_beside(out_path.clone(), alln.clone())
+    say_line(ear_json(ear_look(alln.clone())))
+    let clock = beat_clock(72.0, [(20.0, 24.0, 0.10), (36.0, 40.0, 0.22), (52.0, 56.0, 0.10), (68.0, 72.0, 0.28), (84.0, 88.0, 0.10), (96.0, 104.0, 0.55)], 0.012)
+    let keys: Vec<str> = ["steps", "leaps", "leap_back", "tune_range", "motif_again"]
+    let tune_a_s = in_seconds(parts.tune_a.clone(), clock.clone(), mut numbers.Rng.from_seed(0u64), 0.0)
+    let tune_b_s = in_seconds(parts.tune_b.clone(), clock.clone(), mut numbers.Rng.from_seed(0u64), 0.0)
+    say_line("tune A ${ear_subset(ear_look(ear_notes(tune_a_s.clone(), "t")), keys.clone())}")
+    say_line("tune B ${ear_subset(ear_look(ear_notes(tune_b_s.clone(), "t")), keys.clone())}")
+    let piano = piano_sound(parts.piano.clone(), 0.35, 0.45)
+    let cello = sound_mono(held_sound(parts.cello.clone(), body_path("cello.body.json")))
+    let recorder = sound_mono(held_sound(parts.recorder.clone(), body_path("recorder.body.json"), [], 0.25, 0.05, 0.09, 0.12))
+    let bell = struck_sound(parts.bell.clone(), body_path("bell.body.json"))
+    mix_to(out_path.clone(), [
+        MixPart { sound: piano.clone(), db: -22.0, pan: -0.08, send: 0.55 },
+        MixPart { sound: cello.clone(), db: -26.0, pan: 0.22, send: 0.8 },
+        MixPart { sound: recorder.clone(), db: -29.5, pan: -0.2, send: 1.0 },
+        MixPart { sound: bell.clone(), db: -37.0, pan: 0.3, send: 1.6 },
+    ], 0.34, 3.4, 0.89, 3.5)
+    0
+}
+
+/// Say a line on the standard output (shared by the song commands).
+pub fn say_line(s: str) needs { std.sys.Stdio } {
+    let line = s.clone()
+    line.push("\n")
+    std.sys.Stdio.write_out(line) catch { _ => () }
+}

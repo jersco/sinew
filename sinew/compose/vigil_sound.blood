@@ -1,0 +1,437 @@
+/// Blood Vigil as sound: the choir sections, strings, ostinato, horns, drums, slam and bell in
+/// seconds on the piece's tempo curve, each played by the workspace players and bodies, the
+/// slam built by the chunk sketch (reference/chunk_sketch.py, the owner's pick, ported here),
+/// and everything mixed in the hall. The notes in beats are in vigil.blood.
+namespace sinew_compose
+
+fn table_at(table: Vec<f64>, i: u64) -> f64 { table[i] }
+
+/// One landing of the chunk: a falling drum, resonant body partials with their random detune and
+/// phase drawn in order, and a crackle of filtered noise, all rising at `at`.
+fn chunk_land(size: u64, low: f64, t: Vec<f64>, at: f64, gain: f64, drop: f64, more: f64, mut meter: numbers.Rng) -> Vec<f64> {
+    let n = t.len()
+    let rise = table_at([0.0018, 0.003, 0.0045], size)
+    let drop_tau = table_at([0.018, 0.026, 0.034], size)
+    let decay = table_at([0.085, 0.125, 0.19], size)
+    let mult = table_at([1.35, 1.0, 0.74], size)
+    let drum: Vec<f64> = Vec.with_capacity(n)
+    let body: Vec<f64> = Vec.filled(n, 0.0)
+    let phase: f64 = 0.0
+    for i in 0..n {
+        let tt = if t[i] > at { t[i] - at } else { 0.0 }
+        let gate = if t[i] >= at { 1.0 } else { 0.0 }
+        let f = low * (1.0 + drop * (-tt / drop_tau).exp())
+        phase += f * gate / RATE.to_f64()
+        drum.push(std.f64.sin(2.0 * std.f64.PI * phase) * (-tt / decay).exp())
+    }
+    for (fr, amp, tau) in [(108.0f64, 1.0f64, 0.075f64), (163.0, 0.95, 0.06), (231.0, 0.8, 0.045), (318.0, 0.6, 0.032), (455.0, 0.4, 0.02), (690.0, 0.25, 0.012)] {
+        let detune = meter.uniform(0.97, 1.03)
+        let phase0 = meter.uniform(0.0, 0.6)
+        for i in 0..n {
+            let tt = if t[i] > at { t[i] - at } else { 0.0 }
+            body[i] += amp * std.f64.sin(2.0 * std.f64.PI * fr * mult * detune * tt + phase0) * (-tt / tau).exp()
+        }
+    }
+    let crack_raw = filt_mono(meter.normal_n(0.0, 1.0, n), 500.0, 3200.0, 2.0)
+    let out: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let tt = if t[i] > at { t[i] - at } else { 0.0 }
+        let gate = if t[i] >= at { 1.0 } else { 0.0 }
+        let up = (1.0 - (-tt / rise).exp()) * gate
+        let crack = crack_raw[i] * (-tt / 0.006).exp() * gate
+        out.push(gain * up * (drum[i] + (0.62 + 0.25 * more) * body[i]) + gain * 0.30 * crack)
+    }
+    out
+}
+
+/// The chunk(size, more) slam: a double landing, weight at 90-350 Hz, a plop, grit and a chain
+/// rattle, dirtied and band-limited, its last 0.14 s squared away. Draws come from `meter` in
+/// the sketch's order.
+pub fn chunk_sound(size: i64, mut meter: numbers.Rng, more: f64 = 0.0) -> Vec<f64> {
+    let s = size.to_u64()
+    let n = ((0.5 + 0.17 * size.to_f64()) * RATE.to_f64()).to_u64()
+    let t: Vec<f64> = []
+    for i in 0..n {
+        t.push(i.to_f64() / RATE.to_f64())
+    }
+    let low0 = table_at([78.0, 58.0, 43.0], s)
+    let low = low0 * meter.uniform(0.96, 1.04)
+    let first = chunk_land(s, low, t.clone(), 0.0, 0.62, 1.6, more, mut meter)
+    let gap = table_at([0.034, 0.048, 0.066], s)
+    let second = chunk_land(s, low, t.clone(), gap, 1.0, 2.4, more, mut meter)
+    let plop_base = table_at([300.0, 215.0, 150.0], s)
+    let plop: Vec<f64> = Vec.with_capacity(n)
+    let phase: f64 = 0.0
+    for i in 0..n {
+        let u = numbers.clip_value((t[i] - gap) / 0.075, 0.0, 1.0)
+        let f = plop_base * (1.0 + 1.3 * u.pow(1.6))
+        phase += f / RATE.to_f64()
+        let since = if t[i] > gap { t[i] - gap } else { 0.0 }
+        plop.push(std.f64.sin(2.0 * std.f64.PI * phase) * (-since / 0.04).exp() * (1.0 - (-since / 0.003).exp()))
+    }
+    let grit: Vec<f64> = Vec.filled(n, 0.0)
+    let bursts = (18.0 + 20.0 * size.to_f64()).to_u64()
+    for _ in 0..bursts {
+        let start_s = gap + 0.03 + meter.exponential(0.075)
+        let a = (start_s * RATE.to_f64()).to_u64()
+        if a > n - 1500u64 { a = n - 1500u64 }
+        let amp = meter.uniform(0.2, 1.0)
+        let freq = meter.uniform(260.0, 1700.0)
+        let tau = meter.uniform(0.002, 0.008)
+        let lift = amp * (-(a.to_f64() / RATE.to_f64()) / 0.13).exp()
+        for j in 0..1500u64 {
+            if a + j < n {
+                let u = j.to_f64() / RATE.to_f64()
+                grit[a + j] += lift * std.f64.sin(2.0 * std.f64.PI * freq * u) * (-u / tau).exp()
+            }
+        }
+    }
+    let chain: Vec<f64> = Vec.filled(n, 0.0)
+    for (q, tau) in [(734.0f64, 0.14f64), (1108.0, 0.1), (1890.0, 0.07)] {
+        let detune = meter.uniform(0.985, 1.015)
+        for i in 0..n {
+            chain[i] += 0.07 * std.f64.sin(2.0 * std.f64.PI * q * detune * t[i]) * (-t[i] / tau).exp()
+        }
+    }
+    let two: Vec<f64> = []
+    let peak: f64 = 0.0
+    for i in 0..n {
+        let v = first[i] + second[i] + 0.34 * plop[i]
+        two.push(v)
+        if v.abs() > peak { peak = v.abs() }
+    }
+    if peak <= 0.0 { peak = 1.0 }
+    let normalised: Vec<f64> = []
+    for v in two.clone() {
+        normalised.push(v / peak)
+    }
+    let dirtied = dirt_mono(normalised.clone(), 2.3 + 0.9 * more, 0.25)
+    let noise = meter.normal_n(0.0, 1.0, n)
+    let dusty_raw = filt_mono(noise.clone(), 180.0, 1700.0, 2.0)
+    let dusty: Vec<f64> = []
+    let dusty_dirt_src: Vec<f64> = []
+    for i in 0..n {
+        dusty_dirt_src.push(dusty_raw[i] * (-t[i] / 0.1).exp() * (1.0 - (-t[i] / 0.02).exp()))
+    }
+    let dusty_dirt = dirt_mono(dusty_dirt_src.clone(), 2.0, 0.25)
+    for i in 0..n {
+        dusty.push(dirtied[i] * 0.9 + 0.25 * normalised[i] + 0.26 * grit[i] + chain[i] * (1.0 - (-t[i] / 0.012).exp()) + 0.22 * dusty_dirt[i])
+    }
+    let y = filt_mono(dusty.clone(), 30.0, 6500.0, 1.0)
+    let q = (0.14 * RATE.to_f64()).to_u64()
+    if q < y.len() && q > 1u64 {
+        let start = y.len() - q
+        for j in 0..q {
+            let u = 1.0 - j.to_f64() / (q - 1u64).to_f64()
+            y[start + j] *= u * u
+        }
+    }
+    y
+}
+
+/// The building slams on their beats in seconds: chunk after chunk placed where the slam notes
+/// fall, from the sketch's own meter (seed 9).
+pub fn slams_sound(slam_seconds: Vec<Note>) -> Vec<f64> {
+    if slam_seconds.len() == 0u64 { return [] }
+    let meter = numbers.Rng.from_seed(9u64)
+    let last = slam_seconds[slam_seconds.len() - 1u64]
+    let out: Vec<f64> = Vec.filled(((last.start + 4.0) * RATE.to_f64()).to_u64(), 0.0)
+    for n in slam_seconds.clone() {
+        let y = chunk_sound(n.pitch, mut meter, 1.0)
+        let at = (n.start * RATE.to_f64()).to_u64()
+        for i in 0..y.len() {
+            if at + i < out.len() { out[at + i] += y[i] * n.vel }
+        }
+    }
+    out
+}
+
+/// A sound breathed in: the hall's own answer to the first second of the slams, played backwards
+/// ending at `to` seconds, swelling as it comes.
+fn vigil_reverse(x: Vec<f64>, to: f64, length: f64) -> Sound {
+    let room_ir = hall(length * 1.1, 8u64, 0.022)
+    let n = (length * RATE.to_f64()).to_u64()
+    let take = if x.len() < RATE { x.len() } else { RATE }
+    let first: Vec<f64> = x.slice(0u64, take)
+    let channels: Vec<Vec<f64>> = []
+    let peak: f64 = 0.0
+    for ch in 0..2u64 {
+        let conv = fft_convolve(first.clone(), room_ir[ch].clone())
+        let rev: Vec<f64> = Vec.with_capacity(n)
+        for i in 0..n {
+            let src = n - 1u64 - i
+            let v = if src < conv.len() { conv[src] } else { 0.0 }
+            rev.push(v)
+            if v.abs() > peak { peak = v.abs() }
+        }
+        channels.push(rev.clone())
+    }
+    let total = (to * RATE.to_f64()).to_u64()
+    let out_l: Vec<f64> = Vec.filled(total, 0.0)
+    let out_r: Vec<f64> = Vec.filled(total, 0.0)
+    if total >= n && n > 0u64 {
+        for i in 0..n {
+            let place = total - n + i
+            let swell = std.f64.pow(i.to_f64() / n.to_f64(), 1.4)
+            let scale = if peak > 0.0 { swell / peak } else { 0.0 }
+            out_l[place] = channels[0][i] * scale
+            out_r[place] = channels[1][i] * scale
+        }
+    }
+    let k = (0.012 * RATE.to_f64()).to_u64()
+    if k > 1u64 && k <= total {
+        let start = total - k
+        for j in 0..k {
+            let u = 1.0 - j.to_f64() / (k - 1u64).to_f64()
+            out_l[start + j] *= u
+            out_r[start + j] *= u
+        }
+    }
+    Sound { channels: [out_l.clone(), out_r.clone()] }
+}
+
+fn band_power(s: Sound, t0: f64, t1: f64) -> f64 {
+    let mono = sound_mono_mean(s.clone())
+    let from = (t0 * RATE.to_f64()).to_u64()
+    let to = (t1 * RATE.to_f64()).to_u64()
+    if to > mono.len() { to = mono.len() }
+    let seg: Vec<f64> = if from < to { mono.slice(from, to) } else { [] }
+    let work: Vec<f64> = if seg.len() > 99u64 { seg.clone() } else { Vec.filled(100u64, 0.0) }
+    let spec = numbers.rfft(work.clone())
+    let freqs = numbers.rfftfreq(work.len(), 1.0 / RATE.to_f64())
+    let total: f64 = 0.0
+    for k in 0..spec.len() {
+        if freqs[k] > 250.0 && freqs[k] < 2500.0 {
+            total += spec[k].re * spec[k].re + spec[k].im * spec[k].im
+        }
+    }
+    total / RATE.to_f64()
+}
+
+fn vigil_loud(sec: str) -> f64 {
+    match sec.clone() {
+        "hum" => -2.0,
+        "fight" => 2.5,
+        "back" => 4.0,
+        "ash" => -3.0,
+        _ => 0.0,
+    }
+}
+
+fn vigil_vowel_of(sec: str) -> str {
+    match sec.clone() {
+        "verse" => "o",
+        "fight" => "a",
+        "back" => "a",
+        _ => "u",
+    }
+}
+
+/// Print whether the tune stands in front of the rest in each part of the song, 250-2500 Hz,
+/// as blood_vigil.py printed it.
+fn vigil_band_print(parts: Vec<MixPart>, clock: BeatClock) needs { std.sys.Stdio } {
+    let names: Vec<str> = ["lo", "lo+", "os", "os+", "ho", "call", "lead", "dr", "sl", "be", "ce", "an", "rv", "rv", "S", "D", "A", "T", "B"]
+    let spans: Vec<(str, f64, f64, Vec<str>)> = [
+        ("verse", 16.0, 48.0, ["S"]),
+        ("fight", 64.0, 96.0, ["S", "call"]),
+        ("return", 96.0, 128.0, ["S", "call"]),
+    ]
+    for (nm, b0, b1, tune_names) in spans {
+        let t0 = clock_at(clock.clone(), b0)
+        let t1 = clock_at(clock.clone(), b1)
+        let energy: Map<str, f64> = Map.new<str, f64>()
+        let total: f64 = 0.0
+        let tune_sum: f64 = 0.0
+        for i in 0..parts.len() {
+            if i >= names.len() { break }
+            let p = parts[i].clone()
+            let lev = sound_level(sound_mono_mean(p.sound.clone()))
+            if lev <= 0.0 { continue }
+            let e = band_power(p.sound.clone(), t0, t1) * std.f64.pow(10.0, p.db / 10.0) / (lev * lev)
+            let name = names[i].clone()
+            let prev = energy.lookup(name.clone()).unwrap_or(0.0)
+            energy.insert(name.clone(), prev + e)
+            total += e
+        }
+        for tn in tune_names.clone() {
+            tune_sum += energy.lookup(tn.clone()).unwrap_or(0.0)
+        }
+        let dict_text = "{"
+        let first = true
+        for name in names.clone() {
+            let v = energy.lookup(name.clone()).unwrap_or(0.0)
+            if v == 0.0 && !first {
+                // keep the entry anyway, as the Python dict held every part
+            }
+            if !first { dict_text.push(", ") }
+            first = false
+            let rel = if total > 0.0 { (10.0 * (v / total + 1.0e-9).log10()).round().to_i64() } else { 0i64 }
+            dict_text.push("'${name}': $rel")
+        }
+        dict_text.push("}")
+        let over = if total > tune_sum && tune_sum > 0.0 { (10.0 * (tune_sum / (total - tune_sum)).log10() * 100.0).round() / 100.0 } else { 0.0 }
+        say_line("$nm tune over the rest, dB ${numbers.json_number(pyr(over, 1i64))} $dict_text")
+    }
+}
+
+/// One choir section's rendered voices, kept with their section and voice key.
+struct ChoirJob {
+    sec: str
+    voice_key: str
+    sound: Sound
+}
+
+/// Render Blood Vigil to `out_path` (a WAV), with its notes beside it and the ear's report.
+pub fn vigil_sound(out_path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let clock = tempo_curve(vigil_tempo_pts(), 0.010)
+    let live = numbers.Rng.from_seed(11u64)
+    let sec_order: Vec<str> = ["verse", "wake", "fight", "back", "hum", "ash"]
+    let voice_order: Vec<Vec<str>> = [
+        ["S", "A", "T", "B"],
+        ["S", "A", "T", "B"],
+        ["S", "A", "T", "B"],
+        ["S", "D", "A", "T", "B"],
+        ["T", "B"],
+        ["A", "T", "B"],
+    ]
+    let choirs_beats: Vec<Vec<Note>> = []
+    let sec_idx: u64 = 0
+    for sec in sec_order.clone() {
+        for v in voice_order[sec_idx].clone() {
+            choirs_beats.push(vigil_choir_voice(sec.clone(), v.clone()))
+        }
+        sec_idx += 1u64
+    }
+    // Seconds, in the Python's dict order: choir sections first, then the played parts.
+    let choirs_s: Vec<Vec<Note>> = []
+    for beats in choirs_beats.clone() {
+        choirs_s.push(in_seconds(beats.clone(), clock.clone(), mut live, 0.0))
+    }
+    let (horn_v, call_v) = vigil_horn()
+    let strings_s = in_seconds(vigil_low(), clock.clone(), mut live, 0.008)
+    let ost_s = in_seconds(vigil_ost(), clock.clone(), mut live, 0.004)
+    let horn_s = in_seconds(horn_v.clone(), clock.clone(), mut live, 0.008)
+    let call_s = in_seconds(call_v.clone(), clock.clone(), mut live, 0.008)
+    let lead_s = in_seconds(vigil_lead(), clock.clone(), mut live, 0.010)
+    let drum_s = in_seconds(vigil_drum(), clock.clone(), mut live, 0.002)
+    let slam_s = in_seconds(vigil_slam(), clock.clone(), mut live, 0.0)
+    let bell_s = in_seconds(vigil_bell(), clock.clone(), mut live, 0.0)
+    let cello_s = in_seconds(vigil_cel(), clock.clone(), mut live, 0.012)
+    let answer_s = in_seconds(vigil_ans(), clock.clone(), mut live, 0.012)
+
+    let alln: Vec<EarNote> = []
+    for list in choirs_s.clone() {
+        for n in list.clone() { alln.push(EarNote { start: n.start, len: n.len, pitch: n.pitch, vel: n.vel, voice: "choir" }) }
+    }
+    for n in strings_s.clone() { alln.push(EarNote { start: n.start, len: n.len, pitch: n.pitch, vel: n.vel, voice: "strings" }) }
+    for n in ost_s.clone() { alln.push(EarNote { start: n.start, len: n.len, pitch: n.pitch, vel: n.vel, voice: "strings" }) }
+    for n in horn_s.clone() { alln.push(EarNote { start: n.start, len: n.len, pitch: n.pitch, vel: n.vel, voice: "horns" }) }
+    for n in call_s.clone() { alln.push(EarNote { start: n.start, len: n.len, pitch: n.pitch, vel: n.vel, voice: "horns" }) }
+    for n in cello_s.clone() { alln.push(EarNote { start: n.start, len: n.len, pitch: n.pitch, vel: n.vel, voice: "cello" }) }
+    for n in answer_s.clone() { alln.push(EarNote { start: n.start, len: n.len, pitch: n.pitch, vel: n.vel, voice: "cello" }) }
+    for n in bell_s.clone() { alln.push(EarNote { start: n.start, len: n.len, pitch: n.pitch, vel: n.vel, voice: "bell" }) }
+    write_notes_beside(out_path.clone(), alln.clone())
+    say_line(ear_json(ear_look(alln.clone())))
+    say_line("{'verse': ${numbers.json_number(pyr(clock_at(clock.clone(), 16.0), 2i64))}, 'wake': ${numbers.json_number(pyr(clock_at(clock.clone(), 48.0), 2i64))}, 'fight': ${numbers.json_number(pyr(clock_at(clock.clone(), 64.0), 2i64))}, 'back': ${numbers.json_number(pyr(clock_at(clock.clone(), 96.0), 2i64))}, 'ash': ${numbers.json_number(pyr(clock_at(clock.clone(), 128.0), 2i64))}}")
+
+    let lo = ens_bow(strings_s.clone(), 0.5, 0.6)
+    let os = ens_bow(ost_s.clone(), 0.05, 0.10)
+    let ho = ens_brass(horn_s.clone(), 0.35, 0.3, 0.0f32, 0.6f32)
+    let ca = ens_brass(call_s.clone(), 0.14, 0.25, 0.0f32, 0.3f32)
+    let le = ens_brass(lead_s.clone(), 0.2, 0.3, 0.0f32, 0.15f32)
+    let dr = ens_drum(drum_s.clone())
+    let be = struck_sound(bell_s.clone(), body_path("bell.body.json"))
+    let ce = sound_mono(held_sound(cello_s.clone(), body_path("cello.body.json")))
+    let an = sound_mono(held_sound(answer_s.clone(), body_path("cello.body.json")))
+    let sl_mono = slams_sound(slam_s.clone())
+    let sl = sound_mono(sl_mono.clone())
+
+    let jobs: Vec<ChoirJob> = []
+    {
+        let flat: u64 = 0
+        let si: u64 = 0
+        for sec in sec_order.clone() {
+            for v in voice_order[si].clone() {
+                let notes_s = choirs_s[flat].clone()
+                flat += 1u64
+                let part_letter = if v == "D" { "S" } else { v.clone() }
+                let bright = if sec == "fight" || sec == "back" { 0.66 } else { 0.6 }
+                let vowel = vigil_vowel_of(sec.clone())
+                let opts = ChoirOptions { seed: 3u64 + v.byte(0u64).to_u64(), bright }
+                let rendered = choir_sound(part_letter.clone(), notes_s, (vowel.clone(), vowel.clone()), opts)
+                jobs.push(ChoirJob { sec: sec.clone(), voice_key: v.clone(), sound: rendered.clone() })
+            }
+            si += 1u64
+        }
+    }
+
+    let fight_at = clock_at(clock.clone(), 64.0)
+    let slam_from: Vec<f64> = []
+    {
+        let from = (fight_at * RATE.to_f64()).to_u64()
+        if from < sl_mono.len() {
+            for i in from..sl_mono.len() { slam_from.push(sl_mono[i]) }
+        }
+    }
+    let rv1 = vigil_reverse(slam_from.clone(), clock_at(clock.clone(), 63.0), 3.4)
+    let rv2 = vigil_reverse(slam_from.clone(), clock_at(clock.clone(), 96.0) - 0.02, 2.0)
+
+    let parts: Vec<MixPart> = [
+        MixPart { sound: lo.clone(), db: -27.0, pan: 0.0, send: 0.35 },
+        MixPart { sound: grind_sound(lo.clone(), 5.0, 0.25), db: -36.0, pan: 0.0, send: 0.3 },
+        MixPart { sound: os.clone(), db: -24.0, pan: 0.12, send: 0.3 },
+        MixPart { sound: grind_sound(os.clone(), 6.0, 0.25), db: -31.5, pan: 0.12, send: 0.2 },
+        MixPart { sound: ho.clone(), db: -26.0, pan: -0.1, send: 0.35 },
+        MixPart { sound: ca.clone(), db: -24.5, pan: -0.25, send: 0.6 },
+        MixPart { sound: le.clone(), db: -30.0, pan: -0.2, send: 0.8 },
+        MixPart { sound: dr.clone(), db: -23.0, pan: 0.0, send: 0.25 },
+        MixPart { sound: sl.clone(), db: -24.5, pan: 0.0, send: 0.22 },
+        MixPart { sound: be.clone(), db: -35.0, pan: 0.25, send: 1.6 },
+        MixPart { sound: ce.clone(), db: -27.0, pan: 0.2, send: 0.9 },
+        MixPart { sound: an.clone(), db: -31.5, pan: 0.25, send: 0.9 },
+        MixPart { sound: rv1.clone(), db: -29.0, pan: 0.0, send: 0.3 },
+        MixPart { sound: rv2.clone(), db: -31.0, pan: 0.0, send: 0.3 },
+    ]
+    // The choir keeps its own balance: every line was evened to one level, so sections differ
+    // only by what is written here, against the soprano group's level.
+    let group_keys: Vec<(str, f64, f64)> = [("S", 0.0, -0.12), ("D", -2.0, 0.3), ("A", -2.5, 0.2), ("T", -2.5, -0.3), ("B", -0.5, 0.1)]
+    let group_sounds: Vec<Sound> = []
+    for (key, _db, _pan) in group_keys.clone() {
+        let frames: u64 = 0
+        for job in jobs.clone() {
+            if job.voice_key == key {
+                let n = sound_frames(job.sound.clone())
+                if n > frames { frames = n }
+            }
+        }
+        let sum_l: Vec<f64> = Vec.filled(frames, 0.0)
+        let sum_r: Vec<f64> = Vec.filled(frames, 0.0)
+        for job in jobs.clone() {
+            if job.voice_key != key { continue }
+            let (l, r) = sound_pair(job.sound.clone())
+            let g = std.f64.pow(10.0, vigil_loud(job.sec.clone()) / 20.0)
+            for i in 0..l.len() {
+                sum_l[i] += l[i] * g
+                sum_r[i] += r[i] * g
+            }
+        }
+        group_sounds.push(Sound { channels: [sum_l.clone(), sum_r.clone()] })
+    }
+    let ref_level = sound_level(sound_mono_mean(group_sounds[0].clone()))
+    for gi in 0..group_keys.len() {
+        let (_key, db1, pan) = group_keys[gi].clone()
+        let y = group_sounds[gi].clone()
+        let lev = sound_level(sound_mono_mean(y.clone()))
+        let factor = if ref_level > 0.0 && lev > 0.0 { std.f64.pow(10.0, db1 / 20.0) / ref_level * lev / lev } else { 0.0 }
+        let (yl, yr) = sound_pair(y.clone())
+        let scaled_l: Vec<f64> = []
+        let scaled_r: Vec<f64> = []
+        for v in yl.clone() { scaled_l.push(v * factor) }
+        for v in yr.clone() { scaled_r.push(v * factor) }
+        let new_db = if ref_level > 0.0 && lev > 0.0 { 20.0 * (lev / ref_level).log10() + db1 - 23.5 } else { db1 - 23.5 }
+        parts.push(MixPart { sound: Sound { channels: [scaled_l.clone(), scaled_r.clone()] }, db: new_db, pan, send: 1.0 })
+    }
+    vigil_band_print(parts.clone(), clock.clone())
+    mix_to(out_path.clone(), parts.clone(), 0.40, 4.6, 0.89, 5.0)
+    0
+}

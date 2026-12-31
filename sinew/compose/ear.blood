@@ -1,0 +1,618 @@
+/// ear.py: what a piece asks of the ear, as numbers, from its notes alone (no sound). Notes are
+/// (start seconds, length, midi, velocity, voice). A Sinew score is read scene by scene at its
+/// stated bpm (drums and brushes, which have no pitch, are left out); a MIDI file is read track
+/// by track at its tempo. `look` measures roughness, clash and mud between sounding pitches,
+/// and the tune as heard: the highest note at each new start that is not already covered by a
+/// higher note still sounding.
+namespace sinew_compose
+
+/// One note in seconds, with the name of the voice that plays it.
+pub struct EarNote {
+    pub start: f64 = 0.0
+    pub len: f64 = 0.0
+    pub pitch: i64 = 0
+    pub vel: f64 = 0.0
+    pub voice: str = ""
+}
+
+fn ear_cmp(a: EarNote, b: EarNote) -> std.Ordering {
+    if a.start < b.start { return .Less }
+    if a.start > b.start { return .Greater }
+    if a.len < b.len { return .Less }
+    if a.len > b.len { return .Greater }
+    if a.pitch < b.pitch { return .Less }
+    if a.pitch > b.pitch { return .Greater }
+    if a.vel < b.vel { return .Less }
+    if a.vel > b.vel { return .Greater }
+    if a.voice < b.voice { return .Less }
+    if a.voice > b.voice { return .Greater }
+    .Equal
+}
+
+/// The notes sorted as Python's sorted() of tuples sorts them.
+pub fn ear_sorted(notes: Vec<EarNote>) -> Vec<EarNote> {
+    let out = notes.clone()
+    out.sort_by { a, b => ear_cmp(a, b) }
+    out
+}
+
+/// Notes of a score's parts in seconds (fixed bpm a scene, as ear.py read them).
+pub fn ear_from_score(score: engine.Score) -> Vec<EarNote> {
+    let out: Vec<EarNote> = []
+    let t0: f64 = 0.0
+    for sc in score.scenes.clone() {
+        let b = 60.0 / sc.bpm.to_f64()
+        for p in sc.parts.clone() {
+            let inst = engine.instruments.name(p.instrument)
+            if inst == "frame" || inst == "taiko" || inst == "brushes" { continue }
+            for n in p.notes.clone() {
+                out.push(EarNote { start: t0 + n.beat.to_f64() * b, len: n.len.to_f64() * b, pitch: n.midi.round().to_i64(), vel: n.vel.to_f64(), voice: inst.clone() })
+            }
+        }
+        t0 += sc.bars.to_f64() * sc.beats_per_bar.to_f64() * b
+    }
+    ear_sorted(out.clone())
+}
+
+fn be16(bytes: [u8], at: u64) -> u64 {
+    bytes[at].to_u64() * 256u64 + bytes[at + 1u64].to_u64()
+}
+
+fn be32(bytes: [u8], at: u64) -> u64 {
+    bytes[at].to_u64() * 16777216u64 + bytes[at + 1u64].to_u64() * 65536u64 + bytes[at + 2u64].to_u64() * 256u64 + bytes[at + 3u64].to_u64()
+}
+
+fn varlen(bytes: [u8], mut at: u64) -> u64 {
+    let value: u64 = 0
+    loop {
+        if at >= bytes.len() { return value }
+        let byte = bytes[at]
+        at += 1u64
+        value = value * 128u64 + (byte & 0x7fu8).to_u64()
+        if byte < 0x80u8 { return value }
+        if at > bytes.len() { return value }
+    }
+}
+
+/// Remove the element at `at` by swapping the last one into its place (order does not matter here).
+fn vec_remove_at<T: std.Clone>(mut v: Vec<T>, at: u64) {
+    if v.len() == 0u64 || at >= v.len() { return }
+    let last = v.len() - 1u64
+    if at != last { v[at] = v[last].clone() }
+    v = v.slice(0u64, v.len() - 1u64)
+}
+
+/// One MIDI note event at an absolute tick.
+@derive(Copy)
+struct MidiEvent {
+    tick: u64
+    kind: u64
+    channel: u64
+    pitch: i64
+    vel: f64
+    tempo: u64
+}
+
+fn midi_seconds_at(tick: u64, tempos: Vec<MidiEvent>, div: u64) -> f64 {
+    let secs: f64 = 0.0
+    let last_tick: u64 = 0
+    let tempo: u64 = 500000
+    for e in tempos.clone() {
+        if e.tick > tick { break }
+        secs += (e.tick - last_tick).to_f64() * tempo.to_f64() / (div.to_f64() * 1000000.0)
+        last_tick = e.tick
+        tempo = e.tempo
+    }
+    secs + (tick - last_tick).to_f64() * tempo.to_f64() / (div.to_f64() * 1000000.0)
+}
+
+/// Notes from MIDI file bytes: note on/off pairs per channel and pitch (a note-on with velocity 0
+/// is an off), lengths at least 0.02 s, at the file's tempo (500000 microseconds a beat until a
+/// tempo event says otherwise).
+pub fn ear_from_midi(bytes: [u8]) -> Vec<EarNote> {
+    if bytes.len() < 14u64 { return [] }
+    if bytes[0] != 77u8 || bytes[1] != 84u8 || bytes[2] != 104u8 || bytes[3] != 100u8 { return [] }
+    let div = be16(bytes, 12u64)
+    if div == 0u64 { return [] }
+    let events: Vec<MidiEvent> = []
+    let pos: u64 = 14
+    while pos + 8u64 <= bytes.len() {
+        let kind_tag = bytes[pos]
+        let size = be32(bytes, pos + 4u64)
+        let body = pos + 8u64
+        let end = if body + size < bytes.len() { body + size } else { bytes.len() }
+        if kind_tag == 77u8 {
+            let at = body
+            let tick: u64 = 0
+            let running: u64 = 0
+            while at < end {
+                let delta = varlen(bytes, mut at)
+                tick += delta
+                if at >= end { break }
+                let status = bytes[at].to_u64()
+                if status < 0x80u64 {
+                    status = running
+                } else {
+                    at += 1u64
+                    if status < 0xf0u64 { running = status }
+                }
+                if status == 0xffu64 {
+                    if at >= end { break }
+                    let meta = bytes[at].to_u64()
+                    at += 1u64
+                    let mlen = varlen(bytes, mut at)
+                    if meta == 0x51u64 && mlen == 3u64 && at + 3u64 <= end {
+                        events.push(MidiEvent { tick, kind: 0xffu64, channel: 0u64, pitch: 0i64, vel: 0.0, tempo: be32(bytes, at) & 0xffffffu64 })
+                    }
+                    at += mlen
+                } else if status == 0xf0u64 || status == 0xf7u64 {
+                    let slen = varlen(bytes, mut at)
+                    at += slen
+                } else if status >= 0x80u64 && status < 0xf0u64 {
+                    let hi = status / 16u64
+                    let ch = status % 16u64
+                    let need = if hi == 0xcu64 || hi == 0xdu64 { 1u64 } else { 2u64 }
+                    if at + need > end { break }
+                    let d1 = bytes[at].to_u64()
+                    let d2 = if need > 1u64 { bytes[at + 1u64].to_u64() } else { 0u64 }
+                    at += need
+                    if hi == 0x9u64 && d2 > 0u64 {
+                        events.push(MidiEvent { tick, kind: 9u64, channel: ch, pitch: d1.to_i64(), vel: d2.to_f64(), tempo: 0u64 })
+                    } else if hi == 0x8u64 || hi == 0x9u64 {
+                        events.push(MidiEvent { tick, kind: 8u64, channel: ch, pitch: d1.to_i64(), vel: 0.0, tempo: 0u64 })
+                    }
+                } else {
+                    break
+                }
+            }
+        }
+        pos = end
+    }
+    // Seconds at a tick: walk the tempo events in tick order.
+    let tempos: Vec<MidiEvent> = []
+    for e in events.clone() {
+        if e.kind == 0xffu64 { tempos.push(e) }
+    }
+    let ti: u64 = 0
+    while ti < tempos.len() {
+        let tj = ti + 1u64
+        while tj < tempos.len() {
+            if tempos[tj].tick < tempos[ti].tick {
+                let held = tempos[ti]
+                tempos[ti] = tempos[tj]
+                tempos[tj] = held
+            }
+            tj += 1u64
+        }
+        ti += 1u64
+    }
+    let out: Vec<EarNote> = []
+    let open_keys: Vec<str> = []
+    let open_vals_start: Vec<f64> = []
+    let open_vals_vel: Vec<f64> = []
+    for e in events.clone() {
+        if e.kind != 9u64 && e.kind != 8u64 { continue }
+        let key = "${e.channel}|${e.pitch}"
+        if e.kind == 9u64 {
+            let slot: u64 = open_keys.len()
+            for i in 0..open_keys.len() {
+                if open_keys[i] == key { slot = i }
+            }
+            if slot < open_keys.len() {
+                vec_remove_at(mut open_keys, slot)
+                vec_remove_at(mut open_vals_start, slot)
+                vec_remove_at(mut open_vals_vel, slot)
+            }
+            open_keys.push(key.clone())
+            open_vals_start.push(midi_seconds_at(e.tick, tempos.clone(), div))
+            open_vals_vel.push(e.vel / 127.0)
+        } else {
+            let slot: u64 = open_keys.len()
+            for i in 0..open_keys.len() {
+                if open_keys[i] == key { slot = i }
+            }
+            if slot < open_keys.len() {
+                let started = open_vals_start[slot]
+                let vel = open_vals_vel[slot]
+                let now = midi_seconds_at(e.tick, tempos.clone(), div)
+                let length = now - started
+                out.push(EarNote { start: started, len: if length > 0.02 { length } else { 0.02 }, pitch: e.pitch, vel, voice: "${e.channel}" })
+                vec_remove_at(mut open_keys, slot)
+                vec_remove_at(mut open_vals_start, slot)
+                vec_remove_at(mut open_vals_vel, slot)
+            }
+        }
+    }
+    ear_sorted(out.clone())
+}
+
+/// The notes of a score or MIDI file at `path`, by its ending, as ear.py's load did.
+pub fn ear_load(path: str) -> Vec<EarNote> needs { std.sys.Fs, std.sys.Stdio } {
+    let bytes = std.sys.Fs.read(path.clone()) catch { _ => {
+        std.sys.Stdio.eprintln("songwrite: cannot read $path")
+        return []
+    } }
+    if path.ends_with(".json") {
+        ear_from_score_json(bytes.clone(), true, [])
+    } else {
+        ear_from_midi(bytes.clone())
+    }
+}
+
+/// Plomp-Levelt roughness of two partials (Sethares' fit), the quieter one weighted.
+pub fn rough_pair(f1_in: f64, f2_in: f64, a1_in: f64, a2_in: f64) -> f64 {
+    let f1 = f1_in
+    let f2 = f2_in
+    let a1 = a1_in
+    let a2 = a2_in
+    if f1 > f2 {
+        f1 = f2_in
+        f2 = f1_in
+        a1 = a2_in
+        a2 = a1_in
+    }
+    let s = 0.24 / (0.021 * f1 + 19.0)
+    let d = (f2 - f1) * s
+    let lo = if a1 < a2 { a1 } else { a2 }
+    lo * ((-3.5 * d).exp() - (-5.75 * d).exp())
+}
+
+/// Roughness of a pair of MIDI pitches over their first six partials each.
+pub fn rough_pitches(a: i64, b: i64) -> f64 {
+    let fa = hz_of(a)
+    let fb = hz_of(b)
+    let total: f64 = 0.0
+    for i in 1..7u64 {
+        for j in 1..7u64 {
+            total += rough_pair(fa * i.to_f64(), fb * j.to_f64(), std.f64.pow(0.8, i.to_f64()), std.f64.pow(0.8, j.to_f64()))
+        }
+    }
+    total
+}
+
+/// The tune as heard: the highest sounding note at each new start, ties left out, and a note
+/// left out when a higher note is already sounding into it.
+pub fn ear_top(notes: Vec<EarNote>) -> Vec<EarNote> {
+    let starts: Vec<f64> = []
+    for n in notes.clone() {
+        let t = pyr(n.start, 2i64)
+        if !starts.contains(t) { starts.push(t) }
+    }
+    starts.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let out: Vec<EarNote> = []
+    for t in starts.clone() {
+        let chosen = EarNote { start: 0.0, len: 0.0, pitch: -1000000i64, vel: 0.0, voice: "" }
+        let have = false
+        for n in notes.clone() {
+            if pyr(n.start, 2i64) == t && n.pitch > chosen.pitch {
+                chosen = n.clone()
+                have = true
+            }
+        }
+        if !have { continue }
+        let covered = false
+        for m in notes.clone() {
+            if m.start < t - 0.02 && m.start + m.len > t + 0.05 && m.pitch > chosen.pitch && m.start > t - 8.0 && m.start <= t {
+                covered = true
+            }
+        }
+        if !covered { out.push(chosen.clone()) }
+    }
+    out
+}
+
+/// The numbers of `look`, each already spelled as Python's json or dict repr spells it
+/// (whole measures as floats where Python rounded a float, plain ints where it cast or fell back).
+pub struct EarLook {
+    pub seconds: str = "0"
+    pub rough: str = "0.0"
+    pub rough_p95: str = "0.0"
+    pub semitone_time: str = "0.0"
+    pub mud_time: str = "0.0"
+    pub voices: str = "0.0"
+    pub starts_per_s: str = "0.0"
+    pub longest_gap: str = "0"
+    pub steps: str = "0"
+    pub leaps: str = "0"
+    pub leap_back: str = "0.0"
+    pub tune_range: str = "0"
+    pub tune_mid: str = "0"
+    pub motif_again: str = "0"
+    pub in_scale: str = "0.0"
+    pub tune_notes: str = "0"
+}
+
+fn float_word(x: f64) -> str { numbers.json_number(x) }
+
+fn mean_flag(flags: Vec<f64>) -> f64 {
+    if flags.len() == 0u64 { return 0.0 }
+    numbers.mean(flags.clone())
+}
+
+/// Measure a piece from its notes alone, as ear.py's look did.
+pub fn ear_look(notes: Vec<EarNote>) -> EarLook {
+    if notes.len() == 0u64 { return EarLook {} }
+    let end: f64 = 0.0
+    for n in notes.clone() {
+        if n.start + n.len > end { end = n.start + n.len }
+    }
+    let grid = numbers.arange(0.05, end, 0.1)
+    let roughs: Vec<f64> = []
+    let clashes: Vec<f64> = []
+    let muds: Vec<f64> = []
+    let polys: Vec<f64> = []
+    let quiet: u64 = 0u64
+    let cache: Map<(i64, i64), f64> = Map.new<(i64, i64), f64>()
+    for t in grid.clone() {
+        let sounding: Vec<i64> = []
+        for n in notes.clone() {
+            if n.start <= t && t < n.start + n.len && !sounding.contains(n.pitch) { sounding.push(n.pitch) }
+        }
+        sounding.sort()
+        polys.push(sounding.len().to_f64())
+        if sounding.len() == 0u64 { quiet += 1u64 }
+        if sounding.len() < 2u64 {
+            roughs.push(0.0)
+            clashes.push(0.0)
+            muds.push(0.0)
+            continue
+        }
+        let total: f64 = 0.0
+        let clash = false
+        for i in 0..sounding.len() {
+            for j in i + 1u64..sounding.len() {
+                let a = sounding[i]
+                let b = sounding[j]
+                let key = (a, b)
+                let r = match cache.lookup(key) {
+                    .Some(v) => v,
+                    .None => {
+                        let v = rough_pitches(a, b)
+                        cache.insert(key, v)
+                        v
+                    }
+                }
+                total += r
+                if b - a == 1i64 || b - a == 13i64 { clash = true }
+            }
+        }
+        roughs.push(total)
+        clashes.push(if clash { 1.0 } else { 0.0 })
+        let low = sounding[0] < 48i64 && sounding[1] - sounding[0] < 7i64 && sounding[1] < 55i64
+        muds.push(if low { 1.0 } else { 0.0 })
+    }
+    quiet += 0u64
+    let tune = ear_top(notes.clone())
+    let ivals: Vec<i64> = []
+    for i in 1..tune.len() {
+        if tune[i].start - tune[i - 1u64].start < 2.5 { ivals.push(tune[i].pitch - tune[i - 1u64].pitch) }
+    }
+    let moves: Vec<f64> = []
+    for v in ivals.clone() {
+        if v != 0i64 { moves.push(v.abs().to_f64()) }
+    }
+    let back_flags: Vec<f64> = []
+    for i in 1..ivals.len() {
+        let a = ivals[i - 1u64]
+        let b = ivals[i]
+        if a.abs() >= 5i64 { back_flags.push(if a * b <= 0i64 && b.abs() <= 4i64 { 1.0 } else { 0.0 }) }
+    }
+    let back = if back_flags.len() > 0u64 { mean_flag(back_flags.clone()) } else { 1.0 }
+    let pat_keys: Vec<str> = []
+    for i in 0..ivals.len() {
+        if i + 2u64 < ivals.len() { pat_keys.push("${ivals[i]},${ivals[i + 1u64]},${ivals[i + 2u64]}") }
+    }
+    let pat_count = pat_keys.len()
+    let distinct_pats: Vec<str> = []
+    for k in pat_keys.clone() {
+        if !distinct_pats.contains(k.clone()) { distinct_pats.push(k.clone()) }
+    }
+    let motif = if pat_count > 0u64 { 1.0 - distinct_pats.len().to_f64() / pat_count.to_f64() } else { 0.0 }
+    let pc: Vec<f64> = Vec.filled(12u64, 0.0)
+    let pc_total: f64 = 0.0
+    for n in notes.clone() {
+        let slot = (((n.pitch % 12i64) + 12i64) % 12i64).to_u64()
+        pc[slot] += n.len
+        pc_total += n.len
+    }
+    let best: f64 = 0.0
+    if pc_total > 0.0 {
+        for k in 0..12u64 {
+            let sum: f64 = 0.0
+            for off in [0u64, 2u64, 3u64, 5u64, 7u64, 8u64, 10u64] {
+                sum += pc[(k + off) % 12u64]
+            }
+            if sum / pc_total > best { best = sum / pc_total }
+        }
+    }
+    let on_starts: Vec<f64> = []
+    for n in notes.clone() {
+        let t = pyr(n.start, 2i64)
+        if !on_starts.contains(t) { on_starts.push(t) }
+    }
+    on_starts.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let longest: f64 = 0.0
+    let have_gap = false
+    for i in 1..on_starts.len() {
+        let gap = on_starts[i] - on_starts[i - 1u64]
+        if !have_gap || gap > longest { longest = gap }
+        have_gap = true
+    }
+    let tune_pitches: Vec<f64> = []
+    let tmin: i64 = 0i64
+    let tmax: i64 = 0i64
+    for idx in 0..tune.len() {
+        let n = tune[idx].clone()
+        tune_pitches.push(n.pitch.to_f64())
+        if idx == 0u64 || n.pitch < tmin { tmin = n.pitch }
+        if idx == 0u64 || n.pitch > tmax { tmax = n.pitch }
+    }
+    let steps_word = if moves.len() > 0u64 {
+        let flags: Vec<f64> = []
+        for m in moves.clone() {
+            flags.push(if m <= 2.0 { 1.0 } else { 0.0 })
+        }
+        float_word(pyr(mean_flag(flags.clone()), 2i64))
+    } else { "0" }
+    let leaps_word = if moves.len() > 0u64 {
+        let flags: Vec<f64> = []
+        for m in moves.clone() {
+            flags.push(if m >= 7.0 { 1.0 } else { 0.0 })
+        }
+        float_word(pyr(mean_flag(flags.clone()), 2i64))
+    } else { "0" }
+    EarLook {
+        seconds: "${pyr(end, 0i64).to_i64()}".clone(),
+        rough: float_word(pyr(mean_flag(roughs.clone()), 3i64)),
+        rough_p95: float_word(pyr(numbers.percentile(roughs.clone(), 95.0), 2i64)),
+        semitone_time: float_word(pyr(mean_flag(clashes.clone()), 3i64)),
+        mud_time: float_word(pyr(mean_flag(muds.clone()), 3i64)),
+        voices: float_word(pyr(mean_flag(polys.clone()), 1i64)),
+        starts_per_s: float_word(pyr(on_starts.len().to_f64() / end, 2i64)),
+        longest_gap: if have_gap { float_word(pyr(longest, 1i64)) } else { "0" },
+        steps: steps_word.clone(),
+        leaps: leaps_word.clone(),
+        leap_back: float_word(pyr(back, 2i64)),
+        tune_range: if tune.len() > 0u64 { "${tmax - tmin}" } else { "0" },
+        tune_mid: if tune.len() > 0u64 { "${numbers.median(tune_pitches.clone()).to_i64()}" } else { "0" },
+        motif_again: float_word(pyr(motif, 2i64)),
+        in_scale: float_word(pyr(best, 2i64)),
+        tune_notes: "${tune.len()}".clone(),
+    }
+}
+
+/// `look` as Python's json.dumps spelled the dict.
+pub fn ear_json(look: EarLook) -> str {
+    "{\"seconds\": ${look.seconds}, \"rough\": ${look.rough}, \"rough_p95\": ${look.rough_p95}, \"semitone_time\": ${look.semitone_time}, \"mud_time\": ${look.mud_time}, \"voices\": ${look.voices}, \"starts_per_s\": ${look.starts_per_s}, \"longest_gap\": ${look.longest_gap}, \"steps\": ${look.steps}, \"leaps\": ${look.leaps}, \"leap_back\": ${look.leap_back}, \"tune_range\": ${look.tune_range}, \"tune_mid\": ${look.tune_mid}, \"motif_again\": ${look.motif_again}, \"in_scale\": ${look.in_scale}, \"tune_notes\": ${look.tune_notes}}"
+}
+
+/// Some fields of `look` as Python's print spelled a dict subset.
+pub fn ear_subset(look: EarLook, keys: Vec<str>) -> str {
+    let out = "{"
+    let first = true
+    for k in keys.clone() {
+        if !first { out.push(", ") }
+        first = false
+        let v = match k.clone() {
+            "seconds" => look.seconds.clone(),
+            "rough" => look.rough.clone(),
+            "rough_p95" => look.rough_p95.clone(),
+            "semitone_time" => look.semitone_time.clone(),
+            "mud_time" => look.mud_time.clone(),
+            "voices" => look.voices.clone(),
+            "starts_per_s" => look.starts_per_s.clone(),
+            "longest_gap" => look.longest_gap.clone(),
+            "steps" => look.steps.clone(),
+            "leaps" => look.leaps.clone(),
+            "leap_back" => look.leap_back.clone(),
+            "tune_range" => look.tune_range.clone(),
+            "tune_mid" => look.tune_mid.clone(),
+            "motif_again" => look.motif_again.clone(),
+            "in_scale" => look.in_scale.clone(),
+            _ => look.tune_notes.clone(),
+        }
+        out.push("'${k}': $v")
+    }
+    out.push("}")
+    out
+}
+
+/// Notes with a voice name, for `look`.
+pub fn ear_notes(notes: Vec<Note>, voice: str) -> Vec<EarNote> {
+    let out: Vec<EarNote> = []
+    for n in notes.clone() {
+        out.push(EarNote { start: n.start, len: n.len, pitch: n.pitch, vel: n.vel, voice: voice.clone() })
+    }
+    out
+}
+
+/// Notes as Python's json.dump wrote them in a -notes.json file: [start, length, midi, velocity,
+/// voice] each, the floats in Python's spelling.
+pub fn ear_notes_json(notes: Vec<EarNote>) -> str {
+    let out = "["
+    let first = true
+    for n in ear_sorted(notes.clone()) {
+        if !first { out.push(", ") }
+        first = false
+        out.push("[${numbers.json_number(n.start)}, ${numbers.json_number(n.len)}, ${n.pitch}, ${numbers.json_number(n.vel)}, \"${esc(n.voice.clone())}\"]")
+    }
+    out.push("]")
+    out
+}
+
+/// Write a -notes.json beside a sound path (the ending replaces .wav).
+pub fn write_notes_beside(sound_path: str, notes: Vec<EarNote>) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    let path = beside(sound_path.clone(), "-notes.json")
+    std.sys.Fs.write(path.clone(), std.bytes.of_str(ear_notes_json(notes.clone()))) catch { _ => {
+        std.sys.Stdio.eprintln("songwrite: cannot write $path")
+        return false
+    } }
+    true
+}
+
+fn json_obj_get(members: Vec<engine.json.Member>, key: str) -> engine.json.JVal {
+    for m in members.clone() {
+        if m.key == key { return m.value.clone() }
+    }
+    engine.json.JVal { line: 0u32, col: 0u32, kind: engine.json.Kind.Null }
+}
+
+fn json_num_of(v: engine.json.JVal) -> f64 {
+    match v.kind.clone() {
+        engine.json.Kind.Num(x) => x,
+        _ => 0.0,
+    }
+}
+
+fn json_arr_of(v: engine.json.JVal) -> Vec<engine.json.JVal> {
+    match v.kind.clone() {
+        engine.json.Kind.Arr(items) => items.clone(),
+        _ => []
+    }
+}
+
+fn json_obj_of(v: engine.json.JVal) -> Vec<engine.json.Member> {
+    match v.kind.clone() {
+        engine.json.Kind.Obj(members) => members.clone(),
+        _ => []
+    }
+}
+
+/// Notes of a score's JSON text in f64 (as Python's json.load read them), scene by scene at the
+/// stated bpm. With `skip_plucked` the frame, taiko and brushes parts are left out (ear.py's
+/// from_score); `labels` names the parts by index when given (calm.py's notes()).
+pub fn ear_from_score_json(bytes: [u8], skip_plucked: bool, labels: Vec<str>) -> Vec<EarNote> {
+    let root = engine.json.parse(bytes.clone()) catch { _ => return [] }
+    let out: Vec<EarNote> = []
+    let t0: f64 = 0.0
+    for scene in json_arr_of(json_obj_get(json_obj_of(root.clone()), "scenes")) {
+        let sm = json_obj_of(scene.clone())
+        let bpm = json_num_of(json_obj_get(sm.clone(), "bpm"))
+        let bars = json_num_of(json_obj_get(sm.clone(), "bars"))
+        let bpb = json_num_of(json_obj_get(sm.clone(), "beats_per_bar"))
+        if bpm == 0.0 { continue }
+        let b = 60.0 / bpm
+        let pidx: u64 = 0
+        for part in json_arr_of(json_obj_get(sm.clone(), "parts")) {
+            let pm = json_obj_of(part.clone())
+            let inst = match json_obj_get(pm.clone(), "instrument").kind.clone() {
+                engine.json.Kind.Str(s) => s.clone(),
+                _ => "",
+            }
+            if skip_plucked && (inst == "frame" || inst == "taiko" || inst == "brushes") {
+                pidx += 1u64
+                continue
+            }
+            let voice = if pidx < labels.len() { labels[pidx].clone() } else { inst.clone() }
+            for row in json_arr_of(json_obj_get(pm.clone(), "notes")) {
+                let cells = json_arr_of(row.clone())
+                if cells.len() >= 4u64 {
+                    out.push(EarNote { start: t0 + json_num_of(cells[0].clone()) * b, len: json_num_of(cells[1].clone()) * b, pitch: json_num_of(cells[2].clone()).round().to_i64(), vel: json_num_of(cells[3].clone()), voice: voice.clone() })
+                }
+            }
+            pidx += 1u64
+        }
+        t0 += bars * bpb * b
+    }
+    ear_sorted(out.clone())
+}

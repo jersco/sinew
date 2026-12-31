@@ -6,7 +6,7 @@ build/
 __pycache__/
 .DS_Store
 *.f32
-# made again by the tools: `foundry_cli pack`, compose/*.py
+# made again by the tools: `foundry_cli pack`, `songwrite SONG --sound OUT.wav`
 sinew/assets/sounds/*.wav
 music/**/*.wav
 progress/*

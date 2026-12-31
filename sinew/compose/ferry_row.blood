@@ -1,0 +1,177 @@
+/// The Black Ferry, the old row tune (compose/old/the_black_ferry_row.py): B flat minor
+/// written in D, 12/8 (a beat here is a third of a stroke), about 82 strokes a minute. Row
+/// Your Boat in minor under the new ferry's desk.
+namespace sinew_compose
+
+pub const ROW_VERSE: str = "D3!:6 D3:3 E3:3 | F3!:5 E3:1 D3:5.4 -:.6 | F3!:6 F3:3 G3:3 | G3!:5 F3:1 E3:5.4 -:.6 | A3!:6 A3:3 G3:3 | F3!:5 G3:1 A3:5.4 -:.6 | G3!:4 F3:2 E3:4 C3:2 | D3!:10 -:2"
+pub const ROW_CHOR: str = "A3!:12 | Bb3!:6 D4:6 | C4!:9 Bb3:3 | G3!:10.6 -:1.4 | A3!:6 D4:6 | C4!:6 A3:6 | G3!:4 F3:2 E3:6 | D3!:10.6 -:1.4"
+pub const ROW_UNDER: str = "D3!:12 | F3!:12 | F3!:12 | C3!:10.6 -:1.4 | D3!:6 F3:6 | F3!:12 | C3!:12 | D3!:10.6 -:1.4"
+
+fn row_tune(text: str, start: f64, vel: f64) -> Vec<Note> {
+    tune(text.clone(), start, vel, -4i64)
+}
+
+fn row_bass(name: str) -> i64 {
+    match name.clone() {
+        "Bb" => 34,
+        "F" => 41,
+        "C" => 36,
+        _ => 38,
+    }
+}
+
+fn row_root(name: str) -> i64 {
+    match name.clone() {
+        "Bb" => 46,
+        "F" => 41,
+        "C" => 36,
+        _ => 38,
+    }
+}
+
+/// The old ferry as written, in beats.
+pub fn ferry_data_old() -> FerryData {
+    let down: i64 = -4
+    let i0: f64 = 0.0
+    let v1: f64 = 48.0
+    let v2: f64 = 144.0
+    let c1: f64 = 240.0
+    let br: f64 = 336.0
+    let v3: f64 = 384.0
+    let c2: f64 = 480.0
+    let lastb: f64 = 576.0
+    let outb: f64 = 612.0
+    let endb: f64 = 660.0
+    let clock = tempo_curve([(0.0, 236.0), (144.0, 244.0), (336.0, 250.0), (384.0, 256.0), (576.0, 262.0), (600.0, 236.0), (612.0, 200.0), (624.0, 206.0), (660.0, 196.0)], 0.003)
+    let one: Vec<ThroatNote> = []
+    for n in mouth_notes(row_tune(ROW_VERSE.clone(), v1, 0.8), [(v1, 0.16), (v1 + 48.0, 0.2), (v1 + 72.0, 0.55), (v2, 0.2)]) { one.push(n) }
+    for n in mouth_notes(row_tune("G3!:5 F3:2 E3:5 C3:2 D3:20", outb + 1.0, 0.66), [(outb, 0.5), (outb + 14.0, 0.16)]) { one.push(n) }
+    let hum: Vec<ThroatNote> = [
+        ThroatNote { start: i0 + 24.0, len: 10.6, pitch: 46.0, vel: 0.55, open: 0.15 },
+        ThroatNote { start: i0 + 36.0, len: 10.6, pitch: 46.0, vel: 0.62, open: 0.15 },
+    ]
+    for n in mouth_notes(row_tune(ROW_VERSE.clone(), v2, 0.76), [(v2, 0.22), (v2 + 40.0, 0.35), (v2 + 72.0, 0.95), (v2 + 96.0, 1.0)]) { hum.push(n) }
+    let tun: Vec<ThroatNote> = []
+    for n in mouth_notes(row_tune(ROW_VERSE.clone(), v3, 0.84), [(v3, 0.8), (v3 + 60.0, 1.3), (c2, 1.1)]) { tun.push(n) }
+    for n in mouth_notes(row_tune(ROW_VERSE.clone(), c2, 0.74), [(c2, 0.9f64), (lastb, 0.9)]) { tun.push(n) }
+    let ah_pts: Vec<(f64, f64)> = [(0.0, 1.0), (12.0, 1.0), (18.0, 1.7), (36.0, 1.4), (60.0, 1.8), (72.0, 1.5), (95.0, 1.0)]
+    let top: Vec<ThroatNote> = []
+    for (s, v) in [(c1, 0.84f64), (c2, 0.95f64)] {
+        let pts: Vec<(f64, f64)> = []
+        for (a, o) in ah_pts.clone() {
+            pts.push((s + a, o))
+        }
+        for n in mouth_notes(row_tune(ROW_CHOR.clone(), s, v), pts.clone()) { top.push(n) }
+    }
+    for n in mouth_notes(row_tune("C4!:14 Bb3:6 A3:10 | D3!:22", lastb, 0.98), [(lastb, 1.9), (lastb + 30.0, 1.0)]) { top.push(n) }
+    let und: Vec<ThroatNote> = []
+    for (s, v) in [(c1, 0.7f64), (c2, 0.8f64)] {
+        for n in mouth_notes(row_tune(ROW_UNDER.clone(), s, v), [(s, 1.0), (s + 96.0, 1.0)]) { und.push(n) }
+    }
+    for n in mouth_notes(row_tune("G3!:14 F3:6 E3:10 | D3!:22", lastb, 0.85), [(lastb, 1.3), (lastb + 30.0, 1.0)]) { und.push(n) }
+    let ch_names: Vec<str> = ["D", "Bb", "F", "C", "D", "F", "C", "D"]
+    let bas: Vec<ThroatNote> = []
+    for (s, v) in [(c1, 0.8f64), (c2, 0.9f64)] {
+        for i in 0..ch_names.len() {
+            bas.push(ThroatNote { start: s + 12.0 * i.to_f64(), len: 11.4, pitch: (row_root(ch_names[i].clone()) + down).to_f64(), vel: v, open: 0.9 })
+        }
+    }
+    bas.push(ThroatNote { start: lastb, len: 14.0, pitch: 32.0, vel: 0.9, open: 1.0 })
+    bas.push(ThroatNote { start: lastb + 14.0, len: 30.0, pitch: 34.0, vel: 0.95, open: 1.0 })
+    let thr: Vec<ThroatNote> = [ThroatNote { start: br, len: 47.0, pitch: 34.0, vel: 0.8, open: 1.0 }]
+    for i in 0..4u64 {
+        let base_pitch: Vec<i64> = [38i64, 41i64, 38i64, 36i64]
+        thr.push(ThroatNote { start: v3 + 24.0 * i.to_f64(), len: 23.0, pitch: (base_pitch[i] + down).to_f64(), vel: 0.7, open: 0.9 })
+    }
+    let hoh: Vec<(f64, f64, f64)> = []
+    for (q, p, v) in [(0.0f64, 53i64, 1.0f64), (6.0, 53i64, 1.0), (12.0, 53i64, 0.9), (15.0, 53i64, 0.9), (18.0, 50i64, 1.05), (24.0, 53i64, 1.0), (30.0, 53i64, 1.0), (36.0, 53i64, 0.95), (39.0, 53i64, 0.95), (42.0, 50i64, 1.1)] {
+        hoh.push((br + q, (p + down + 2i64).to_f64(), v))
+    }
+    for b in 32..40u64 {
+        hoh.push(((b * 12u64).to_f64(), 48.0, 0.62))
+        hoh.push(((b * 12u64).to_f64() + 6.0, 48.0, 0.5))
+    }
+    hoh.push((lastb, 46.0, 1.0))
+    let bars: Vec<(f64, str, u64)> = []
+    for (s, k) in [(v1, 0u64), (v2, 1u64), (c1, 2u64), (v3, 2u64), (c2, 3u64)] {
+        for i in 0..ch_names.len() {
+            bars.push((s + 12.0 * i.to_f64(), ch_names[i].clone(), k))
+        }
+    }
+    let low: Vec<Note> = [Note { start: i0, len: v1, pitch: 38i64, vel: 0.4 }, Note { start: i0, len: v1, pitch: 45i64, vel: 0.28 }]
+    let bar_levels: Vec<f64> = [0.36, 0.5, 0.62, 0.74]
+    for (s, cname, k) in bars.clone() {
+        let offsets: Vec<i64> = if k > 0u64 { [0i64, 7i64] } else { [0i64] }
+        for d in offsets.clone() {
+            low.push(Note { start: s, len: 12.0, pitch: row_bass(cname.clone()) + d, vel: bar_levels[k] - (if d != 0i64 { 0.1 } else { 0.0 }) })
+        }
+    }
+    low.push(Note { start: br, len: 48.0, pitch: 38i64, vel: 0.5 })
+    low.push(Note { start: br, len: 48.0, pitch: 45i64, vel: 0.36 })
+    low.push(Note { start: lastb, len: 14.0, pitch: 36i64, vel: 0.75 })
+    low.push(Note { start: lastb + 14.0, len: 36.0, pitch: 38i64, vel: 0.62 })
+    low.push(Note { start: lastb + 14.0, len: 36.0, pitch: 45i64, vel: 0.4 })
+    let ost: Vec<Note> = []
+    for (s, cname, k) in bars.clone() {
+        if s >= v3 {
+            for q in 0..4u64 {
+                for (o, l) in [(0.0f64, 1.6f64), (2.0, 0.8)] {
+                    let extra = if q == 3u64 && o == 2.0 { 7i64 } else { 0i64 }
+                    let vel = 0.5 + (if q == 0u64 { 0.12 } else { 0.0 }) + (if k == 3u64 { 0.1 } else { 0.0 }) + 0.02 * q.to_f64()
+                    ost.push(Note { start: s + 3.0 * q.to_f64() + o, len: l, pitch: row_bass(cname.clone()) + 12i64 + extra, vel })
+                }
+            }
+        }
+    }
+    let horn: Vec<Note> = []
+    for n in top.clone() {
+        horn.push(Note { start: n.start, len: n.len, pitch: n.pitch.round().to_i64() - 12i64 - down, vel: 0.55 + (if n.start >= c2 { 0.3 } else { 0.0 }) })
+    }
+    let full_bars: Vec<f64> = []
+    for b in 12..28u64 { full_bars.push((b * 12u64).to_f64()) }
+    for b in 32..48u64 { full_bars.push((b * 12u64).to_f64()) }
+    let boom: Vec<Note> = []
+    for b in 0..12u64 { boom.push(Note { start: (b * 12u64).to_f64(), len: 3.0, pitch: 38i64, vel: 0.62 }) }
+    for b in 2..12u64 { boom.push(Note { start: (b * 12u64).to_f64() + 6.0, len: 2.0, pitch: 38i64, vel: 0.34 }) }
+    for b in full_bars.clone() {
+        boom.push(Note { start: b, len: 2.0, pitch: 38i64, vel: 0.86 })
+        boom.push(Note { start: b + 6.0, len: 2.0, pitch: 38i64, vel: 0.62 })
+        boom.push(Note { start: b + 9.0, len: 2.0, pitch: 38i64, vel: 0.4 })
+        boom.push(Note { start: b + 11.0, len: 2.0, pitch: 38i64, vel: 0.44 })
+    }
+    for (q, v) in [(0.0f64, 0.95f64), (6.0, 0.95), (12.0, 0.9), (15.0, 0.85), (18.0, 0.95), (24.0, 0.95), (30.0, 0.95), (36.0, 0.9), (39.0, 0.9), (42.0, 0.95)] {
+        boom.push(Note { start: br + q, len: 2.0, pitch: 38i64, vel: v })
+    }
+    for k in 0..6u64 { boom.push(Note { start: c1 - 3.0 + k.to_f64() * 0.5, len: 0.5, pitch: 38i64, vel: 0.4 + 0.07 * k.to_f64() }) }
+    for k in 0..12u64 { boom.push(Note { start: c2 - 6.0 + k.to_f64() * 0.5, len: 0.5, pitch: 38i64, vel: 0.34 + 0.05 * k.to_f64() }) }
+    boom.push(Note { start: lastb, len: 3.0, pitch: 38i64, vel: 0.95 })
+    boom.push(Note { start: lastb + 6.0, len: 2.0, pitch: 38i64, vel: 0.7 })
+    boom.push(Note { start: lastb + 14.0, len: 4.0, pitch: 38i64, vel: 1.0 })
+    let slam: Vec<Note> = []
+    for b in 0..4u64 { slam.push(Note { start: (b * 12u64).to_f64(), len: 2.0, pitch: 2i64, vel: 0.55 }) }
+    for b in 4..12u64 { slam.push(Note { start: (b * 12u64).to_f64(), len: 2.0, pitch: 2i64, vel: 0.4 }) }
+    for b in full_bars.clone() {
+        slam.push(Note { start: b, len: 2.0, pitch: 2i64, vel: if b < c1 { 0.85 } else { 1.0 } })
+    }
+    for b in full_bars.clone() { slam.push(Note { start: b + 6.0, len: 1.0, pitch: 1i64, vel: 0.5 }) }
+    for q in [0.0f64, 6.0, 12.0, 18.0, 24.0, 30.0, 42.0] { slam.push(Note { start: br + q, len: 2.0, pitch: 2i64, vel: 1.0 }) }
+    slam.push(Note { start: lastb, len: 2.0, pitch: 2i64, vel: 1.0 })
+    slam.push(Note { start: lastb + 14.0, len: 2.0, pitch: 2i64, vel: 1.1 })
+    let feet: Vec<(f64, f64)> = []
+    for b in full_bars.clone() {
+        feet.push((b + 3.0, 0.8))
+        feet.push((b + 9.0, 0.9))
+    }
+    for q in [3.0f64, 9.0, 21.0, 27.0, 33.0] { feet.push((br + q, 1.0)) }
+    for b in 4..12u64 { feet.push(((b * 12u64).to_f64() + 6.0, 0.4)) }
+    let bell: Vec<Note> = []
+    for (u, v) in [(i0, 0.45f64), (c1, 0.6f64), (br, 0.4f64), (c2, 0.7f64), (lastb + 14.0, 0.6f64), (outb + 30.0, 0.35f64)] {
+        bell.push(Note { start: u, len: 20.0, pitch: 46i64, vel: v })
+    }
+    FerryData {
+        clock: clock.clone(), down: down, end_beat: endb,
+        named: [("strokes", i0), ("one", v1), ("all", v2), ("choir", c1), ("grunts", br), ("dirty", v3), ("both", c2), ("last", lastb), ("alone", outb), ("end", endb)],
+        one: one.clone(), hum: hum.clone(), tun: tun.clone(), top: top.clone(), und: und.clone(), bas: bas.clone(), thr: thr.clone(),
+        low: low.clone(), ost: ost.clone(), horn: horn.clone(), bell: bell.clone(), boom: boom.clone(), slam: slam.clone(), feet: feet.clone(), hoh: hoh.clone(),
+    }
+}

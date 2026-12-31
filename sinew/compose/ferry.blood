@@ -1,0 +1,473 @@
+/// The Black Ferry: the dead row themselves over. No words: low men hum, open into a dark
+/// choir, and grunt at the oars (the_black_ferry.py; the old row tune is in ferry_row.blood).
+/// B minor with a flat second, eighths in 3+3+2, a limping stroke. Mouth opening in the throat
+/// lines: 0 hum, 1 oh, 2 ah, interpolated between the points written for each line.
+namespace sinew_compose
+
+/// Add mouth openings to a beat line by interpolation between (beat, open) points.
+pub fn mouth_notes(line: Vec<Note>, pts: Vec<(f64, f64)>) -> Vec<ThroatNote> {
+    let xs: Vec<f64> = []
+    let ys: Vec<f64> = []
+    for (a, o) in pts.clone() {
+        xs.push(a)
+        ys.push(o)
+    }
+    let out: Vec<ThroatNote> = []
+    for n in line.clone() {
+        out.push(ThroatNote { start: n.start, len: n.len, pitch: n.pitch.to_f64(), vel: n.vel, open: numbers.interp(n.start, xs.clone(), ys.clone()) })
+    }
+    out
+}
+
+/// The written lines of a ferry version, in beats (the played parts before the seconds clock
+/// and the down-shift of the strings), plus the events that fall on beats.
+pub struct FerryData {
+    pub clock: BeatClock = BeatClock {}
+    pub down: i64 = -3
+    pub end_beat: f64 = 0.0
+    pub named: Vec<(str, f64)> = []
+    pub one: Vec<ThroatNote> = []
+    pub hum: Vec<ThroatNote> = []
+    pub tun: Vec<ThroatNote> = []
+    pub top: Vec<ThroatNote> = []
+    pub und: Vec<ThroatNote> = []
+    pub bas: Vec<ThroatNote> = []
+    pub thr: Vec<ThroatNote> = []
+    pub low: Vec<Note> = []
+    pub ost: Vec<Note> = []
+    pub horn: Vec<Note> = []
+    pub bell: Vec<Note> = []
+    pub boom: Vec<Note> = []
+    pub slam: Vec<Note> = []
+    pub feet: Vec<(f64, f64)> = []
+    pub hoh: Vec<(f64, f64, f64)> = []
+}
+
+/// A gang of men for the ferry, drawn from one meter as who() drew them: size, growl and gain
+/// per man in the nested order men are listed in.
+pub fn ferry_who(men_: Vec<str>, sizes: Vec<f64>, seed: u64, octs: Vec<i64>, growl_lo: f64, growl_hi: f64) -> Vec<ThroatWho> {
+    let meter = numbers.Rng.from_seed(seed)
+    let out: Vec<ThroatWho> = []
+    for z in sizes.clone() {
+        for man in men_.clone() {
+            for o in octs.clone() {
+                let size = z * meter.uniform(0.98, 1.02)
+                let growl = meter.uniform(growl_lo, growl_hi)
+                let gain = meter.uniform(0.75, 1.1)
+                out.push(ThroatWho { man: man.clone(), size: size, has_size: true, oct: o, growl: growl, gain: gain, vib: 14.0, has_vib: false, cents: 0.0, has_cents: false, late: 0.0, has_late: false, pan: 0.0, has_pan: false })
+            }
+        }
+    }
+    out
+}
+
+fn ferry_sec(clock: BeatClock, line: Vec<ThroatNote>) -> Vec<ThroatNote> {
+    let out: Vec<ThroatNote> = []
+    for n in line.clone() {
+        out.push(ThroatNote { start: clock_at(clock.clone(), n.start), len: clock_at(clock.clone(), n.start + n.len) - clock_at(clock.clone(), n.start), pitch: n.pitch, vel: n.vel, open: n.open })
+    }
+    out
+}
+
+fn ferry_dn(notes: Vec<Note>, down: i64) -> Vec<Note> {
+    let out: Vec<Note> = []
+    for n in notes.clone() {
+        out.push(Note { start: n.start, len: n.len, pitch: n.pitch + down, vel: n.vel })
+    }
+    out
+}
+
+fn ferry_four(line: Vec<ThroatNote>) -> Vec<Note> {
+    let out: Vec<Note> = []
+    for n in line.clone() {
+        out.push(Note { start: n.start, len: n.len, pitch: n.pitch.round().to_i64(), vel: n.vel })
+    }
+    out
+}
+
+/// Bigger chests: more under 250 Hz, less glare over 1.3 kHz.
+pub fn ferry_throat(s: Sound) -> Sound {
+    let (l0, r0) = sound_pair(s.clone())
+    let channels_in: Vec<Vec<f64>> = [l0.clone(), r0.clone()]
+    let n = if channels_in.len() > 0u64 { channels_in[0].len() } else { 0u64 }
+    if n == 0u64 { return s.clone() }
+    let plan = numbers.FftPlan.new(n)
+    let freqs = numbers.rfftfreq(n, 1.0 / RATE.to_f64())
+    let gains: Vec<f64> = []
+    for f in freqs.clone() {
+        let ff = if f > 1.0 { f } else { 1.0 }
+        gains.push((1.0 + 0.5 / (1.0 + std.f64.pow(f / 230.0, 4.0))) * (1.0 - 0.5 / (1.0 + std.f64.pow(1300.0 / ff, 3.0))))
+    }
+    let out: Vec<Vec<f64>> = []
+    for ch in channels_in.clone() {
+        let spec = plan.rfft(ch.clone())
+        for k in 0..spec.len() {
+            spec[k].re *= gains[k]
+            spec[k].im *= gains[k]
+        }
+        out.push(plan.irfft(spec.clone()))
+    }
+    Sound { channels: out.clone() }
+}
+
+struct FerryPlayed {
+    one: Vec<Note>
+    hum: Vec<Note>
+    tun: Vec<Note>
+    top: Vec<Note>
+    und: Vec<Note>
+    bas: Vec<Note>
+    low: Vec<Note>
+    ost: Vec<Note>
+    horn: Vec<Note>
+    bell: Vec<Note>
+}
+
+/// Render a ferry version: the throat groups and grunts through the men's banks, the strings,
+/// horns, drum, slams, boots, tables and bell around them, then the ferry_mix desk.
+pub fn ferry_render(out_path: str, data: FerryData) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    let clock = data.clock.clone()
+    let live = numbers.Rng.from_seed(13u64)
+    let played = FerryPlayed {
+        one: in_seconds(ferry_four(data.one.clone()), clock.clone(), mut live, 0.0),
+        hum: in_seconds(ferry_four(data.hum.clone()), clock.clone(), mut live, 0.0),
+        tun: in_seconds(ferry_four(data.tun.clone()), clock.clone(), mut live, 0.0),
+        top: in_seconds(ferry_four(data.top.clone()), clock.clone(), mut live, 0.0),
+        und: in_seconds(ferry_four(data.und.clone()), clock.clone(), mut live, 0.0),
+        bas: in_seconds(ferry_four(data.bas.clone()), clock.clone(), mut live, 0.0),
+        low: in_seconds(ferry_dn(data.low.clone(), data.down), clock.clone(), mut live, 0.0),
+        ost: in_seconds(ferry_dn(data.ost.clone(), data.down), clock.clone(), mut live, 0.004),
+        horn: in_seconds(ferry_dn(data.horn.clone(), data.down), clock.clone(), mut live, 0.0),
+        bell: in_seconds(data.bell.clone(), clock.clone(), mut live, 0.0),
+    }
+    let labelled: Vec<(Vec<Note>, str, str)> = [
+        (played.one.clone(), "one", "men"),
+        (played.hum.clone(), "hum", "men"),
+        (played.tun.clone(), "tun", "men"),
+        (played.top.clone(), "top", "men"),
+        (played.und.clone(), "und", "men"),
+        (played.bas.clone(), "bas", "men"),
+        (played.low.clone(), "low", "strings"),
+        (played.ost.clone(), "ost", "strings"),
+        (played.horn.clone(), "horn", "horns"),
+        (played.bell.clone(), "bell", "bell"),
+    ]
+    let alln: Vec<EarNote> = []
+    let report_notes: Vec<EarNote> = []
+    let tune_notes: Vec<EarNote> = []
+    for (list, key, voice) in labelled {
+        for n in list.clone() {
+            alln.push(EarNote { start: n.start, len: n.len, pitch: n.pitch, vel: n.vel, voice: voice.clone() })
+            report_notes.push(EarNote { start: n.start, len: n.len, pitch: n.pitch, vel: n.vel, voice: key.clone() })
+        }
+    }
+    for n in played.hum.clone() {
+        tune_notes.push(EarNote { start: n.start, len: n.len, pitch: n.pitch, vel: n.vel, voice: "t" })
+    }
+    for n in played.one.clone() {
+        tune_notes.push(EarNote { start: n.start, len: n.len, pitch: n.pitch, vel: n.vel, voice: "t" })
+    }
+    write_notes_beside(out_path.clone(), alln.clone())
+    let named_s: Vec<(str, f64)> = []
+    for (name, b) in data.named.clone() {
+        named_s.push((name.clone(), clock_at(clock.clone(), b)))
+    }
+    tavern_report(report_notes.clone(), tune_notes.clone(), named_s.clone())
+
+    let slam_s = in_seconds(data.slam.clone(), clock.clone(), mut live, 0.0)
+    let boom_s_notes = in_seconds(data.boom.clone(), clock.clone(), mut live, 0.002)
+    let boom_drum: Vec<Note> = []
+    for n in boom_s_notes.clone() {
+        boom_drum.push(Note { start: n.start, len: n.len, pitch: n.pitch, vel: n.vel })
+    }
+    let length_s = clock_at(clock.clone(), data.end_beat) + 3.0
+    let a6: Vec<str> = ["m1", "m4", "m5", "m6", "m8", "m10"]
+    let lowmen: Vec<str> = ["m8", "m10", "m4"]
+    let one_who: Vec<ThroatWho> = [ThroatWho { man: "m8", size: 0.86, has_size: true, oct: 0i64, growl: 0.12, gain: 1.0, vib: 20.0, has_vib: true, cents: 0.0, has_cents: true, late: 0.0, has_late: true, pan: 0.0, has_pan: true }]
+    let one8_who: Vec<ThroatWho> = [ThroatWho { man: "m10", size: 0.84, has_size: true, oct: -12i64, growl: 0.35, gain: 1.0, vib: 14.0, has_vib: false, cents: -4.0, has_cents: true, late: 0.01, has_late: true, pan: 0.05, has_pan: true }]
+    let groups: Vec<(str, Vec<ThroatNote>, Vec<ThroatWho>)> = [
+        ("one", data.one.clone(), one_who),
+        ("one8", data.one.clone(), one8_who),
+        ("hum", data.hum.clone(), ferry_who(a6.clone(), [0.92, 0.86], 1u64, [0i64], 0.05, 0.25)),
+        ("hum8", data.hum.clone(), ferry_who(a6.clone(), [0.84, 0.9], 2u64, [-12i64], 0.2, 0.5)),
+        ("tun", data.tun.clone(), ferry_who(a6.clone(), [0.9, 0.96], 3u64, [0i64], 0.2, 0.5)),
+        ("tun8", data.tun.clone(), ferry_who(a6.clone(), [0.84, 0.88], 4u64, [-12i64], 0.4, 0.8)),
+        ("top", data.top.clone(), ferry_who(a6.clone(), [0.92, 0.86], 5u64, [0i64], 0.0, 0.25)),
+        ("top8", data.top.clone(), ferry_who(a6.clone(), [0.86], 6u64, [-12i64], 0.2, 0.5)),
+        ("und", data.und.clone(), ferry_who(a6.clone(), [0.9], 7u64, [0i64], 0.0, 0.25)),
+        ("bas", data.bas.clone(), ferry_who(lowmen.clone(), [0.84, 0.88], 8u64, [0i64], 0.3, 0.6)),
+        ("thr", data.thr.clone(), ferry_who(lowmen.clone(), [0.82], 9u64, [0i64], 0.8, 1.0)),
+    ]
+    let dir = voices_dir()
+    let bank_cache: Map<str, Map<str, ThroatEntry>> = Map.new<str, Map<str, ThroatEntry>>()
+    let sounds: Vec<(str, Sound)> = []
+    let gi: u64 = 0
+    for (key, line_beats, who) in groups.clone() {
+        let rendered = throat_gang(length_s, ferry_sec(clock.clone(), line_beats.clone()), who.clone(), mut bank_cache, 11u64 + gi, 0.9, dir.clone())
+        sounds.push((key.clone(), ferry_throat(rendered.clone())))
+        gi += 1u64
+    }
+    let hoh_events: Vec<(f64, f64, f64)> = []
+    for (b, p, v) in data.hoh.clone() {
+        hoh_events.push((clock_at(clock.clone(), b), p, v))
+    }
+    let hoh_rendered = throat_grunts(length_s, hoh_events.clone(), ferry_who(a6.clone(), [0.9, 0.84], 10u64, [0i64], 0.5, 0.95), mut bank_cache, 5u64, dir.clone())
+    sounds.push(("hoh", ferry_throat(hoh_rendered.clone())))
+    let hoh8_rendered = throat_grunts(length_s, hoh_events.clone(), ferry_who(lowmen.clone(), [0.82], 12u64, [-12i64], 0.5, 0.9), mut bank_cache, 6u64, dir.clone())
+    sounds.push(("hoh8", ferry_throat(hoh8_rendered.clone())))
+
+    let lo_s = ens_bow(played.low.clone(), 0.4, 0.5)
+    let os_s = ens_bow(played.ost.clone(), 0.04, 0.09)
+    let ho_s = ens_brass(played.horn.clone(), 0.16, 0.3, 0.0f32, 0.6f32)
+    let dr_s = ens_drum(boom_drum.clone())
+    let sl_s = sound_mono(slams_sound(slam_s.clone()))
+    let feet_s: Vec<(f64, f64)> = at_events(clock.clone(), data.feet.clone())
+    let bo_s = boots_sound(feet_s.clone(), 1u64, 8u64)
+    let ta_s = tables_sound(feet_s.clone(), 4u64, 7u64)
+    let be_s = stock_sound("greatbell", played.bell.clone(), 0.5, 0.5)
+
+    let dirt_map: Vec<(str, f64)> = [("one", 4.0), ("one8", 6.0), ("hum", 4.0), ("hum8", 6.0), ("tun", 6.0), ("tun8", 8.0), ("top", 4.0), ("top8", 6.0), ("bas", 6.0), ("hoh", 6.0), ("thr", 8.0)]
+    // (key in sounds, dB, pan, send) with dirt keys marked by a leading d_
+    let specs: Vec<(str, f64, f64, f64)> = [
+        ("one", -22.0, 0.0, 0.55), ("one8", -27.0, 0.0, 0.5), ("hum", -22.5, 0.0, 0.45), ("hum8", -20.0, 0.0, 0.4),
+        ("tun", -22.5, 0.0, 0.42), ("tun8", -20.5, 0.0, 0.38), ("top", -20.5, 0.0, 0.55), ("top8", -20.0, 0.0, 0.45),
+        ("und", -24.5, 0.0, 0.5), ("bas", -22.0, 0.0, 0.4), ("thr", -26.0, 0.0, 0.3), ("hoh", -18.0, 0.0, 0.45), ("hoh8", -23.0, 0.0, 0.4),
+        ("d_one", -31.0, 0.0, 0.4), ("d_hum", -28.5, 0.0, 0.3), ("d_hum8", -24.0, 0.0, 0.3), ("d_tun", -27.0, 0.0, 0.3),
+        ("d_tun8", -24.5, 0.0, 0.3), ("d_top", -28.0, 0.0, 0.4), ("d_top8", -26.0, 0.0, 0.3), ("d_bas", -26.0, 0.0, 0.3),
+        ("d_hoh", -25.0, 0.0, 0.35), ("d_thr", -28.0, 0.0, 0.3), ("d_one8", -29.0, 0.0, 0.4),
+    ]
+    let parts: Vec<MixPart> = []
+    for (key, db, pan, send) in specs {
+        let snd = if key.starts_with("d_") {
+            let base = key[2..key.len()].clone()
+            let drive: f64 = 4.0
+            for (dk, dv) in dirt_map.clone() {
+                if dk == base { drive = dv }
+            }
+            throat_dirt(sound_by_key(sounds.clone(), base.clone()), drive, 2600.0)
+        } else {
+            sound_by_key(sounds.clone(), key.clone())
+        }
+        parts.push(MixPart { sound: snd.clone(), db: db, pan: pan, send: send })
+    }
+    parts.push(MixPart { sound: lo_s.clone(), db: -24.5, pan: 0.0, send: 0.3 })
+    parts.push(MixPart { sound: os_s.clone(), db: -24.0, pan: 0.15, send: 0.25 })
+    parts.push(MixPart { sound: ho_s.clone(), db: -24.0, pan: -0.1, send: 0.4 })
+    parts.push(MixPart { sound: dr_s.clone(), db: -19.5, pan: 0.0, send: 0.25 })
+    parts.push(MixPart { sound: sl_s.clone(), db: -19.0, pan: 0.0, send: 0.22 })
+    parts.push(MixPart { sound: bo_s.clone(), db: -25.0, pan: 0.0, send: 0.3 })
+    parts.push(MixPart { sound: ta_s.clone(), db: -27.0, pan: 0.0, send: 0.3 })
+    parts.push(MixPart { sound: be_s.clone(), db: -31.0, pan: 0.15, send: 1.2 })
+    parts.push(MixPart { sound: grind_sound(lo_s.clone(), 6.0, 0.2), db: -30.5, pan: 0.0, send: 0.25 })
+    parts.push(MixPart { sound: grind_sound(os_s.clone(), 6.0, 0.2), db: -29.5, pan: 0.1, send: 0.2 })
+    mix_to(out_path.clone(), parts.clone(), 0.38, 4.2, 0.89, 4.5)
+    0
+}
+
+fn sound_by_key(sounds: Vec<(str, Sound)>, key: str) -> Sound {
+    for (k2, s2) in sounds.clone() {
+        if k2 == key { return s2.clone() }
+    }
+    Sound { channels: [[], []] }
+}
+
+pub const FERRY_CALL1: str = "D3!:3 F3:3 E3:2 | D3!:3 A2:4.4 -:.6"
+pub const FERRY_ANS1: str = "D3!:3 F3:3 G3:2 | A3!:3 G3:4.4 -:.6"
+pub const FERRY_CALL2: str = "Bb3!:3 A3:3 G3:2 | A3!:3 F3:4.4 -:.6"
+pub const FERRY_ANS2: str = "G3!:3 Eb3:3 C3:2 | D3!:7.2 -:.8"
+pub const FERRY_CHOR: str = "D4!:6 Eb4:2 | D4!:3 A3:4.4 -:.6 | C4!:6 D4:2 | C4!:3 G3:4.4 -:.6 | D4!:3 F4:3 Eb4:2 | D4!:7.4 -:.6 | Bb3!:6 C4:2 | D4!:7.2 -:.8"
+pub const FERRY_UNDER: str = "F3!:8 | F3!:3 E3:4.4 -:.6 | F3!:8 | F3!:3 E3:4.4 -:.6 | F3!:6 G3:2 | F3!:7.4 -:.6 | G3!:8 | A3!:7.2 -:.8"
+
+fn ferry_bass(name: str) -> i64 {
+    match name.clone() {
+        "A" => 33,
+        "F" => 41,
+        "C" => 36,
+        "Bb" => 34,
+        "Eb" => 39,
+        _ => 38,
+    }
+}
+
+fn ferry_root(name: str) -> i64 {
+    match name.clone() {
+        "A" => 45,
+        "F" => 41,
+        "C" => 36,
+        "Bb" => 46,
+        "Eb" => 39,
+        _ => 38,
+    }
+}
+
+fn ferry_tune_wrapped(text: str, start: f64, vel: f64) -> Vec<Note> {
+    tune(text.clone(), start, vel, -3i64)
+}
+
+fn ferry_chord_at(ch: Vec<(f64, f64, str)>, u: f64, s0: f64) -> str {
+    let name = "D"
+    for (a, l, cname) in ch.clone() {
+        if s0 + a <= u && u < s0 + a + l { name = cname.clone() }
+    }
+    name
+}
+
+/// The Black Ferry as written (the_black_ferry.py's lists, in beats).
+pub fn ferry_data_new() -> FerryData {
+    let down: i64 = -3
+    let i0: f64 = 0.0
+    let v1: f64 = 32.0
+    let v2: f64 = 96.0
+    let c1: f64 = 160.0
+    let br: f64 = 224.0
+    let v3: f64 = 256.0
+    let c2: f64 = 320.0
+    let lastb: f64 = 384.0
+    let outb: f64 = 416.0
+    let endb: f64 = 456.0
+    let clock = tempo_curve([(0.0, 146.0), (v2, 150.0), (c1, 154.0), (br, 160.0), (v3, 160.0), (c2, 164.0), (lastb, 150.0), (lastb + 12.0, 128.0), (outb, 132.0), (endb, 118.0)], 0.003)
+    let verse = "${FERRY_CALL1} | ${FERRY_ANS1} | ${FERRY_CALL2} | ${FERRY_ANS2}".clone()
+    let one: Vec<ThroatNote> = []
+    for n in mouth_notes(notes_join([ferry_tune_wrapped(FERRY_CALL1.clone(), v1, 0.8), ferry_tune_wrapped(FERRY_CALL2.clone(), v1 + 32.0, 0.86)]), [(v1, 0.16), (v1 + 48.0, 0.4)]) { one.push(n) }
+    for n in mouth_notes(ferry_tune_wrapped("D3!:3 F3:3 E3:2 | D3!:3 A2:5 | C3:4 Eb3:4 | D3:12", outb + 2.0, 0.95), [(outb, 0.5), (outb + 20.0, 0.16)]) { one.push(n) }
+    let hum: Vec<ThroatNote> = [
+        ThroatNote { start: i0 + 16.0, len: 7.4, pitch: 47.0, vel: 0.55, open: 0.15 },
+        ThroatNote { start: i0 + 24.0, len: 7.4, pitch: 47.0, vel: 0.62, open: 0.15 },
+    ]
+    for n in mouth_notes(notes_join([ferry_tune_wrapped(FERRY_ANS1.clone(), v1 + 16.0, 0.6), ferry_tune_wrapped(FERRY_ANS2.clone(), v1 + 48.0, 0.66)]), [(v1, 0.18), (v2, 0.22)]) { hum.push(n) }
+    for n in mouth_notes(ferry_tune_wrapped(verse.clone(), v2, 0.76), [(v2, 0.22), (v2 + 24.0, 0.35), (v2 + 44.0, 0.95), (v2 + 64.0, 1.0)]) { hum.push(n) }
+    let tun: Vec<ThroatNote> = []
+    for n in mouth_notes(ferry_tune_wrapped(verse.clone(), v3, 0.84), [(v3, 0.8), (v3 + 40.0, 1.3), (c2, 1.1)]) { tun.push(n) }
+    for n in mouth_notes(ferry_tune_wrapped(verse.clone(), c2, 0.74), [(c2, 0.9f64), (lastb, 0.9)]) { tun.push(n) }
+    let ah_pts: Vec<(f64, f64)> = [(0.0, 1.0), (6.0, 1.0), (8.0, 1.7), (24.0, 1.3), (35.0, 1.9), (48.0, 1.4), (63.0, 1.1)]
+    let top: Vec<ThroatNote> = []
+    for (s, v) in [(c1, 0.84f64), (c2, 0.95f64)] {
+        let pts: Vec<(f64, f64)> = []
+        for (a, o) in ah_pts.clone() {
+            pts.push((s + a, o))
+        }
+        for n in mouth_notes(ferry_tune_wrapped(FERRY_CHOR.clone(), s, v), pts.clone()) { top.push(n) }
+    }
+    for n in mouth_notes(ferry_tune_wrapped("Eb4!:6 C4:6 | D4!:20", lastb, 0.98), [(lastb, 1.9), (lastb + 26.0, 1.0)]) { top.push(n) }
+    let und: Vec<ThroatNote> = []
+    for (s, v) in [(c1, 0.7f64), (c2, 0.8f64)] {
+        for n in mouth_notes(ferry_tune_wrapped(FERRY_UNDER.clone(), s, v), [(s, 1.0), (s + 64.0, 1.0)]) { und.push(n) }
+    }
+    for n in mouth_notes(ferry_tune_wrapped("G3!:12 | A3!:20", lastb, 0.85), [(lastb, 1.3), (lastb + 26.0, 1.0)]) { und.push(n) }
+    let ch: Vec<(f64, f64, str)> = [(0.0, 8.0, "D"), (8.0, 3.0, "D"), (11.0, 5.0, "A"), (16.0, 8.0, "F"), (24.0, 3.0, "F"), (27.0, 5.0, "C"), (32.0, 3.0, "Bb"), (35.0, 3.0, "F"), (38.0, 2.0, "Eb"), (40.0, 8.0, "D"), (48.0, 6.0, "Eb"), (54.0, 2.0, "C"), (56.0, 8.0, "D")]
+    let bas: Vec<ThroatNote> = []
+    for (s, v) in [(c1, 0.8f64), (c2, 0.9f64)] {
+        for (a, l, cname) in ch.clone() {
+            bas.push(ThroatNote { start: s + a, len: l - 0.35, pitch: (ferry_root(cname.clone()) + down).to_f64(), vel: v, open: 0.9 })
+        }
+    }
+    bas.push(ThroatNote { start: lastb, len: 6.0, pitch: 36.0, vel: 0.9, open: 1.0 })
+    bas.push(ThroatNote { start: lastb + 6.0, len: 6.0, pitch: 33.0, vel: 0.9, open: 1.0 })
+    bas.push(ThroatNote { start: lastb + 12.0, len: 20.0, pitch: 35.0, vel: 0.95, open: 1.0 })
+    let thr: Vec<ThroatNote> = [ThroatNote { start: br, len: 31.0, pitch: 35.0, vel: 0.8, open: 1.0 }]
+    for (a, l, p) in [(0.0f64, 16.0f64, 38i64), (16.0, 16.0, 41i64), (32.0, 16.0, 38i64), (48.0, 8.0, 39i64), (56.0, 8.0, 38i64)] {
+        thr.push(ThroatNote { start: v3 + a, len: l - 0.5, pitch: (p + down).to_f64(), vel: 0.7, open: 0.9 })
+    }
+    let hit_offs: Vec<f64> = [0.0, 3.0, 6.0, 8.0, 16.0, 19.0, 22.0, 24.0, 27.0, 30.0]
+    let hit_pitches: Vec<i64> = [53i64, 53i64, 54i64, 50i64, 53i64, 53i64, 54i64, 50i64, 53i64, 55i64]
+    let hit_vels: Vec<f64> = [1.0, 0.9, 1.0, 1.1, 1.0, 0.9, 1.0, 1.05, 0.95, 1.1]
+    let hoh: Vec<(f64, f64, f64)> = []
+    for i in 0..hit_offs.len() {
+        hoh.push((br + hit_offs[i], (hit_pitches[i] + down + 2i64).to_f64(), hit_vels[i]))
+    }
+    for b in 32..48u64 {
+        hoh.push(((b * 8u64).to_f64(), 49.0, 0.62))
+        hoh.push(((b * 8u64).to_f64() + 6.0, 49.0, 0.5))
+    }
+    hoh.push((lastb, 48.0, 1.0))
+    hoh.push((lastb + 12.0, 47.0, 1.0))
+    let low: Vec<Note> = [Note { start: i0, len: v1, pitch: 38i64, vel: 0.4 }, Note { start: i0, len: v1, pitch: 45i64, vel: 0.28 }]
+    let bar_levels: Vec<f64> = [0.36, 0.5, 0.62, 0.74]
+    for (s, k) in [(v1, 0u64), (v2, 1u64), (c1, 2u64), (v3, 2u64), (c2, 3u64)] {
+        for (a, l, cname) in ch.clone() {
+            let offsets: Vec<i64> = if k > 0u64 { [0i64, 7i64] } else { [0i64] }
+            for d in offsets.clone() {
+                low.push(Note { start: s + a, len: l, pitch: ferry_bass(cname.clone()) + d, vel: bar_levels[k] - (if d != 0i64 { 0.1 } else { 0.0 }) })
+            }
+        }
+    }
+    low.push(Note { start: br, len: 32.0, pitch: 38i64, vel: 0.5 })
+    low.push(Note { start: br, len: 32.0, pitch: 45i64, vel: 0.36 })
+    low.push(Note { start: lastb, len: 6.0, pitch: 39i64, vel: 0.75 })
+    low.push(Note { start: lastb + 6.0, len: 6.0, pitch: 36i64, vel: 0.75 })
+    low.push(Note { start: lastb + 12.0, len: 28.0, pitch: 38i64, vel: 0.62 })
+    low.push(Note { start: lastb + 12.0, len: 28.0, pitch: 45i64, vel: 0.4 })
+    let ost: Vec<Note> = []
+    for s in [v3, c2] {
+        for b in 0..8u64 {
+            for (q, l) in [(0.0f64, 1.6f64), (2.0, 0.8), (3.0, 1.6), (5.0, 0.8), (6.0, 0.8), (7.0, 0.8)] {
+                let u = s + 8.0 * b.to_f64() + q
+                let cname = ferry_chord_at(ch.clone(), u, s)
+                let base = ferry_bass(cname.clone())
+                let lift = if base < 36i64 { 24i64 } else { 12i64 }
+                let extra = if q == 5.0 { 7i64 } else { 0i64 }
+                let vel = 0.5 + (if q == 0.0 || q == 3.0 || q == 6.0 { 0.12 } else { 0.0 }) + (if s == c2 { 0.1 } else { 0.0 }) + 0.015 * q
+                ost.push(Note { start: u, len: l, pitch: base + lift + extra, vel })
+            }
+        }
+    }
+    let horn: Vec<Note> = []
+    for n in top.clone() {
+        horn.push(Note { start: n.start, len: n.len, pitch: n.pitch.round().to_i64() - 12i64 - down, vel: 0.55 + (if n.start >= c2 { 0.3 } else { 0.0 }) })
+    }
+    let full_bars: Vec<f64> = []
+    for b in 12..28u64 { full_bars.push((b * 8u64).to_f64()) }
+    for b in 32..48u64 { full_bars.push((b * 8u64).to_f64()) }
+    let boom: Vec<Note> = []
+    for b in 0..12u64 { boom.push(Note { start: (b * 8u64).to_f64(), len: 3.0, pitch: 38i64, vel: 0.62 }) }
+    for b in 2..12u64 { boom.push(Note { start: (b * 8u64).to_f64() + 3.0, len: 2.0, pitch: 38i64, vel: 0.32 }) }
+    for b in full_bars.clone() {
+        boom.push(Note { start: b, len: 2.0, pitch: 38i64, vel: 0.88 })
+        boom.push(Note { start: b + 3.0, len: 2.0, pitch: 38i64, vel: 0.58 })
+        boom.push(Note { start: b + 6.0, len: 2.0, pitch: 38i64, vel: 0.68 })
+        boom.push(Note { start: b + 7.0, len: 2.0, pitch: 38i64, vel: 0.4 })
+    }
+    for q in hit_offs.clone() { boom.push(Note { start: br + q, len: 2.0, pitch: 38i64, vel: 0.95 }) }
+    for k in 0..6u64 { boom.push(Note { start: c1 - 3.0 + k.to_f64() * 0.5, len: 0.5, pitch: 38i64, vel: 0.4 + 0.07 * k.to_f64() }) }
+    for k in 0..3u64 { boom.push(Note { start: c2 - 1.5 + k.to_f64() * 0.5, len: 0.5, pitch: 38i64, vel: 0.6 + 0.1 * k.to_f64() }) }
+    boom.push(Note { start: lastb, len: 3.0, pitch: 38i64, vel: 0.95 })
+    boom.push(Note { start: lastb + 6.0, len: 2.0, pitch: 38i64, vel: 0.8 })
+    boom.push(Note { start: lastb + 12.0, len: 4.0, pitch: 38i64, vel: 1.0 })
+    let slam: Vec<Note> = []
+    for b in 0..4u64 { slam.push(Note { start: (b * 8u64).to_f64(), len: 2.0, pitch: 2i64, vel: 0.55 }) }
+    for b in 4..12u64 { slam.push(Note { start: (b * 8u64).to_f64(), len: 2.0, pitch: 2i64, vel: 0.4 }) }
+    for b in full_bars.clone() {
+        slam.push(Note { start: b, len: 2.0, pitch: 2i64, vel: if b < c1 { 0.85 } else { 1.0 } })
+    }
+    for b in full_bars.clone() { slam.push(Note { start: b + 6.0, len: 1.0, pitch: 1i64, vel: 0.5 }) }
+    for q in [0.0f64, 6.0, 8.0, 16.0, 22.0, 24.0, 30.0] { slam.push(Note { start: br + q, len: 2.0, pitch: 2i64, vel: 1.0 }) }
+    slam.push(Note { start: lastb, len: 2.0, pitch: 2i64, vel: 1.0 })
+    slam.push(Note { start: lastb + 6.0, len: 2.0, pitch: 2i64, vel: 0.8 })
+    slam.push(Note { start: lastb + 12.0, len: 2.0, pitch: 2i64, vel: 1.1 })
+    let feet: Vec<(f64, f64)> = []
+    for b in full_bars.clone() {
+        feet.push((b + 3.0, 0.8))
+        feet.push((b + 6.0, 0.9))
+    }
+    for q in [3.0f64, 11.0, 19.0, 27.0] { feet.push((br + q, 1.0)) }
+    for b in 4..12u64 { feet.push(((b * 8u64).to_f64() + 3.0, 0.4)) }
+    let bell: Vec<Note> = []
+    for (u, v) in [(i0, 0.45f64), (c1, 0.6f64), (br, 0.4f64), (c2, 0.7f64), (lastb + 12.0, 0.6f64), (outb + 24.0, 0.35f64)] {
+        bell.push(Note { start: u, len: 14.0, pitch: 47i64, vel: v })
+    }
+    FerryData {
+        clock: clock.clone(), down: down, end_beat: endb,
+        named: [("strokes", i0), ("one", v1), ("all", v2), ("choir", c1), ("grunts", br), ("dirty", v3), ("both", c2), ("last", lastb), ("alone", outb), ("end", endb)],
+        one: one.clone(), hum: hum.clone(), tun: tun.clone(), top: top.clone(), und: und.clone(), bas: bas.clone(), thr: thr.clone(),
+        low: low.clone(), ost: ost.clone(), horn: horn.clone(), bell: bell.clone(), boom: boom.clone(), slam: slam.clone(), feet: feet.clone(), hoh: hoh.clone(),
+    }
+}
+
+/// Render the ferry (old_row false) or the old row tune (true) to `out_path`.
+pub fn ferry_sound(out_path: str, old_row: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    if old_row {
+        ferry_render(out_path.clone(), ferry_data_old())
+    } else {
+        ferry_render(out_path.clone(), ferry_data_new())
+    }
+}

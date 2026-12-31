@@ -1,0 +1,645 @@
+/// throats.py: a gang of real low men without words: closed-mouth humming that can open into a
+/// dark OH and AH, grunts, and a throat drone. Built pulse by pulse from the held notes of six
+/// men (VocalSet, CC BY 4.0, see voices/CREDITS.md). `open`: 0 hum, 1 oh, 2 ah. Each man's bank
+/// holds, for every vowel and register, a recording normalised to one loudness with its pulse
+/// marks (the next pulse is where the wave looks most like this one); the hum is the OO with the
+/// mouth shut, little left over 500 Hz.
+namespace sinew_compose
+
+/// One note of a throat line: start and length in seconds, pitch (a MIDI number, possibly
+/// fractional mid-grunt), force, and mouth opening (0 hum, 1 oh, 2 ah).
+@derive(Copy)
+pub struct ThroatNote {
+    pub start: f64 = 0.0
+    pub len: f64 = 0.0
+    pub pitch: f64 = 0.0
+    pub vel: f64 = 0.5
+    pub open: f64 = 0.0
+}
+
+/// A bank entry: samples normalised to one loudness, pulse mark positions (samples), and the
+/// period at each mark.
+pub struct ThroatEntry {
+    pub samples: Vec<f64> = []
+    pub marks: Vec<i64> = []
+    pub periods: Vec<f64> = []
+    pub marks_f: Vec<f64> = []
+}
+
+fn median_filter7(q: Vec<f64>) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..q.len() {
+        let lo = if i >= 3u64 { i - 3u64 } else { 0u64 }
+        let hi = if i + 4u64 < q.len() { i + 4u64 } else { q.len() }
+        out.push(numbers.median(q.slice(lo, hi).clone()))
+    }
+    out
+}
+
+fn argmax_of(values: Vec<f64>) -> u64 {
+    let best: u64 = 0
+    let best_v: f64 = 0.0
+    for i in 0..values.len() {
+        if i == 0u64 || values[i] > best_v {
+            best_v = values[i]
+            best = i
+        }
+    }
+    best
+}
+
+/// One man's bank for one vowel and register, with its pulse marks found by matching the wave
+/// to itself a period ahead, as throats.py's bank did.
+fn throat_bank_entry(x_in: Vec<f64>, dir: str, vowel: str, register: str) -> ThroatEntry {
+    let raw = x_in.clone()
+    let mean_x: f64 = 0.0
+    for v in raw.clone() {
+        mean_x += v
+    }
+    mean_x /= raw.len().to_f64()
+    let x: Vec<f64> = []
+    for v in raw.clone() {
+        x.push(v - mean_x)
+    }
+    let (f0raw, _conf, times) = voice_f0(x.clone(), 60.0, 420.0, 240u64)
+    let md = numbers.median(f0raw.clone())
+    let adjusted: Vec<f64> = []
+    for q0 in f0raw.clone() {
+        let out_q = q0
+        if md > 0.0 {
+            let ratio = (q0 / md).log2().abs()
+            if ratio > 0.2 { out_q = md }
+        }
+        adjusted.push(out_q)
+    }
+    let qf = median_filter7(adjusted.clone())
+    let npow = numbers.next_power_of_two(x.len() + 2000u64)
+    let plan = numbers.FftPlan.new(npow)
+    let freqs = numbers.rfftfreq(npow, 1.0 / RATE.to_f64())
+    let filtered: Vec<f64> = []
+    {
+        let spec2 = plan.rfft(x.clone())
+        for k in 0..spec2.len() {
+            let g = (-std.f64.pow(freqs[k] / 900.0, 4.0)).exp()
+            spec2[k].re *= g
+            spec2[k].im *= g
+        }
+        let time2 = plan.irfft(spec2.clone())
+        let lo_v: f64 = 0.0
+        let hi_v: f64 = 0.0
+        for v in time2.clone() {
+            if v > hi_v { hi_v = v }
+            if v < lo_v { lo_v = v }
+        }
+        let flip = hi_v.abs() < lo_v.abs()
+        for i in 0..x.len() {
+            let v = if i < time2.len() { time2[i] } else { 0.0 }
+            filtered.push(if flip { -v } else { v })
+        }
+    }
+    let marks: Vec<i64> = []
+    let periods: Vec<f64> = []
+    let span = (RATE.to_f64() / md).to_u64()
+    let s: i64 = 900i64 + argmax_of(filtered.slice(900u64, if 900u64 + span < filtered.len() { 900u64 + span } else { filtered.len() }).clone()).to_i64()
+    while s < x.len().to_i64() - 1700i64 && s >= 0i64 {
+        let su = s.to_u64()
+        let pitch_at = numbers.interp(su.to_f64() / RATE.to_f64(), times.clone(), qf.clone())
+        let p = RATE.to_f64() / pitch_at
+        marks.push(s)
+        periods.push(p)
+        let w = (p * 0.8).to_u64()
+        let g = (s.to_f64() + p).to_u64()
+        let d = (0.14 * p).to_u64()
+        if g < d + w || g + d + w > filtered.len() || w == 0u64 { break }
+        let ref_start = su - w
+        let seg_start = g - d - w
+        let scores: Vec<f64> = []
+        let win = numbers.hanning(2u64 * d + 3u64)
+        for cand in 0..(2u64 * d + 1u64) {
+            let total: f64 = 0.0
+            for i in 0..(2u64 * w) {
+                total += filtered[seg_start + cand + i] * filtered[ref_start + i]
+            }
+            let weight = std.f64.pow(win[cand + 1u64], 0.3)
+            scores.push(total * weight)
+        }
+        s = (g - d).to_i64() + argmax_of(scores.clone()).to_i64()
+    }
+    let _ = (dir.clone(), vowel.clone(), register.clone())
+    // normalise x to RMS 0.1
+    let energy: f64 = 0.0
+    for v in x.clone() {
+        energy += v * v
+    }
+    let rms = (energy / x.len().to_f64()).sqrt()
+    let samples: Vec<f64> = []
+    for v in x.clone() {
+        samples.push(if rms > 0.0 { v / rms * 0.1 } else { v })
+    }
+    ThroatEntry { samples: samples.clone(), marks: marks.clone(), periods: periods.clone() }
+}
+
+fn throat_hum_entry(x_in: Vec<f64>, marks: Vec<i64>, periods: Vec<f64>) -> ThroatEntry {
+    let mean_x: f64 = 0.0
+    for v in x_in.clone() {
+        mean_x += v
+    }
+    mean_x /= x_in.len().to_f64()
+    let x: Vec<f64> = []
+    for v in x_in.clone() {
+        x.push(v - mean_x)
+    }
+    let npow = numbers.next_power_of_two(x.len() + 2000u64)
+    let plan = numbers.FftPlan.new(npow)
+    let spec = plan.rfft(x.clone())
+    let freqs = numbers.rfftfreq(npow, 1.0 / RATE.to_f64())
+    for k in 0..spec.len() {
+        let f = freqs[k]
+        let g = 1.0 / (1.0 + std.f64.pow(f / 430.0, 5.0)) + 0.02 / (1.0 + std.f64.pow((f - 2300.0) / 500.0, 2.0))
+        spec[k].re *= g
+        spec[k].im *= g
+    }
+    let time = plan.irfft(spec.clone())
+    let z: Vec<f64> = []
+    for i in 0..x.len() {
+        z.push(if i < time.len() { time[i] } else { 0.0 })
+    }
+    let energy: f64 = 0.0
+    for v in z.clone() {
+        energy += v * v
+    }
+    let rms = (energy / z.len().to_f64()).sqrt()
+    let samples: Vec<f64> = []
+    for v in z.clone() {
+        samples.push(if rms > 0.0 { v / rms * 0.1 } else { v })
+    }
+    ThroatEntry { samples: samples.clone(), marks: marks.clone(), periods: periods.clone() }
+}
+
+/// A man's whole bank (vowel,register -> entry), built once and cached by the caller in `cache`.
+pub fn throat_bank(man: str, dir: str, mut cache: Map<str, Map<str, ThroatEntry>>) -> Map<str, ThroatEntry> needs { std.sys.Fs, std.sys.Process } {
+    let cached = cache.lookup(man.clone())
+    if cached.is_some() {
+        return cached.unwrap_or(Map.new<str, ThroatEntry>())
+    }
+    let bank: Map<str, ThroatEntry> = Map.new<str, ThroatEntry>()
+    for v in ["u", "o", "a"] {
+        for r in ["low", "high"] {
+            let path = "$dir$man-$v-$r.flac".clone()
+            let there = std.sys.Fs.exists(path.clone()) catch { _ => false }
+            if !there { continue }
+            let x = read_voice(path.clone())
+            if x.len() == 0u64 { continue }
+            let entry = throat_bank_entry(x.clone(), dir.clone(), v.clone(), r.clone())
+            bank.insert("$v,$r".clone(), entry.clone())
+            if v == "u" {
+                let hum = throat_hum_entry(x.clone(), entry.marks.clone(), entry.periods.clone())
+                bank.insert("m,$r".clone(), hum.clone())
+            }
+        }
+    }
+    for v in ["m", "u", "o", "a"] {
+        for (ra, rb) in [("low", "high"), ("high", "low")] {
+            let key_a = "$v,$ra".clone()
+            let key_b = "$v,$rb".clone()
+            if bank.lookup(key_a.clone()).is_none() {
+                let other = bank.lookup(key_b)
+                if other.is_some() {
+                    bank.insert(key_a.clone(), other.unwrap_or(ThroatEntry {}))
+                }
+            }
+        }
+    }
+    cache.insert(man.clone(), bank.clone())
+    bank.clone()
+}
+
+fn glide_values(values: Vec<f64>, starts: Vec<f64>, t: Vec<f64>, w: f64) -> Vec<f64> {
+    let u: Vec<f64> = Vec.filled(t.len(), values[0])
+    for idx in 1..values.len() {
+        let b = starts[idx]
+        let target = values[idx]
+        for i in 0..t.len() {
+            let frac = numbers.clip_value((t[i] - b + w * 0.4) / w, 0.0, 1.0)
+            let k = 0.5 - 0.5 * std.f64.cos(std.f64.PI * frac)
+            u[i] += (target - u[i]) * k
+        }
+    }
+    u
+}
+
+fn scaled_entry(entry: ThroatEntry, size: f64) -> ThroatEntry {
+    let count = (entry.samples.len().to_f64() / size).to_u64()
+    let samples: Vec<f64> = []
+    for i in 0..count {
+        samples.push(interp_flat(entry.samples, 0u64, entry.samples.len(), i.to_f64() * size))
+    }
+    let marks: Vec<i64> = []
+    let marks_f: Vec<f64> = []
+    for mk in entry.marks.clone() {
+        let scaled_mark = (mk.to_f64() / size).to_u64().to_i64()
+        marks.push(scaled_mark)
+        marks_f.push(scaled_mark.to_f64())
+    }
+    ThroatEntry { samples: samples.clone(), marks: marks.clone(), periods: entry.periods.clone(), marks_f: marks_f.clone() }
+}
+
+fn throat_weighted(weights: Vec<f64>, reg: Vec<f64>, env: Vec<f64>, vol: Vec<f64>, gain: f64) -> (Vec<f64>, f64) {
+    let out_w: Vec<f64> = []
+    let raw_max: f64 = 0.0
+    for i in 0..weights.len() {
+        let base = weights[i] * reg[i]
+        if base > raw_max { raw_max = base }
+        let shaped = std.f64.pow(base, 0.8) * env[i] * vol[i] * gain
+        out_w.push(shaped)
+    }
+    (out_w.clone(), raw_max)
+}
+
+fn throat_spec(key: str, weights: Vec<f64>, reg: Vec<f64>, env: Vec<f64>, vol: Vec<f64>, gain: f64) -> (str, Vec<f64>, f64) {
+    let (shaped, raw_max) = throat_weighted(weights.clone(), reg.clone(), env.clone(), vol.clone(), gain)
+    (key.clone(), shaped.clone(), raw_max)
+}
+
+/// One throat voice singing a line on one breath per phrase, from the man's bank.
+pub fn throat_voice(length: f64, man: str, line_in: Vec<ThroatNote>, mut meter: numbers.Rng, bank: Map<str, ThroatEntry>, size: f64 = 0.9, cents: f64 = 0.0, late: f64 = 0.0, growl: f64 = 0.1, oct: i64 = 0, gain: f64 = 1.0, vib: f64 = 14.0, attack: f64 = 0.14, release: f64 = 0.22, shake: f64 = 8.0) -> Vec<f64> {
+    let line: Vec<ThroatNote> = line_in.clone()
+    line.sort_by { a, b => if a.start < b.start { .Less } else if a.start > b.start { .Greater } else { .Equal } }
+    let out: Vec<f64> = Vec.filled((length * RATE.to_f64()).to_u64(), 0.0)
+    let grid: f64 = 200.0
+    let vr = meter.uniform(4.3, 5.3)
+    let phrases: Vec<Vec<ThroatNote>> = []
+    let phrase: Vec<ThroatNote> = []
+    let end: f64 = -9.0
+    for n in line.clone() {
+        if n.start - end > 0.1 {
+            if phrase.len() > 0u64 { phrases.push(phrase.clone()) }
+            phrase.clear()
+        }
+        phrase.push(n)
+        end = n.start + n.len
+    }
+    if phrase.len() > 0u64 { phrases.push(phrase.clone()) }
+    let src_cache: Map<str, ThroatEntry> = Map.new<str, ThroatEntry>()
+    for g in phrases.clone() {
+        if g.len() == 0u64 { continue }
+        let starts: Vec<f64> = []
+        let pitches: Vec<f64> = []
+        let vols: Vec<f64> = []
+        let opens: Vec<f64> = []
+        for n in g.clone() {
+            starts.push(n.start + late + meter.normal(0.0, 0.016))
+            pitches.push(n.pitch + oct.to_f64())
+            vols.push(n.vel)
+            opens.push(n.open)
+        }
+        let t0 = starts[0]
+        let last = g[g.len() - 1u64]
+        let spread = if last.len > 0.3 { 0.035 } else { 0.01 }
+        let tail_draw = meter.normal(0.0, spread)
+        let tail = last.start + last.len + late + tail_draw
+        let t1 = if t0 + 0.05 > tail { t0 + 0.05 } else { tail }
+        let n_grid = (((t1 + release - t0 + 0.05) * grid).to_u64()) + 2u64
+        let t: Vec<f64> = []
+        for i in 0..n_grid {
+            t.push(t0 - 0.02 + i.to_f64() / grid)
+        }
+        let pitch_g = glide_values(pitches.clone(), starts.clone(), t.clone(), 0.11)
+        let vol_g = glide_values(vols.clone(), starts.clone(), t.clone(), 0.09)
+        let open_g = glide_values(opens.clone(), starts.clone(), t.clone(), 0.4)
+        let since: Vec<f64> = []
+        for i in 0..n_grid {
+            let idx: u64 = 0
+            let j: u64 = 0
+            while j < starts.len() {
+                if starts[j] <= t[i] { idx = j }
+                j += 1u64
+            }
+            since.push(t[i] - starts[idx])
+        }
+        let wob_raw = meter.normal_n(0.0, 1.1, n_grid)
+        let wob_cum = numbers.cumsum(wob_raw.clone())
+        let padded: Vec<f64> = []
+        for i in 0..150u64 {
+            padded.push(wob_cum[0])
+        }
+        for v in wob_cum.clone() {
+            padded.push(v)
+        }
+        for i in 0..150u64 {
+            padded.push(wob_cum[wob_cum.len() - 1u64])
+        }
+        let padded_prefix: Vec<f64> = Vec.with_capacity(padded.len() + 1u64)
+        padded_prefix.push(0.0)
+        for v in padded.clone() {
+            padded_prefix.push(padded_prefix[padded_prefix.len() - 1u64] + v)
+        }
+        let wob: Vec<f64> = []
+        let wob_shift = meter.normal(0.0, shake)
+        for i in 0..n_grid {
+            let smooth = (padded_prefix[i + 301u64] - padded_prefix[i]) / 301.0
+            wob.push(wob_cum[i] - smooth + wob_shift)
+        }
+        let phase = meter.uniform(0.0, 6.28)
+        let freq: Vec<f64> = []
+        let env: Vec<f64> = Vec.with_capacity(n_grid)
+        for i in 0..n_grid {
+            let dip = 55.0 * (-std.num.max<f64>(0.0, t[i] - t0) / 0.08).exp()
+            let vib_amt = vib * numbers.clip_value((since[i] - 0.5) / 0.6, 0.0, 1.0) * std.f64.sin(2.0 * std.f64.PI * vr * t[i] + phase)
+            let c = cents + wob[i] - dip + vib_amt
+            freq.push(440.0 * std.f64.pow(2.0, (pitch_g[i] - 69.0 + c / 100.0) / 12.0))
+            let rise = 0.5 - 0.5 * std.f64.cos(std.f64.PI * numbers.clip_value((t[i] - t0 + 0.02) / attack, 0.0, 1.0))
+            let fall = 0.5 + 0.5 * std.f64.cos(std.f64.PI * numbers.clip_value((t[i] - t1) / release, 0.0, 1.0))
+            env.push(rise * fall)
+        }
+        for idx in 1..starts.len() {
+            let b = starts[idx]
+            for i in 0..n_grid {
+                let d = (t[i] - b + 0.025) / 0.032
+                env[i] *= 1.0 - 0.5 * (-(d * d)).exp()
+            }
+        }
+        let hi_reg: Vec<f64> = []
+        for i in 0..n_grid {
+            hi_reg.push(numbers.clip_value((pitch_g[i] - 53.5) / 3.0, 0.0, 1.0))
+        }
+        let weight_specs: Vec<(str, Vec<f64>, f64)> = []
+        {
+            let m_w: Vec<f64> = []
+            let o_w: Vec<f64> = []
+            let a_w: Vec<f64> = []
+            for i in 0..n_grid {
+                m_w.push(numbers.clip_value(1.0 - open_g[i], 0.0, 1.0))
+                o_w.push(numbers.clip_value(1.0 - (open_g[i] - 1.0).abs(), 0.0, 1.0))
+                a_w.push(numbers.clip_value(open_g[i] - 1.0, 0.0, 1.0))
+            }
+            let low_reg: Vec<f64> = []
+            for v in hi_reg.clone() {
+                low_reg.push(1.0 - v)
+            }
+            weight_specs.push(throat_spec("m,low", m_w.clone(), low_reg.clone(), env.clone(), vol_g.clone(), gain))
+            weight_specs.push(throat_spec("m,high", m_w.clone(), hi_reg.clone(), env.clone(), vol_g.clone(), gain))
+            weight_specs.push(throat_spec("o,low", o_w.clone(), low_reg.clone(), env.clone(), vol_g.clone(), gain))
+            weight_specs.push(throat_spec("o,high", o_w.clone(), hi_reg.clone(), env.clone(), vol_g.clone(), gain))
+            weight_specs.push(throat_spec("a,low", a_w.clone(), low_reg.clone(), env.clone(), vol_g.clone(), gain))
+            weight_specs.push(throat_spec("a,high", a_w.clone(), hi_reg.clone(), env.clone(), vol_g.clone(), gain))
+        }
+        let active: Vec<(str, Vec<f64>)> = []
+        for (key, weights, raw_max) in weight_specs.clone() {
+            if raw_max > 0.02 { active.push((key.clone(), weights.clone())) }
+        }
+        let a_keys: Vec<str> = []
+        let a_weights_flat: Vec<f64> = []
+        let a_samples: Vec<Vec<f64>> = []
+        let a_marks: Vec<Vec<i64>> = []
+        let a_periods: Vec<Vec<f64>> = []
+        let a_marksf: Vec<Vec<f64>> = []
+        let pos_v: Vec<f64> = []
+        let way_v: Vec<f64> = []
+        for (key, weights) in active.clone() {
+            let entry = match src_cache.lookup(key.clone()) {
+                .Some(v) => v.clone(),
+                .None => {
+                    let raw_entry = bank.lookup(key.clone()).unwrap_or(ThroatEntry {})
+                    let scaled = scaled_entry(raw_entry.clone(), size)
+                    src_cache.insert(key.clone(), scaled.clone())
+                    scaled.clone()
+                }
+            }
+            a_keys.push(key.clone())
+            for wv in weights.clone() {
+                a_weights_flat.push(wv)
+            }
+            a_samples.push(entry.samples.clone())
+            a_marks.push(entry.marks.clone())
+            a_periods.push(entry.periods.clone())
+            if entry.marks_f.len() == entry.marks.len() {
+                a_marksf.push(entry.marks_f.clone())
+            } else {
+                let mf: Vec<f64> = []
+                for mk in entry.marks.clone() {
+                    mf.push(mk.to_f64())
+                }
+                a_marksf.push(mf.clone())
+            }
+            if entry.marks.len() > 4u64 {
+                let lo_mark = entry.marks[3].to_f64()
+                let hi_mark = entry.marks[entry.marks.len() - 4u64].to_f64()
+                let pos_draw = meter.uniform(lo_mark, hi_mark)
+                pos_v.push(pos_draw)
+            } else {
+                pos_v.push(0.0)
+            }
+            way_v.push(1.0)
+        }
+        let han_list: Vec<(u64, Vec<f64>)> = []
+        let s = if t0 - 0.02 > 0.0 { (t0 - 0.02) * RATE.to_f64() } else { 0.0 }
+        let s0 = (t0 - 0.02) * RATE.to_f64()
+        let e_time = (t1 + release) * RATE.to_f64()
+        let alt: f64 = 1.0
+        while s < e_time && s < out.len().to_f64() - 4000.0 {
+            let gi = ((s - s0) * grid / RATE.to_f64()).to_u64()
+            if gi > n_grid - 1u64 { gi = n_grid - 1u64 }
+            let step = RATE.to_f64() / freq[gi]
+            alt = -alt
+            let am = 1.0 + growl * (0.6 * alt + 0.25 * meter.normal(0.0, 1.0))
+            let j_pos = s + growl * alt * 0.03 * step
+            let j = j_pos.to_i64()
+            for ai in 0..a_keys.len() {
+                let w_at = a_weights_flat[ai * n_grid + gi]
+                let here0 = pos_v[ai]
+                let here = here0
+                if w_at > 0.0001 && a_marks[ai].len() > 2u64 && a_samples[ai].len() > 0u64 {
+                    let m_idx = numbers.searchsorted(a_marksf[ai], here)
+                    if m_idx < 1u64 { m_idx = 1u64 }
+                    if m_idx > a_marks[ai].len() - 2u64 { m_idx = a_marks[ai].len() - 2u64 }
+                    let period_at = a_periods[ai][m_idx]
+                    let h = if period_at < 1.15 * step { period_at } else { 1.15 * step }
+                    let hh = (h / size).to_u64()
+                    let han_idx: u64 = han_list.len()
+                    for hi2 in 0..han_list.len() {
+                        if han_list[hi2].0 == hh { han_idx = hi2 }
+                    }
+                    if han_idx >= han_list.len() {
+                        let full = numbers.hanning(2u64 * hh + 3u64)
+                        let sliced = full.slice(1u64, full.len() - 1u64)
+                        han_list.push((hh, sliced.clone()))
+                        han_idx = han_list.len() - 1u64
+                    }
+                    let centre = a_marks[ai][m_idx]
+                    let lo_idx = centre - hh.to_i64()
+                    let ratio = std.num.max<f64>(1.0, step / period_at).pow(0.5)
+                    if lo_idx >= 0i64 && j - hh.to_i64() >= 0i64 {
+                        let dest = (j - hh.to_i64()).to_u64()
+                        let src_lo = lo_idx.to_u64()
+                        let han_len = han_list[han_idx].1.len()
+                        if src_lo + 2u64 * hh + 1u64 <= a_samples[ai].len() && dest + 2u64 * hh + 1u64 <= out.len() && han_len == 2u64 * hh + 1u64 {
+                            for t2 in 0..(2u64 * hh + 1u64) {
+                                out[dest + t2] += a_samples[ai][src_lo + t2] * han_list[han_idx].1[t2] * (w_at * am * ratio)
+                            }
+                        }
+                    }
+                }
+                let dirn = way_v[ai]
+                here += dirn * step
+                if a_marks[ai].len() > 2u64 {
+                    let lo_mark = a_marks[ai][1].to_f64()
+                    let hi_mark = a_marks[ai][a_marks[ai].len() - 2u64].to_f64()
+                    if !(here > lo_mark && here < hi_mark) {
+                        way_v[ai] = -dirn
+                        let clamped = here
+                        if clamped < lo_mark + 1.0 { clamped = lo_mark + 1.0 }
+                        if clamped > hi_mark - 1.0 { clamped = hi_mark - 1.0 }
+                        here = clamped
+                    }
+                }
+                pos_v[ai] = here
+            }
+            s += step
+        }
+    }
+    out
+}
+
+/// One singer of a throat gang: a man and his size, octave, growl and gain, with cents, late
+/// and pan left to the meter unless carried.
+pub struct ThroatWho {
+    pub man: str = ""
+    pub size: f64 = 0.9
+    pub has_size: bool = false
+    pub oct: i64 = 0
+    pub growl: f64 = 0.0
+    pub gain: f64 = 1.0
+    pub vib: f64 = 14.0
+    pub has_vib: bool = false
+    pub cents: f64 = 0.0
+    pub has_cents: bool = false
+    pub late: f64 = 0.0
+    pub has_late: bool = false
+    pub pan: f64 = 0.0
+    pub has_pan: bool = false
+}
+
+/// The gang: every man sings the line on his own breath, late and off-pitch a little, placed
+/// across the stage. Late and cents are drawn for every man (as dict defaults were), then the
+/// man's own values win where he carries them.
+pub fn throat_gang(length: f64, line: Vec<ThroatNote>, who: Vec<ThroatWho>, mut bank_cache: Map<str, Map<str, ThroatEntry>>, seed: u64 = 1, width: f64 = 0.9, dir: str = "") -> Sound needs { std.sys.Fs, std.sys.Process } {
+    let voices = if dir != "" { dir.clone() } else { voices_dir() }
+    let right: Vec<f64> = Vec.filled((length * RATE.to_f64()).to_u64(), 0.0)
+    let left: Vec<f64> = right.clone()
+    let k: u64 = 0
+    for w in who.clone() {
+        let meter = numbers.Rng.from_seed(seed * 1000u64 + k)
+        let pan_draw = meter.uniform(-width, width)
+        let late_draw = meter.normal(0.0, 0.025).abs()
+        let cents_draw = meter.normal(0.0, 10.0)
+        let pan = if w.has_pan { w.pan } else { pan_draw }
+        let late = if w.has_late { w.late } else { late_draw }
+        let cents = if w.has_cents { w.cents } else { cents_draw }
+        let bank = throat_bank(w.man.clone(), voices.clone(), mut bank_cache)
+        let size = if w.has_size { w.size } else { 0.9 }
+        let y = throat_voice(length, w.man.clone(), line.clone(), mut meter, bank.clone(), size, cents, late, w.growl, w.oct, w.gain, w.vib, 0.14, 0.22, 8.0)
+        let ang = (numbers.clip_value(pan, -1.0, 1.0) + 1.0) * std.f64.PI / 4.0
+        for i in 0..y.len() {
+            if i < left.len() {
+                left[i] += y[i] * ang.cos()
+                right[i] += y[i] * ang.sin()
+            }
+        }
+        k += 1u64
+    }
+    Sound { channels: [left.clone(), right.clone()] }
+}
+
+/// HOH: a push of breath, then a short falling OH from the belly. Events are (seconds, pitch, force).
+pub fn throat_grunts(length: f64, events: Vec<(f64, f64, f64)>, men_: Vec<ThroatWho>, mut bank_cache: Map<str, Map<str, ThroatEntry>>, seed: u64 = 5, dir: str = "") -> Sound needs { std.sys.Fs, std.sys.Process } {
+    let voices = if dir != "" { dir.clone() } else { voices_dir() }
+    let frames = (length * RATE.to_f64()).to_u64()
+    let right: Vec<f64> = Vec.filled(frames, 0.0)
+    let left: Vec<f64> = right.clone()
+    let meter = numbers.Rng.from_seed(seed)
+    for w in men_.clone() {
+        let pan_draw = meter.uniform(-0.9, 0.9)
+        let late = meter.normal(0.0, 0.022).abs()
+        let pan = if w.has_pan { w.pan } else { pan_draw }
+        let y: Vec<f64> = Vec.filled(frames, 0.0)
+        let line: Vec<ThroatNote> = []
+        for (t, p, v) in events.clone() {
+            let d = meter.uniform(0.8, 1.25)
+            line.push(ThroatNote { start: t + 0.03, len: 0.09 * d, pitch: p, vel: v, open: 1.15 })
+            line.push(ThroatNote { start: t + 0.03 + 0.09 * d, len: 0.1 * d, pitch: p - 2.5, vel: v * 0.75, open: 1.0 })
+            line.push(ThroatNote { start: t + 0.03 + 0.19 * d, len: 0.09 * d, pitch: p - 7.0, vel: v * 0.3, open: 0.8 })
+            let nn = (0.13 * RATE.to_f64()).to_u64()
+            let noise = meter.normal_n(0.0, 1.0, nn)
+            let centre = meter.uniform(520.0, 760.0)
+            let plan = numbers.FftPlan.new(nn)
+            let spec = plan.rfft(noise.clone())
+            let freqs = numbers.rfftfreq(nn, 1.0 / RATE.to_f64())
+            for kk in 0..spec.len() {
+                let f = if freqs[kk] > 1.0 { freqs[kk] } else { 1.0 }
+                let ratio = (f / centre).log2() / 0.75
+                let g = (-0.5 * ratio * ratio).exp()
+                spec[kk].re *= g
+                spec[kk].im *= g
+            }
+            let breath = plan.irfft(spec.clone())
+            let sd = numbers.standard_deviation(breath.clone())
+            let at = ((t + late - 0.02) * RATE.to_f64()).to_u64()
+            for i in 0..nn {
+                if at + i < y.len() && i < breath.len() {
+                    let u = i.to_f64() / RATE.to_f64()
+                    let env = std.f64.sin(std.f64.PI * std.num.min<f64>(1.0, u / 0.12))
+                    y[at + i] += breath[i] / sd * 0.05 * v * std.f64.pow(env.abs(), 1.5) * (if env < 0.0 { -1.0 } else { 1.0 })
+                }
+            }
+        }
+        let bank = throat_bank(w.man.clone(), voices.clone(), mut bank_cache)
+        let size = if w.has_size { w.size } else { 0.9 }
+        let voiced = throat_voice(length, w.man.clone(), line.clone(), mut meter, bank.clone(), size, w.cents, late, w.growl, w.oct, w.gain, 0.0, 0.03, 0.07, 8.0)
+        for i in 0..y.len() {
+            y[i] += voiced[i]
+        }
+        let ang = (numbers.clip_value(pan, -1.0, 1.0) + 1.0) * std.f64.PI / 4.0
+        for i in 0..y.len() {
+            left[i] += y[i] * ang.cos()
+            right[i] += y[i] * ang.sin()
+        }
+    }
+    Sound { channels: [left.clone(), right.clone()] }
+}
+
+/// A torn throat: the same voices pushed too hard, then the fizz and the sub taken off.
+pub fn throat_dirt(s: Sound, k: f64 = 5.0, top: f64 = 2600.0) -> Sound {
+    let peak: f64 = 0.0
+    for ch in s.channels.clone() {
+        for v in ch.clone() {
+            if v.abs() > peak { peak = v.abs() }
+        }
+    }
+    if peak <= 0.0 { return s.clone() }
+    let centre = std.f64.tanh(0.3)
+    let (l0, r0) = sound_pair(s.clone())
+    let channels_in: Vec<Vec<f64>> = [l0.clone(), r0.clone()]
+    let out: Vec<Vec<f64>> = []
+    let n = if channels_in.len() > 0u64 { channels_in[0].len() } else { 0u64 }
+    if n == 0u64 { return s.clone() }
+    let plan = numbers.FftPlan.new(n)
+    let freqs = numbers.rfftfreq(n, 1.0 / RATE.to_f64())
+    let gains: Vec<f64> = []
+    for f in freqs.clone() {
+        gains.push(1.0 / (1.0 + std.f64.pow(f / top, 4.0)) * (1.0 - (-std.f64.pow(f / 60.0, 2.0)).exp()))
+    }
+    for ch in channels_in.clone() {
+        let pushed: Vec<f64> = []
+        for v in ch.clone() {
+            pushed.push(std.f64.tanh(k * (v / peak) + 0.3) - centre)
+        }
+        let spec = plan.rfft(pushed.clone())
+        for kk in 0..spec.len() {
+            spec[kk].re *= gains[kk]
+            spec[kk].im *= gains[kk]
+        }
+        out.push(plan.irfft(spec.clone()))
+    }
+    Sound { channels: out.clone() }
+}

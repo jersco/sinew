@@ -1,0 +1,489 @@
+/// The playing half of song.py, calling the workspace players directly instead of the programs
+/// the Python shelled out to: the piano through `engine` (as sinew_cli's render does), held and
+/// struck bodies and the stock instruments through `capture` (as capture_cli's tune and stock
+/// do), and bow, brass, drum and sung lines through `players.Ensemble` (as the players' ens
+/// program did). Notes here are in seconds. The numbers written for a player are rounded as the
+/// Python rounded them into its text and JSON files, so the same sound comes out.
+namespace sinew_compose
+
+/// Hertz of a MIDI pitch number.
+pub fn hz_of(pitch: i64) -> f64 {
+    440.0 * std.f64.pow(2.0, (pitch.to_f64() - 69.0) / 12.0)
+}
+
+fn f64s_from(values: Vec<f32>) -> Vec<f64> {
+    let out: Vec<f64> = Vec.with_capacity(values.len())
+    for v in values.clone() {
+        out.push(v.to_f64())
+    }
+    out
+}
+
+fn capture_sound(st: capture.Stereo) -> Sound {
+    let l: Vec<f64> = []
+    for v in st.left.clone() {
+        l.push(v.to_f64())
+    }
+    let r: Vec<f64> = []
+    for v in st.right.clone() {
+        r.push(v.to_f64())
+    }
+    sound_stereo(l, r)
+}
+
+fn engine_sound(st: engine.Stereo) -> Sound {
+    let l: Vec<f64> = []
+    for v in st.left.clone() {
+        l.push(v.to_f64())
+    }
+    let r: Vec<f64> = []
+    for v in st.right.clone() {
+        r.push(v.to_f64())
+    }
+    Sound { channels: [l, r] }
+}
+
+/// The piano, as one score voice rendered by the engine: felt and pedal controls, the notes
+/// rounded to four places in time and three in force, sorted.
+pub fn piano_sound(notes: Vec<Note>, felt: f64, pedal: f64, seed: i64 = 3) -> Sound needs { std.sys.Stdio } {
+    if notes.len() == 0u64 { return Sound { channels: [[], []] } }
+    let end: f64 = 0.0
+    for n in notes.clone() {
+        if n.start + n.len > end { end = n.start + n.len }
+    }
+    let bars = ((end / 4.0).floor().to_i64()) + 2
+    let body = "{\"title\": \"x\", \"subtitle\": \"\", \"seed\": $seed, \"room\": {\"size\": 0.3, \"damp\": 0.5, \"wet\": 0.0}, \"scenes\": [{\"name\": \"a\", \"about\": \"\", \"color\": \"8fa3c4\", \"bpm\": 60, \"beats_per_bar\": 4, \"bars\": $bars, \"parts\": [{\"instrument\": \"piano\", \"gain\": 1.0, \"pan\": 0, \"controls\": {\"felt\": [[0, ${pyv(felt)}]], \"pedal\": [[0, ${pyv(pedal)}]]}, \"notes\": ["
+    let first = true
+    for n in sorted_notes(notes.clone()) {
+        if !first { body.push(", ") }
+        first = false
+        body.push("[${pyf(pyr(n.start, 4i64))}, ${pyf(pyr(n.len, 4i64))}, ${n.pitch}, ${pyf(pyr(n.vel, 3i64))}]")
+    }
+    body.push("]}]}]}")
+    let score = engine.read(std.bytes.of_str(body.clone())) catch { e => {
+        std.sys.Stdio.eprintln("songwrite: piano score: ${e.message}")
+        return Sound { channels: [[], []] }
+    } }
+    engine_sound(engine.mix(score))
+}
+
+/// A captured body from its JSON file, or an unnamed body when it cannot be read.
+fn load_body(path: str) -> capture.Body needs { std.sys.Fs, std.sys.Stdio } {
+    let empty = capture.Body { name: "", kind: "", root: 0.0, source: "", licence: "", sure: 0.0f32, modes: [], noise: [], noise_dt: 0.0 }
+    let text = std.sys.Fs.read_text(path.clone()) catch { _ => {
+        std.sys.Stdio.eprintln("songwrite: cannot read body '$path'")
+        return empty
+    } }
+    let body = capture.Body.from_json(text.clone()) catch { e => {
+        std.sys.Stdio.eprintln("songwrite: body '$path': ${e.format()}")
+        return empty
+    } }
+    let probs = capture.body_problems(body.clone())
+    if probs.len() > 0u64 {
+        std.sys.Stdio.eprintln("songwrite: body '$path' is not usable: ${probs[0]}")
+        return empty
+    }
+    body
+}
+
+/// Change flags for a body, as capture_cli's tune takes them: pairs like --size 0.9 or --attack 0.2.
+fn parse_change(flags: Vec<str>) -> capture.Change {
+    let c = capture.Change.plain()
+    let i: u64 = 0
+    while i + 1u64 < flags.len() {
+        let name = flags[i].clone()
+        let v = std.num.parse_f64(flags[i + 1u64].clone()) catch { _ => 0.0 }
+        if name == "--size" { c.size = v.to_f32() }
+        if name == "--material" { c.material = v.to_f32() }
+        if name == "--hardness" { c.hardness = v.to_f32() }
+        if name == "--place" { c.place = v.to_f32() }
+        if name == "--tension" { c.tension = v.to_f32() }
+        if name == "--drive" { c.drive = v.to_f32() }
+        if name == "--attack" { c.attack = v.to_f32() }
+        if name == "--release" { c.release = v.to_f32() }
+        if name == "--legato" { c.legato = v > 0.5 }
+        if name == "--vibrato" { c.vibrato = v.to_f32() }
+        if name == "--vibrato-hz" { c.vibrato_hz = v.to_f32() }
+        i += 2u64
+    }
+    c
+}
+
+/// A bowed or blown line from a captured body, joined as song.py joined it: each note played long
+/// on the body, the first `skip` seconds of its slow swell cut, and a soft start, a gentle belly
+/// and a release put on, neighbours crossing over as under one bow. Returns the mono line.
+pub fn held_sound(notes_in: Vec<Note>, body_path: str, flags: Vec<str> = [], skip: f64 = 1.0, attack: f64 = 0.09, release: f64 = 0.14, swell: f64 = 0.12) -> Vec<f64> needs { std.sys.Fs, std.sys.Stdio } {
+    let notes = sorted_notes(notes_in.clone())
+    if notes.len() == 0u64 { return [] }
+    let body = load_body(body_path.clone())
+    if body.name.is_empty() { return Vec.filled(((notes[notes.len() - 1u64].start + notes[notes.len() - 1u64].len + release + 0.2) * RATE.to_f64()).to_u64(), 0.0) }
+    let event_notes: Vec<capture.NoteEv> = []
+    let at_times: Vec<f64> = []
+    let t: f64 = 0.05
+    for n in notes.clone() {
+        at_times.push(t)
+        event_notes.push(capture.NoteEv { at: pyr(t, 4i64), dur: pyr(skip + n.len + release + 0.1, 4i64), midi: n.pitch.to_f32(), vel: pyr(n.vel, 3i64).to_f32() })
+        t += skip + n.len + release + 0.3
+    }
+    let played = capture.tune(body, event_notes.clone(), parse_change(flags.clone()))
+    let mono = sound_mono_mean(Sound { channels: [f64s_from(played.left.clone()), f64s_from(played.right.clone())] })
+    let last_end = notes[notes.len() - 1u64].start + notes[notes.len() - 1u64].len
+    let out: Vec<f64> = Vec.filled(((last_end + release + 0.2) * RATE.to_f64()).to_u64(), 0.0)
+    let before: f64 = -9.0
+    for idx in 0..notes.len() {
+        let n = notes[idx]
+        let q = at_times[idx]
+        let joined = n.start - before < 0.12
+        before = n.start + n.len
+        let k = attack * (if joined { 0.6 } else { 1.25 })
+        let count = ((n.len + release) * RATE.to_f64()).to_u64()
+        let from = ((q + skip) * RATE.to_f64()).to_u64()
+        if from >= mono.len() { count = 0u64 }
+        if from + count > mono.len() { count = mono.len() - from }
+        let into = (n.start * RATE.to_f64()).to_u64()
+        for j in 0..count {
+            let u = j.to_f64() / RATE.to_f64()
+            let rise = numbers.clip_value(u / k, 0.0, 1.0)
+            let fall = numbers.clip_value((u - n.len) / release, 0.0, 1.0)
+            let belly = numbers.clip_value(u / n.len, 0.0, 1.0)
+            let env = std.f64.sin(std.f64.PI / 2.0 * rise).pow(2.0) * std.f64.cos(std.f64.PI / 2.0 * fall).pow(2.0) * (1.0 - swell + swell * std.f64.sin(std.f64.PI * belly))
+            if into + j < out.len() {
+                out[into + j] += mono[from + j] * env
+            }
+        }
+    }
+    out
+}
+
+/// Struck notes on a captured body: the body played at the notes (times rounded as the Python
+/// wrote them), as a stereo sound.
+pub fn struck_sound(notes_in: Vec<Note>, body_path: str, flags: Vec<str> = []) -> Sound needs { std.sys.Fs, std.sys.Stdio } {
+    let notes = sorted_notes(notes_in.clone())
+    let body = load_body(body_path.clone())
+    if body.name.is_empty() || notes.len() == 0u64 { return Sound { channels: [[], []] } }
+    let events: Vec<capture.NoteEv> = []
+    for n in notes.clone() {
+        events.push(capture.NoteEv { at: pyr(n.start, 4i64), dur: pyr(n.len, 4i64), midi: n.pitch.to_f32(), vel: pyr(n.vel, 3i64).to_f32() })
+    }
+    capture_sound(capture.tune(body, events.clone(), parse_change(flags.clone())))
+}
+
+/// A stock instrument of the capture players (lute, recorder, dulcimer, hurdygurdy, shawm, bells,
+/// cello, greatbell, growl) playing notes in seconds, with its two controls and a seed.
+pub fn stock_sound(name: str, notes_in: Vec<Note>, c0: f64, c1: f64, seed: u64 = 5) -> Sound {
+    let inst = stock_number(name.clone())
+    if inst < 0i64 { return Sound { channels: [[], []] } }
+    let events: Vec<capture.StockNote> = []
+    for n in sorted_notes(notes_in.clone()) {
+        events.push(capture.StockNote { at: pyr(n.start, 4i64), dur: pyr(n.len, 4i64), midi: n.pitch.to_f32(), vel: pyr(n.vel, 3i64).to_f32() })
+    }
+    let controls = capture.StockControls { c0: c0.to_f32(), c1: c1.to_f32() }
+    let frames = capture.stock_frames(inst.to_u64(), events.clone(), controls)
+    let left: Vec<f32> = Vec.filled(frames, 0.0)
+    let right: Vec<f32> = Vec.filled(frames, 0.0)
+    capture.stock_render(inst.to_u64(), events.clone(), controls, seed, mut left, mut right)
+    capture_sound(capture.Stereo { left: left.clone(), right: right.clone() })
+}
+
+fn stock_number(name: str) -> i64 {
+    match name.clone() {
+        "lute" => 12,
+        "recorder" => 13,
+        "dulcimer" => 14,
+        "hurdygurdy" => 15,
+        "hurdy" => 15,
+        "shawm" => 16,
+        "bells" => 17,
+        "cello" => 20,
+        "greatbell" => 21,
+        "great_bell" => 21,
+        "growl" => 22,
+        _ => {
+            let v = std.num.parse_i64(name.clone()) catch { _ => return -1i64 }
+            if (v >= 12i64 && v <= 17i64) || (v >= 20i64 && v <= 22i64) { v } else { -1i64 }
+        }
+    }
+}
+
+/// A vowel letter to the players' vowel: a, e, i, o, and u (oo) for the rest.
+pub fn vowel_of(s: str) -> audio.Vowel {
+    match s.clone() {
+        "a" => .A,
+        "e" => .E,
+        "i" => .I,
+        "o" => .O,
+        _ => .U,
+    }
+}
+
+/// A voice part letter (S A T B) to the players' part.
+pub fn part_of(s: str) -> audio.VoicePart {
+    match s.clone() {
+        "S" => .Soprano,
+        "A" => .Alto,
+        "T" => .Tenor,
+        _ => .Bass,
+    }
+}
+
+/// The players' ensemble track as a stereo sound.
+fn ensemble_sound(e: players.Ensemble) -> Sound {
+    let samples = e.track.samples.clone()
+    let frames = samples.len() / 2u64
+    let left: Vec<f64> = Vec.with_capacity(frames)
+    let right: Vec<f64> = Vec.with_capacity(frames)
+    for i in 0..frames {
+        left.push(samples[2u64 * i].to_f64())
+        right.push(samples[2u64 * i + 1u64].to_f64())
+    }
+    Sound { channels: [left, right] }
+}
+
+/// One swell of the ensemble players from a note in seconds, rounded as the Python rounded it
+/// into the ens text: the crest `attack` into the note (at most half its length), the hold to the
+/// note's end, and the release after it. `pan` may spread by pitch around the middle pitch.
+fn ens_swell(n: Note, attack: f64, release: f64, pan: f64, spread: f64, mid: f64) -> players.Swell {
+    let k = if attack < n.len * 0.5 { attack } else { n.len * 0.5 }
+    let hold_end = n.start + std.num.max<f64>(n.len, k + 0.01)
+    players.Swell {
+        start_s: pyr(n.start, 4i64),
+        crest_s: pyr(n.start + k, 4i64),
+        hold_s: pyr(hold_end, 4i64),
+        end_s: pyr(n.start + n.len + release, 4i64),
+        hz: pyr(hz_of(n.pitch), 4i64),
+        level_db: pyr(-20.0 + 24.0 * (n.vel - 0.6), 2i64).to_f32(),
+        pan: pyr(numbers.clip_value(pan + spread * (n.pitch.to_f64() - mid) / 12.0, -1.0, 1.0), 2i64).to_f32(),
+        slide_st: 0.0,
+        c0: 0.0,
+        c1: 0.0,
+        c2: 0.0,
+    }
+}
+
+/// The ensemble players (bow, sing, brass, drum) playing notes in seconds on one track.
+pub fn ens_sound(kind: str, notes_in: Vec<Note>, attack: f64, release: f64, pan: f64, spread: f64, arg0: f64, arg1: f64, vowel_from: str, vowel_to: str) -> Sound {
+    let notes = sorted_notes(notes_in.clone())
+    if notes.len() == 0u64 { return Sound { channels: [[], []] } }
+    let pitches: Vec<f64> = []
+    let longest_end: f64 = 0.0
+    for n in notes.clone() {
+        pitches.push(n.pitch.to_f64())
+        if n.start + n.len > longest_end { longest_end = n.start + n.len }
+    }
+    let mid = numbers.mean(pitches.clone())
+    let duration = longest_end + release + 1.0
+    let e = players.Ensemble.new((duration * 1.0e9).to_u64())
+    for n in notes.clone() {
+        let swell = ens_swell(n, attack, release, pan, spread, mid)
+        if kind == "bow" {
+            e.bow_pair(swell)
+        } else if kind == "sing" {
+            swell.c1 = 0.3f32
+            e.sing(swell, vowel_of(vowel_from.clone()), vowel_of(vowel_to.clone()))
+        } else if kind == "brass" {
+            e.brass(swell, arg0.to_f32(), arg1.to_f32())
+        } else if kind == "drum" {
+            e.drum(swell.start_s, swell.hz.to_f32(), (swell.end_s - swell.start_s).to_f32(), swell.level_db, 0u64)
+        } else if kind == "bronze" {
+            e.bronze(swell)
+        }
+    }
+    ensemble_sound(e)
+}
+
+/// Bowed notes in seconds, by the two players these songs were written for.
+pub fn ens_bow(notes: Vec<Note>, attack: f64, release: f64, pan: f64 = 0.0, spread: f64 = 0.0) -> Sound {
+    ens_sound("bow", notes, attack, release, pan, spread, 0.25, 0.5, "", "")
+}
+
+/// Brass notes in seconds at an interval in semitones and a grit.
+pub fn ens_brass(notes: Vec<Note>, attack: f64, release: f64, interval: f32, grit: f32, pan: f64 = 0.0, spread: f64 = 0.0) -> Sound {
+    ens_sound("brass", notes, attack, release, pan, spread, interval.to_f64(), grit.to_f64(), "", "")
+}
+
+/// Sung notes in seconds, from one vowel to another.
+pub fn ens_sing(notes: Vec<Note>, attack: f64, release: f64, vowel_from: str, vowel_to: str, pan: f64 = 0.0, spread: f64 = 0.0) -> Sound {
+    ens_sound("sing", notes, attack, release, pan, spread, 0.0, 0.3, vowel_from.clone(), vowel_to.clone())
+}
+
+/// Drum hits in seconds.
+pub fn ens_drum(notes: Vec<Note>, pan: f64 = 0.0, spread: f64 = 0.0) -> Sound {
+    ens_sound("drum", notes, 0.25, 0.35, pan, spread, 0.0, 0.0, "", "")
+}
+
+/// How a choir section is sung: its singers, breath, attack and release, the leader's lead in dB
+/// over the others, and the wander of pitch, timing and brightness from singer to singer.
+pub struct ChoirOptions {
+    pub count: u64 = 7
+    pub attack: f64 = 0.28
+    pub release: f64 = 0.55
+    pub seed: u64 = 1
+    pub width: f64 = 0.8
+    pub breath: f64 = 0.27
+    pub bright: f64 = 0.6
+    pub lead_db: f64 = 11.0
+    pub vib_lo: f64 = 16.0
+    pub vib_hi: f64 = 34.0
+    pub cents: f64 = 11.0
+}
+
+/// The dB to add at each pitch so a line stays level (a note on the vowel's own resonance jumps
+/// out, and a singer would not let it): each new pitch is sung alone on the part and vowel at
+/// -20 dB and measured where it stands. `cache` keeps the measures between sections of a song,
+/// keyed by part, vowel and pitch.
+pub fn even_levels(part: str, vowel: str, pitches: Vec<i64>, bright: f64, mut cache: Map<str, f64>) -> Map<i64, f64> {
+    let distinct: Vec<i64> = []
+    for p in pitches.clone() {
+        if !distinct.contains(p) { distinct.push(p) }
+    }
+    distinct.sort()
+    let fresh: Vec<i64> = []
+    for p in distinct.clone() {
+        let key = "$part|$vowel|$p"
+        if cache.lookup(key.clone()).is_none() { fresh.push(p) }
+    }
+    if fresh.len() > 0u64 {
+        let e = players.Ensemble.new(((fresh.len().to_f64() * 1.2 + 1.0) * 1.0e9).to_u64())
+        let idx: u64 = 0
+        for p in fresh.clone() {
+            let who = players.Singer {
+                part: part_of(part.clone()),
+                vowel: vowel_of(vowel.clone()),
+                to: vowel_of(vowel.clone()),
+                pan: 0.0f32,
+                seed: (900i64 + p).to_u64(),
+                cents: 0.0,
+                breath: 0.27f32,
+                bright: bright.to_f32(),
+                vib_hz: 5.2f32,
+                vib_cents: 14.0f32,
+                attack_s: 0.1,
+                release_s: 0.1,
+            }
+            let sung: Vec<players.Sung> = [players.Sung { at: pyr(idx.to_f64() * 1.2 + 0.05, 3i64), hz: pyr(hz_of(p), 3i64), level_db: -20.0f32 }]
+            e.sing_line(who, sung, pyr(idx.to_f64() * 1.2 + 1.05, 3i64))
+            idx += 1u64
+        }
+        let mono = sound_mono_mean(ensemble_sound(e))
+        let i: u64 = 0
+        for p in fresh.clone() {
+            let from = ((i.to_f64() * 1.2 + 0.3) * RATE.to_f64()).to_u64()
+            let to = ((i.to_f64() * 1.2 + 0.95) * RATE.to_f64()).to_u64()
+            let energy: f64 = 0.0
+            let at = from
+            while at < to && at < mono.len() {
+                energy += mono[at] * mono[at]
+                at += 1u64
+            }
+            let count = (to - from).to_f64()
+            let rms = if count > 0.0 { (energy / count).sqrt() } else { 0.0 }
+            let db = 20.0 * rms.log10()
+            cache.insert("$part|$vowel|$p".clone(), db)
+            i += 1u64
+        }
+    }
+    let out: Map<i64, f64> = Map.new<i64, f64>()
+    for p in distinct.clone() {
+        let db = cache.lookup("$part|$vowel|$p".clone()).unwrap_or(-41.0)
+        out.insert(p, numbers.clip_value(-41.0 - db, -14.0, 14.0))
+    }
+    out
+}
+
+/// A singer of a choir section, with the wander drawn for it.
+@derive(Copy)
+struct SingerDraw {
+    cents: f64
+    pan: f64
+    gain_db: f64
+    vib_hz: f64
+    vib_cents: f64
+    seed: i64
+    late: f64
+    bright: f64
+}
+
+/// A section (one of S A T B) sung by `count` singers: each carries every phrase on one breath,
+/// gliding from note to note. One singer leads from the middle, over the others, who stand to the
+/// sides with their own pitch, vibrato and timing, as song.py's choir did. A rest over 0.12 s is
+/// a new breath.
+pub fn choir_sound(part: str, notes_in: Vec<Note>, vowels: (str, str), o: ChoirOptions) -> Sound {
+    let notes = sorted_notes(notes_in.clone())
+    if notes.len() == 0u64 { return Sound { channels: [[], []] } }
+    let meter = numbers.Rng.from_seed(o.seed * 97u64 + part.byte(0u64).to_u64())
+    let phrases: Vec<Vec<Note>> = []
+    let phrase: Vec<Note> = []
+    let end: f64 = -9.0
+    for n in notes.clone() {
+        if n.start - end > 0.12 {
+            if phrase.len() > 0u64 { phrases.push(phrase.clone()) }
+            phrase.clear()
+        }
+        phrase.push(n)
+        end = n.start + n.len
+    }
+    if phrase.len() > 0u64 { phrases.push(phrase.clone()) }
+    let last_end = end
+    let singers: Vec<SingerDraw> = []
+    if o.count > 0u64 {
+        let cents_values: Vec<f64> = if o.count > 1u64 { numbers.linspace(-o.cents, o.cents, o.count - 1u64) } else { [] }
+        let spread_cents: Vec<f64> = if o.count > 1u64 { meter.permutation_values(cents_values.clone()) } else { [] }
+        let spread_pans: Vec<f64> = if o.count > 1u64 { numbers.linspace(-o.width, o.width, o.count - 1u64) } else { [] }
+        for i in 0..o.count {
+            let cents = if i == 0u64 { 0.0 } else { spread_cents[i - 1u64] }
+            let pan = if i == 0u64 { 0.0 } else { spread_pans[i - 1u64] }
+            let gain = if i == 0u64 { 0.0 } else { -o.lead_db }
+            let vib_hz = meter.uniform(4.7, 6.0)
+            let vib_cents = if i == 0u64 { o.vib_lo } else { meter.uniform(o.vib_lo, o.vib_hi) }
+            let seed = meter.integers(1i64, 1073741824i64)
+            let late = if i == 0u64 { 0.0 } else { meter.normal(0.0, 0.016).abs() }
+            let bright = o.bright + meter.uniform(-0.07, 0.07)
+            singers.push(SingerDraw { cents, pan, gain_db: gain, vib_hz, vib_cents, seed, late, bright })
+        }
+    }
+    let cache: Map<str, f64> = Map.new<str, f64>()
+    let pitch_list: Vec<i64> = []
+    for n in notes.clone() {
+        pitch_list.push(n.pitch)
+    }
+    let levels = even_levels(part.clone(), vowels.0.clone(), pitch_list.clone(), o.bright, mut cache)
+    let e = players.Ensemble.new(((last_end + o.release + 1.0) * 1.0e9).to_u64())
+    for g in phrases.clone() {
+        if g.len() == 0u64 { continue }
+        for w in singers.clone() {
+            let times: Vec<f64> = []
+            let row: u64 = 0
+            for n in g.clone() {
+                let jitter = if row > 0u64 { meter.normal(0.0, 0.010) } else { 0.0 }
+                let t = n.start + w.late + jitter
+                times.push(if t > 0.0 { t } else { 0.0 })
+                row += 1u64
+            }
+            let phrase_end = g[g.len() - 1u64].start + g[g.len() - 1u64].len + meter.normal(0.0, 0.03)
+            let sung: Vec<players.Sung> = []
+            let j: u64 = 0
+            for n in g.clone() {
+                let ev = levels.lookup(n.pitch).unwrap_or(0.0)
+                sung.push(players.Sung { at: pyr(times[j], 4i64), hz: pyr(hz_of(n.pitch), 3i64), level_db: pyr(-20.0 + 24.0 * (n.vel - 0.6) + w.gain_db + ev, 2i64).to_f32() })
+                j += 1u64
+            }
+            let end_s = pyr(std.num.max<f64>(phrase_end, times[times.len() - 1u64] + 0.1), 4i64)
+            let who = players.Singer {
+                part: part_of(part.clone()),
+                vowel: vowel_of(vowels.0.clone()),
+                to: vowel_of(vowels.1.clone()),
+                pan: pyr(w.pan, 2i64).to_f32(),
+                seed: (w.seed + (g[0].start * 1000.0).to_i64()).to_u64(),
+                cents: pyr(w.cents, 1i64),
+                breath: o.breath.to_f32(),
+                bright: pyr(w.bright, 2i64).to_f32(),
+                vib_hz: pyr(w.vib_hz, 2i64).to_f32(),
+                vib_cents: pyr(w.vib_cents, 1i64).to_f32(),
+                attack_s: o.attack,
+                release_s: o.release,
+            }
+            e.sing_line(who, sung.clone(), end_s)
+        }
+    }
+    ensemble_sound(e)
+}

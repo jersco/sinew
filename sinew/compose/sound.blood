@@ -1,0 +1,497 @@
+/// The sound half of song.py: beats to seconds on a drifting clock, WAV in and out exactly as
+/// `load`/`save` did them, the stone hall, the loudness of a part, and the mix that puts every
+/// part at its loudness, place and room send, shelves the top, trims the tail and fades it out.
+/// Audio here is a `Sound`: one or more channels of f64 samples at 48 kHz, a mono sound having
+/// one channel and a stereo sound two. Beats in, seconds out; a note is (beat, beats, midi, vel).
+namespace sinew_compose
+
+/// The sample rate everything is rendered at.
+pub const RATE: u64 = 48000
+
+/// Sound at 48 kHz as a list of channels (one for mono, two for stereo).
+pub struct Sound {
+    pub channels: Vec<Vec<f64>> = []
+}
+
+/// Frames (samples per channel) in a sound; the longest channel counts.
+pub fn sound_frames(s: Sound) -> u64 {
+    let n: u64 = 0
+    for ch in s.channels.clone() {
+        if ch.len() > n { n = ch.len() }
+    }
+    n
+}
+
+/// A silent sound of `frames` samples on `channels` channels.
+pub fn sound_silent(frames: u64, channels: u64) -> Sound {
+    let out: Vec<Vec<f64>> = []
+    for _ in 0..channels {
+        out.push(Vec.filled(frames, 0.0))
+    }
+    Sound { channels: out }
+}
+
+/// One mono channel as a sound.
+pub fn sound_mono(x: Vec<f64>) -> Sound {
+    Sound { channels: [x.clone()] }
+}
+
+/// Two channels as a stereo sound.
+pub fn sound_stereo(left: Vec<f64>, right: Vec<f64>) -> Sound {
+    Sound { channels: [left.clone(), right.clone()] }
+}
+
+/// The mean of the channels, sample by sample (the mono a stereo part is measured by).
+pub fn sound_mono_mean(s: Sound) -> Vec<f64> {
+    if s.channels.len() == 0u64 { return [] }
+    if s.channels.len() == 1u64 { return s.channels[0].clone() }
+    let n = sound_frames(s.clone())
+    let out: Vec<f64> = Vec.filled(n, 0.0)
+    for ch in s.channels.clone() {
+        for i in 0..ch.len() {
+            out[i] += ch[i]
+        }
+    }
+    let scale = 1.0 / s.channels.len().to_f64()
+    for v in mut out {
+        v *= scale
+    }
+    out
+}
+
+/// The left and right channels: a mono sound plays to both, a silent sound to neither.
+pub fn sound_pair(s: Sound) -> (Vec<f64>, Vec<f64>) {
+    if s.channels.len() == 0u64 { return ([], []) }
+    if s.channels.len() == 1u64 { return (s.channels[0].clone(), s.channels[0].clone()) }
+    (s.channels[0].clone(), s.channels[1].clone())
+}
+
+/// Read a WAV file as a sound, as song.py's `load` did (no resampling).
+pub fn load_sound(path: str) -> Sound needs { std.sys.Fs, std.sys.Stdio } {
+    let bytes = std.sys.Fs.read(path.clone()) catch { _ => {
+        std.sys.Stdio.eprintln("songwrite: cannot read $path")
+        return Sound { channels: [] }
+    } }
+    let ch = numbers.wav_load(bytes) catch { numbers.WavError.Fail { text } => {
+        std.sys.Stdio.eprintln("songwrite: $path: $text")
+        return Sound { channels: [] }
+    } }
+    Sound { channels: ch }
+}
+
+/// Write a sound as a 16-bit stereo WAV at 48 kHz, as song.py's `save` did.
+pub fn save_sound(path: str, s: Sound) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    let (left, right) = sound_pair(s.clone())
+    let bytes = numbers.wav_save([left, right], RATE)
+    std.sys.Fs.write(path.clone(), bytes) catch { _ => {
+        std.sys.Stdio.eprintln("songwrite: cannot write $path")
+        return false
+    } }
+    true
+}
+
+/// A beat-to-second curve: the grid of beats and the second at each.
+pub struct BeatClock {
+    pub beats: Vec<f64> = []
+    pub secs: Vec<f64> = []
+    pub lilt: bool = false
+}
+
+/// The second at a beat on a curve (held flat past the ends, as np.interp does). A lilted
+/// clock first swings the beat inside its bar-beat: the first half stretched, the second eased.
+pub fn clock_at(clock: BeatClock, beat: f64) -> f64 {
+    let b = beat
+    if clock.lilt {
+        let whole = b.floor()
+        let frac = b - whole
+        let swung = if frac <= 0.5 { frac * 1.16 } else { 0.58 + (frac - 0.5) * 0.84 }
+        b = whole + swung
+    }
+    numbers.interp(b, clock.beats.clone(), clock.secs.clone())
+}
+
+fn clock_secs(beats: Vec<f64>, secs_per_beat: Vec<f64>) -> Vec<f64> {
+    // T[i] is the sum of the steps before i, with T[0] = 0, as the Python cumsum-then-drop-last.
+    let steps = numbers.cumsum(secs_per_beat.clone())
+    let out: Vec<f64> = Vec.with_capacity(beats.len())
+    for i in 0..beats.len() {
+        if i == 0u64 { out.push(0.0) } else { out.push(steps[i - 1u64]) }
+    }
+    out
+}
+
+/// The drifting clock of song.py: `slow` breaths stretch the beats they cover, and a sine drift
+/// runs through the whole piece. `bpm` is the base tempo; `drift` 0.012 unless said otherwise.
+pub fn beat_clock(bpm: f64, slow: Vec<(f64, f64, f64)>, drift: f64 = 0.012) -> BeatClock {
+    let beats = numbers.arange(0.0, 2000.0, 0.05)
+    let rates: Vec<f64> = Vec.with_capacity(beats.len())
+    for b in beats.clone() {
+        let r: f64 = 1.0
+        for sp in slow.clone() {
+            let (a, bb, k) = sp
+            if b >= a && b < bb {
+                r *= 1.0 + k * ((b - a) / (bb - a)).pow(1.5)
+            }
+        }
+        r *= 1.0 + drift * (b * 0.37).sin() + drift * 0.6 * (b * 0.91 + 1.0).sin()
+        rates.push(r)
+    }
+    let per_beat: Vec<f64> = []
+    for r in rates.clone() {
+        per_beat.push(r * 0.05 * 60.0 / bpm)
+    }
+    BeatClock { beats: beats.clone(), secs: clock_secs(beats, per_beat) }
+}
+
+/// A tempo map: bpm at each beat of `points`, straight between them, drifting a little.
+pub fn tempo_curve(points: Vec<(f64, f64)>, drift: f64 = 0.004) -> BeatClock {
+    let beats = numbers.arange(0.0, 3000.0, 0.05)
+    let xs: Vec<f64> = []
+    let ys: Vec<f64> = []
+    for p in points.clone() {
+        xs.push(p.0)
+        ys.push(p.1)
+    }
+    let rates: Vec<f64> = Vec.with_capacity(beats.len())
+    for b in beats.clone() {
+        let bpm = numbers.interp(b, xs.clone(), ys.clone())
+        rates.push(bpm * (1.0 + drift * (b * 0.37).sin()))
+    }
+    let per_beat: Vec<f64> = []
+    for r in rates.clone() {
+        per_beat.push(0.05 * 60.0 / r)
+    }
+    BeatClock { beats: beats.clone(), secs: clock_secs(beats, per_beat) }
+}
+
+/// Notes in beats to notes in seconds on a clock, each start nudged by the meter (`loose` seconds
+/// of normal scatter, drawn even when the scatter is 0, so the meter's march matches the Python).
+pub fn in_seconds(notes: Vec<Note>, clock: BeatClock, mut meter: numbers.Rng, loose: f64 = 0.007) -> Vec<Note> {
+    let out: Vec<Note> = []
+    for n in notes.clone() {
+        let at = clock_at(clock.clone(), n.start)
+        let nudged = at + meter.normal(0.0, loose)
+        out.push(Note { start: if nudged > 0.0 { nudged } else { 0.0 }, len: clock_at(clock.clone(), n.start + n.len) - at, pitch: n.pitch, vel: n.vel })
+    }
+    out
+}
+
+/// The loudness of the parts that sound: RMS in 0.1 s blocks, keeping blocks over a tenth of the
+/// loudest, then the RMS of those. A silent or empty sound measures 0.
+pub fn sound_level(mono: [f64]) -> f64 {
+    let block = RATE / 10u64
+    let count = mono.len() / block
+    if count == 0u64 { return 0.0 }
+    let levels: Vec<f64> = []
+    let peak: f64 = 0.0
+    for b in 0..count {
+        let base = b * block
+        let total: f64 = 0.0
+        for i in 0..block {
+            let v = mono[base + i]
+            total += v * v
+        }
+        let rms = (total / block.to_f64()).sqrt()
+        levels.push(rms)
+        if rms > peak { peak = rms }
+    }
+    if peak <= 0.0 { return 0.0 }
+    let kept: Vec<f64> = []
+    for e in levels.clone() {
+        if e > peak * 0.1 { kept.push(e) }
+    }
+    if kept.len() == 0u64 { return 0.0 }
+    let total: f64 = 0.0
+    for e in kept.clone() {
+        total += e * e
+    }
+    (total / kept.len().to_f64()).sqrt()
+}
+
+/// Full linear convolution by FFT, as song.py's fft_conv.
+pub fn fft_convolve(first: [f64], second: [f64]) -> Vec<f64> {
+    numbers.fft_convolve(first, second)
+}
+
+/// The stone hall: for each ear, four bands of filtered noise dying away (the top dies first),
+/// a few hard early echoes, all normalised to unit energy, after `pre` seconds of silence.
+pub fn hall(room_secs: f64 = 3.2, seed: u64 = 5, pre: f64 = 0.022) -> Vec<Vec<f64>> {
+    let n = (room_secs * 1.25 * RATE.to_f64()).to_u64()
+    let plan = numbers.FftPlan.new(n)
+    let freqs = numbers.rfftfreq(n, 1.0 / RATE.to_f64())
+    let meter = numbers.Rng.from_seed(seed)
+    let bands: Vec<(f64, f64, f64, f64)> = [(90.0, 300.0, 1.0, 0.7), (300.0, 1200.0, 0.95, 1.0), (1200.0, 3500.0, 0.6, 0.6), (3500.0, 9000.0, 0.3, 0.25)]
+    let out: Vec<Vec<f64>> = []
+    for _ch in 0..2u64 {
+        let h: Vec<f64> = Vec.filled(n, 0.0)
+        for (lo, hi, t60, amp) in bands.clone() {
+            let noise = meter.normal_n(0.0, 1.0, n)
+            let spec = plan.rfft(noise.clone())
+            let centre = (lo * hi).sqrt().ln()
+            let width = (hi / lo).ln() * 0.55
+            for k in 0..spec.len() {
+                let g = ((freqs[k] + 1.0).ln() - centre) / width
+                let f = (-0.5 * g * g).exp()
+                spec[k].re *= f
+                spec[k].im *= f
+            }
+            let b = plan.irfft(spec.clone())
+            let energy: f64 = 0.0
+            for v in b.clone() {
+                energy += v * v
+            }
+            let rms = (energy / n.to_f64()).sqrt()
+            if rms > 0.0 {
+                for i in 0..n {
+                    let t = i.to_f64() / RATE.to_f64()
+                    let die = (-6.9 * t / (room_secs * t60)).exp() * (1.0 - (-t / 0.02).exp())
+                    h[i] += b[i] / rms * die * amp
+                }
+            }
+        }
+        for _ in 0..9u64 {
+            let at = (meter.uniform(0.006, 0.06) * RATE.to_f64()).to_u64()
+            let sign = if meter.choice_index(2u64) == 0u64 { -1.0 } else { 1.0 }
+            let amp = meter.uniform(8.0, 20.0)
+            if at < n { h[at] += sign * amp }
+        }
+        let energy: f64 = 0.0
+        for v in h.clone() {
+            energy += v * v
+        }
+        let norm = energy.sqrt()
+        let channel: Vec<f64> = Vec.filled((pre * RATE.to_f64()).to_u64(), 0.0)
+        if norm > 0.0 {
+            for v in h.clone() {
+                channel.push(v / norm)
+            }
+        } else {
+            for v in h.clone() {
+                channel.push(v)
+            }
+        }
+        out.push(channel)
+    }
+    out
+}
+
+/// One part of a mix: its sound, its loudness in dB, its place (-1 left to 1 right) and how much
+/// of it is sent to the room (0 dry to 1 all wet; more for a bell near the room's ear).
+pub struct MixPart {
+    pub sound: Sound = Sound { channels: [] }
+    pub db: f64 = 0.0
+    pub pan: f64 = 0.0
+    pub send: f64 = 0.0
+}
+
+/// Mix the parts, write the WAV to `path`, and return the finished stereo sound. Every part is
+/// brought to its dB loudness by what sounds in it, panned at constant power, and sent to the
+/// hall; the sum gets the hall back at `wet`, a shelf of air on top, a tail trimmed 62 dB down
+/// and faded over its last half second, and is scaled to `peak`.
+pub fn mix_to(path: str, parts: Vec<MixPart>, wet: f64 = 0.3, room: f64 = 3.2, peak: f64 = 0.89, air: f64 = 3.5) -> Sound needs { std.sys.Fs, std.sys.Stdio } {
+    let longest: u64 = 0
+    for p in parts.clone() {
+        let n = sound_frames(p.sound.clone())
+        if n > longest { longest = n }
+    }
+    let total = longest + (room * RATE.to_f64()).to_u64()
+    let dry_l: Vec<f64> = Vec.filled(total, 0.0)
+    let dry_r: Vec<f64> = Vec.filled(total, 0.0)
+    let send_l: Vec<f64> = Vec.filled(total, 0.0)
+    let send_r: Vec<f64> = Vec.filled(total, 0.0)
+    for p in parts.clone() {
+        let (mono_l, mono_r) = sound_pair(p.sound.clone())
+        let mean = sound_mono_mean(p.sound.clone())
+        let lev = sound_level(mean.clone())
+        if lev <= 0.0 { continue }
+        let g = 10.0f64.pow(p.db / 20.0) / lev
+        let ang = (p.pan + 1.0) * std.f64.PI / 4.0
+        let gl = g * ang.cos() * 2.0f64.pow(0.5)
+        let gr = g * ang.sin() * 2.0f64.pow(0.5)
+        let n = mono_l.len()
+        for i in 0..n {
+            dry_l[i] += mono_l[i] * gl
+            dry_r[i] += mono_r[i] * gr
+            send_l[i] += mono_l[i] * gl * p.send
+            send_r[i] += mono_r[i] * gr * p.send
+        }
+    }
+    let room_ir = hall(room, 5u64, 0.022)
+    let wet_l_full = fft_convolve(send_l.clone(), room_ir[0].clone())
+    let wet_r_full = fft_convolve(send_r.clone(), room_ir[1].clone())
+    let left: Vec<f64> = Vec.filled(total, 0.0)
+    let right: Vec<f64> = Vec.filled(total, 0.0)
+    for i in 0..total {
+        let wl = if i < wet_l_full.len() { wet_l_full[i] } else { 0.0 }
+        let wr = if i < wet_r_full.len() { wet_r_full[i] } else { 0.0 }
+        left[i] = dry_l[i] + wl * wet
+        right[i] = dry_r[i] + wr * wet
+    }
+    // The shelf of air: a rising top, nothing under 12 Hz, by way of one FFT each way per ear.
+    let plan = numbers.FftPlan.new(total)
+    let freqs = numbers.rfftfreq(total, 1.0 / RATE.to_f64())
+    let gain_db = air
+    let shelf: Vec<f64> = Vec.with_capacity(freqs.len())
+    for f in freqs.clone() {
+        let top = 1.0 + (10.0f64.pow(gain_db / 20.0) - 1.0) / (1.0 + (1300.0 / if f > 1.0 { f } else { 1.0}).pow(2.0))
+        let gate = numbers.clip_value((f - 12.0) / 14.0, 0.0, 1.0)
+        shelf.push(top * gate)
+    }
+    let shelved: Vec<Vec<f64>> = []
+    for ch in [left.clone(), right.clone()] {
+        let spec = plan.rfft(ch.clone())
+        for k in 0..spec.len() {
+            spec[k].re *= shelf[k]
+            spec[k].im *= shelf[k]
+        }
+        shelved.push(plan.irfft(spec.clone()))
+    }
+    left.clear()
+    right.clear()
+    for v in shelved[0].clone() { left.push(v) }
+    for v in shelved[1].clone() { right.push(v) }
+    // Trim where the sound has died 62 dB below its loudest, then fade the last half second square.
+    let peak_all: f64 = 0.0
+    for i in 0..total {
+        let a = left[i].abs()
+        if a > peak_all { peak_all = a }
+        let b = right[i].abs()
+        if b > peak_all { peak_all = b }
+    }
+    let last = total
+    if peak_all > 0.0 {
+        let floor = peak_all * 10.0f64.pow(-62.0 / 20.0)
+        last = 0u64
+        for i in 0..total {
+            if left[i].abs() > floor || right[i].abs() > floor { last = i + 1u64 }
+        }
+        if last == 0u64 { last = total }
+    }
+    let fade = RATE / 2u64
+    if fade > last { fade = last }
+    if fade > 0u64 {
+        let start = last - fade
+        for j in 0..fade {
+            let u = if fade > 1u64 { 1.0 - j.to_f64() / (fade - 1u64).to_f64() } else { 1.0 }
+            let w = u * u
+            left[start + j] *= w
+            right[start + j] *= w
+        }
+    }
+    let top: f64 = 0.0
+    for i in 0..last {
+        let a = left[i].abs()
+        if a > top { top = a }
+        let b = right[i].abs()
+        if b > top { top = b }
+    }
+    let scale = if top > 0.0 { peak / top } else { 0.0 }
+    let out_l: Vec<f64> = []
+    let out_r: Vec<f64> = []
+    for i in 0..last {
+        out_l.push(left[i] * scale)
+        out_r.push(right[i] * scale)
+    }
+    let done = Sound { channels: [out_l, out_r] }
+    if path != "" {
+        save_sound(path.clone(), done.clone())
+    }
+    done
+}
+
+/// Distortion pushed hard and the fizz taken off the top is for the songs; this is the grind:
+/// the whole sound over its loudest sample, through a tanh with a bias, recentered.
+pub fn grind_sound(s: Sound, k: f64, bias: f64 = 0.25) -> Sound {
+    let peak: f64 = 0.0
+    for ch in s.channels.clone() {
+        for v in ch.clone() {
+            if v.abs() > peak { peak = v.abs() }
+        }
+    }
+    if peak <= 0.0 { return s.clone() }
+    let centre = std.f64.tanh(bias)
+    let out: Vec<Vec<f64>> = []
+    for ch in s.channels.clone() {
+        let changed: Vec<f64> = []
+        for v in ch.clone() {
+            changed.push(std.f64.tanh(k * (v / peak) + bias) - centre)
+        }
+        out.push(changed.clone())
+    }
+    Sound { channels: out }
+}
+
+/// `path` with its .wav ending replaced by `ending` (appended when there is none), as the songs
+/// named their -notes.json beside the sound.
+pub fn beside(path: str, ending: str) -> str {
+    if path.ends_with(".wav") {
+        "${path[0..path.len() - 4u64].clone()}$ending"
+    } else {
+        "$path$ending"
+    }
+}
+
+/// A band-passed mono signal by FFT at twice the length (as the reference sketches filtered):
+/// below `lo` and above `hi` rolled off at `order`, the centre kept.
+pub fn filt_mono(x: Vec<f64>, lo: f64, hi: f64, order: f64 = 2.0) -> Vec<f64> {
+    if x.len() == 0u64 { return x.clone() }
+    let n = 2u64 * x.len()
+    let plan = numbers.FftPlan.new(n)
+    let spec = plan.rfft(x.clone())
+    let freqs = numbers.rfftfreq(n, 1.0 / RATE.to_f64())
+    for k in 0..spec.len() {
+        let f = freqs[k]
+        let low = 1.0 / (1.0 + (lo / if f > 0.001 { f } else { 0.001 }).pow(2.0 * order)).sqrt()
+        let high = 1.0 / (1.0 + (f / hi).pow(2.0 * order)).sqrt()
+        spec[k].re *= low * high
+        spec[k].im *= low * high
+    }
+    let time = plan.irfft(spec.clone())
+    time.slice(0u64, x.len())
+}
+
+/// The sketch's dirt: a tanh pushed by `drive` with a bias, the subsonic rumble under 12 Hz taken out.
+pub fn dirt_mono(x: Vec<f64>, drive: f64, bias: f64 = 0.25) -> Vec<f64> {
+    let centre = std.f64.tanh(bias)
+    let pushed: Vec<f64> = []
+    for v in x.clone() {
+        pushed.push(std.f64.tanh(drive * v + bias) - centre)
+    }
+    let low = filt_mono(pushed.clone(), 1.0, 12.0, 1.0)
+    let out: Vec<f64> = []
+    for i in 0..pushed.len() {
+        out.push(pushed[i] - low[i])
+    }
+    out
+}
+
+/// Run a program with arguments, waiting for it: true when it ran and left 0. Used for ffmpeg
+/// (opus encoding), the one tool the songs still shell out to; everything else is Blood.
+pub fn run_program(program: str, args: Vec<str>) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command(program.clone())
+    for a in args.clone() {
+        std.sys.arg(mut cmd, a.clone())
+    }
+    let got = std.sys.Process.run(cmd) catch { _ => return false }
+    got.status is .Code(0)
+}
+
+/// Run a program and capture its stdout as raw bytes (ffmpeg decoding a flac to f32le, as the
+/// Python did), or an empty list when it cannot be run.
+pub fn run_bytes_program(program: str, args: Vec<str>) -> Vec<u8> needs { std.sys.Process } {
+    let cmd = std.sys.command(program.clone())
+    for a in args.clone() {
+        std.sys.arg(mut cmd, a.clone())
+    }
+    let got = std.sys.run_bytes(cmd, 0u64) catch { _ => return [] }
+    got.stdout.clone()
+}
+
+/// Beat events (beat, force) at their seconds on a clock.
+pub fn at_events(clock: BeatClock, beats: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    for (b, v) in beats.clone() {
+        out.push((clock_at(clock.clone(), b), v))
+    }
+    out
+}

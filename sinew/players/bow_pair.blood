@@ -1,0 +1,139 @@
+/// The first bow of the songs in compose/: two players and a dark felt, as Bloodshot has them (MIT,
+/// see LICENSE). `Ensemble.bow` grew into five brighter players; songs written before that keep this one.
+namespace players
+
+@derive(Copy)
+priv struct PairChairSpec { chair: f64, count: u64, sr: u32 }
+
+priv fn pair_chair(mut out_lr: Vec<f32>, mut bus: audio.sfx.Track, n: Swell, spec: PairChairSpec) {
+    let chair = spec.chair
+    let count = spec.count
+    let srf = spec.sr.to_f64()
+    let sr32 = spec.sr.to_f32()
+    let osc_scale = 48000.0 / srf
+    let (air_f, wood_f, bridge_f, cents) = bow_body_params(n.hz)
+    let air_hz = air_f.to_f32()
+    let wood_hz = wood_f.to_f32()
+    let bridge_hz = bridge_f.to_f32()
+
+    let salt = 1.131 * n.hz + 3.77 * n.start_s + chair
+    let phi = 0.5 + 0.49 * std.f64.sin(salt)
+    let pitch = n.hz * (1.0 + chair * 0.0021)
+    let rate = 4.74 + 0.68 * std.f64.cos(salt)
+    let trem = std.f64.TAU * rate
+    let speed = std.f64.pow(2.0, n.slide_st / (12.0 * count.to_f64()))
+    let gain = 0.50 * db_to_linear(n.level_db).to_f64()
+    let (l, r) = ensemble_pan(n.pan + (0.19 * chair).to_f32())
+    let gl = gain * l
+    let gr = gain * r
+    let inv_sr = 1.0 / srf
+
+    let string = audio.PolyBlepOsc.new(phi.to_f32())
+    let air = audio.CytomicSvf.new_at_sr(air_hz, 2.6, sr32)
+    let wood = audio.CytomicSvf.new_at_sr(wood_hz, 3.4, sr32)
+    let bridge = audio.CytomicSvf.new_at_sr(bridge_hz, 2.1, sr32)
+    let felt = audio.Ladder2x.new_at_sr(1200.0, 0.14, 1.08, sr32)
+    let env_osc = SwellEnv.new(n.crest_s - n.start_s, n.hold_s - n.start_s, n.end_s - n.start_s, srf)
+    let mod_osc = Phasor.new(phi, 3.95 * inv_sr)
+    let car_osc = Phasor.new(salt, trem * inv_sr)
+    let hand_osc = Phasor.new(salt, 4.17 * inv_sr)
+    let drift = 0.0f64
+    let pressure = 0.0f64
+    let drift_c = 1.0 - std.f64.exp(-1.0 / std.num.max<f64>(0.033 * srf, 1.0))
+
+    for i in 0..count {
+        let env = env_osc.next(i)
+        let noise = bus.white_noise()
+        drift += drift_c * (noise - drift)
+        if (i & 31) == 0 {
+            let t = i.to_f64() * inv_sr
+            let arm = 0.09 * std.f64.sin(salt + 3.21 * t) + 0.052 * std.f64.cos(13.7 * t + chair)
+            pressure = 0.43 + 0.56 * env + arm + drift * 0.51
+            let fc = audio.clamp_f64(680.0 + 2.6 * n.hz + 1520.0 * pressure * pressure, 160.0, srf * 0.40).to_f32()
+            felt.set_params_smooth_at_sr(fc, 0.14, 1.08 + 0.12 * pressure.to_f32(), 32u32, sr32)
+        }
+        // |mb| <= 0.54: degree-9/10 Taylor matches sin/cos to < 1e-10 without libm calls.
+        let mb = 0.54 * mod_osc.s
+        let mb2 = mb * mb
+        let sb = mb * (1.0 - mb2 * (1.0 / 6.0 - mb2 * (1.0 / 120.0 - mb2 * (1.0 / 5040.0 - mb2 / 362880.0))))
+        let cb = 1.0 - mb2 * (0.5 - mb2 * (1.0 / 24.0 - mb2 * (1.0 / 720.0 - mb2 * (1.0 / 40320.0 - mb2 / 3628800.0))))
+        let vib = car_osc.s * cb + car_osc.c * sb
+        let hand = 0.0016 * hand_osc.s + 0.028 * drift
+        mod_osc.advance()
+        car_osc.advance()
+        hand_osc.advance()
+        if (i & 1023) == 1023 {
+            mod_osc.renorm()
+            car_osc.renorm()
+            hand_osc.renorm()
+        }
+        let hz = pitch * (1.0 + hand + cents * env * vib)
+        pitch *= speed
+        let spoke = string.step(.Saw, (hz * osc_scale).to_f32(), 0.5)
+        let scrape = (noise * (0.018 + 0.042 * pressure)).to_f32()
+        let x = spoke + scrape
+        let resonant = 0.215 * air.step(.BandPass, x) + 0.122 * wood.step(.BandPass, x)
+        let bite = bridge.step(.BandPass, x + scrape)
+        let out = felt.step(0.55 * x + resonant + 0.21 * pressure.to_f32() * bite)
+        let value = env * (0.63 + 0.36 * pressure) * out.to_f64()
+        let j = i * 2
+        out_lr[j] = out_lr[j] + (value * gl).to_f32()
+        out_lr[j + 1] = out_lr[j + 1] + (value * gr).to_f32()
+    }
+}
+
+/// Two bowed players on one note, as the songs have them.
+pub fn Ensemble.bow_pair(mut e: Ensemble, n: Swell) {
+    let sr = ensemble_sr(e.track)
+    let (start, count) = n.span_at(sr)
+    if count == 0 { return }
+    let total = e.track.samples.len() / 2
+    if start >= total { return }
+    let render = std.num.min<u64>(count, total - start)
+    let srf = sr.to_f64()
+    let sr32 = sr.to_f32()
+    let buf: Vec<f32> = Vec.filled(render * 2, 0.0)
+    pair_chair(mut buf, mut e.track, n, PairChairSpec { chair: -1.0, count: render, sr })
+    pair_chair(mut buf, mut e.track, n, PairChairSpec { chair: 1.0, count: render, sr })
+
+    let patch = audio.AnalogPatch.juno_strings()
+    patch.hpf_cutoff_hz = 55.0
+    patch.amp_attack_ms = 8.0
+    patch.amp_decay_ms = 120.0
+    patch.amp_sustain = 0.96
+    patch.amp_release_ms = 24.0
+    patch.lpf_cutoff_hz = audio.clamp_f64(900.0 + 2.2 * n.hz, 400.0, srf * 0.38).to_f32()
+    patch.gain = 0.24
+    let seed = start ^ ensemble_seed_add(audio_f64_to_u64_sat(n.hz * 65537.0), 0x51A7u64)
+    let synth = audio.AnalogPolySynth.with_config(patch, 2u64, sr32, seed)
+    synth.note_on(n.hz.to_f32(), 0.85)
+    let tape = audio.TapeDrift.new_at_sr(0.14, 0.10, sr32, seed ^ 0x9E37_79B9u64)
+    let chorus = audio.EnsembleChorus.new_at_sr(.JunoI, 0.24, sr32)
+    let pad_gain = 0.55 * db_to_linear(n.level_db).to_f64()
+    let (pl, pr) = ensemble_pan(n.pan)
+    let pl_g = pad_gain * pl
+    let pr_g = pad_gain * pr
+    let inv_count = 1.0 / count.to_f64()
+    let fade_len = std.num.min<u64>(render, std.num.max<u64>((0.008 * srf).to_u64(), 1u64))
+    let env_osc = SwellEnv.new(n.crest_s - n.start_s, n.hold_s - n.start_s, n.end_s - n.start_s, srf)
+
+    for i in 0..render {
+        let env = env_osc.next(i)
+        if (i & 31) == 0 && n.slide_st != 0.0 {
+            let bend = n.slide_st * i.to_f64() * inv_count
+            synth.set_pitch_bend(bend.to_f32())
+        }
+        let (sl, sr_v) = synth.step_stereo()
+        let (tl, tr_v) = tape.step(sl, sr_v)
+        let j = i * 2
+        let dry_l = buf[j] + (tl.to_f64() * env * pl_g).to_f32()
+        let dry_r = buf[j + 1] + (tr_v.to_f64() * env * pr_g).to_f32()
+        let (cl, cr) = chorus.step(dry_l, dry_r)
+        let tail_g: f32 = if render - i <= fade_len && fade_len > 1 {
+            ((render - 1 - i).to_f64() / (fade_len - 1).to_f64()).to_f32()
+        } else {
+            1.0f32
+        }
+        ensemble_mix(mut e.track, start + i, (cl * tail_g).to_f64(), (cr * tail_g).to_f64())
+    }
+}

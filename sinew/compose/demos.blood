@@ -1,0 +1,62 @@
+/// Short demos for the library songs (men, throats, tavern have no song of their own in the
+/// Python; these render a few seconds that use each library as the songs use it).
+namespace sinew_compose
+
+/// The men singing a few words of Row Your Boat, each man at his own size and place.
+pub fn men_demo_sound(out_path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    let dir = voices_dir()
+    let spans_all = load_word_spans(dir.clone())
+    let words: Vec<MenWord> = [
+        MenWord { word: "row1", pts: [(0.4, 43i64)], end: 1.6, vel: 0.8 },
+        MenWord { word: "row2", pts: [(1.8, 43i64)], end: 2.8, vel: 0.75 },
+        MenWord { word: "row3", pts: [(3.0, 43i64)], end: 4.0, vel: 0.8 },
+        MenWord { word: "down", pts: [(4.2, 40i64)], end: 5.2, vel: 0.7 },
+        MenWord { word: "the", pts: [(5.4, 45i64)], end: 6.0, vel: 0.6 },
+        MenWord { word: "stream", pts: [(6.2, 43i64)], end: 8.2, vel: 0.85 },
+        MenWord { word: "mer1", pts: [(8.4, 41i64)], end: 9.4, vel: 0.7 },
+        MenWord { word: "mer2", pts: [(9.6, 43i64)], end: 10.6, vel: 0.75 },
+        MenWord { word: "ly", pts: [(10.8, 40i64)], end: 11.8, vel: 0.7 },
+    ]
+    let who: Vec<MenWho> = [
+        MenWho { take: "m4-row", size: 0.95, gain: 1.0, pan: -0.35, has_pan: true },
+        MenWho { take: "m8-row", size: 0.87, gain: 0.95, pan: 0.3, has_pan: true },
+    ]
+    let cache: Map<str, TakeData> = Map.new<str, TakeData>()
+    let rendered = men_gang(words, 12.5, who, spans_all.clone(), mut cache)
+    if save_sound(out_path.clone(), rendered.clone()) { 0u8 } else { 1u8 }
+}
+
+/// Three throats humming, opening into an OH and an AH, and shutting again.
+pub fn throats_demo_sound(out_path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    let dir = voices_dir()
+    let line: Vec<ThroatNote> = [
+        ThroatNote { start: 0.2, len: 1.8, pitch: 45.0, vel: 0.7, open: 0.0 },
+        ThroatNote { start: 2.2, len: 1.8, pitch: 48.0, vel: 0.75, open: 1.0 },
+        ThroatNote { start: 4.2, len: 1.8, pitch: 50.0, vel: 0.8, open: 1.8 },
+        ThroatNote { start: 6.2, len: 1.8, pitch: 45.0, vel: 0.65, open: 0.3 },
+    ]
+    let who: Vec<ThroatWho> = [
+        ThroatWho { man: "m8", size: 0.88, has_size: true, growl: 0.15, gain: 1.0 },
+        ThroatWho { man: "m10", size: 0.9, has_size: true, growl: 0.3, gain: 0.9 },
+        ThroatWho { man: "m4", size: 0.85, has_size: true, growl: 0.1, gain: 1.05 },
+    ]
+    let bank_cache: Map<str, Map<str, ThroatEntry>> = Map.new<str, Map<str, ThroatEntry>>()
+    let rendered = throat_gang(8.5, line, who, mut bank_cache, 3u64, 0.9, dir.clone())
+    if save_sound(out_path.clone(), rendered.clone()) { 0u8 } else { 1u8 }
+}
+
+/// A short spell in the taproom: the gang sings a line, everybody shouts, boots on the boards.
+pub fn tavern_demo_sound(out_path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let clock = beat_clock(120.0, [], 0.0)
+    let beats = tune("A3:1 B3:1 C4:1 D4:1 | E4:2 D4:1 C4:1 | B3:1 A3:1 G3:2", 0.0, 0.7)
+    let notes = in_seconds(beats.clone(), clock.clone(), mut numbers.Rng.from_seed(1u64), 0.0)
+    let gang_s = tavern_gang(notes.clone(), ("o", "a"), 7u64, 5u64, 0u64, [], 1u64)
+    let hey_s = shouts([(1.0, 1.0), (3.0, 0.9), (5.0, 1.0)])
+    let boots_s = boots_sound([(0.1, 1.0), (1.1, 0.9), (2.1, 1.0), (3.1, 0.9), (4.1, 1.0), (5.1, 0.9)])
+    mix_to(out_path.clone(), [
+        MixPart { sound: gang_s.clone(), db: -21.0, pan: 0.0, send: 0.4 },
+        MixPart { sound: hey_s.clone(), db: -24.0, pan: 0.0, send: 0.5 },
+        MixPart { sound: boots_s.clone(), db: -23.0, pan: 0.0, send: 0.25 },
+    ], 0.24, 1.1, 0.89, 3.0)
+    0
+}

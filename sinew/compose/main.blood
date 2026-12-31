@@ -1,11 +1,27 @@
-/// songwrite: write the songs' scores from their note lists, in Blood.
+/// songwrite: the songs of compose/, scores and sounds, in Blood.
 ///
-///   songwrite ash     scores/ash_and_candle.json
-///   songwrite vigil   scores/blood_vigil.json
-///   songwrite calm    scores/town_calm.json, night_calm.json, threat_calm.json
-///   songwrite all     all of the above
+///   songwrite ash [--sound OUT.wav] [SCORE.json]     Ash and Candle (score by default)
+///   songwrite vigil [--sound OUT.wav] [SCORE.json]   Blood Vigil
+///   songwrite calm [--sound OUTDIR]                  the three calm loops (scores by default)
+///   songwrite all                                    all five scores
+///   songwrite crooked --sound OUT.wav                The Crooked Saint
+///   songwrite one_more --sound OUT.wav               One More for the Dead
+///   songwrite bishops --sound OUT.wav                The Bishop's Barrel
+///   songwrite ferry --sound OUT.wav                  The Black Ferry
+///   songwrite ferry_row --sound OUT.wav              The Black Ferry (the old row tune)
+///   songwrite vigil1 --sound OUT.wav                 Blood Vigil, the first version
+///   songwrite loops --sound OUTDIR                   Blood Vigil's game loops
+///   songwrite film WAV NOTES.json OUT.mp4 TITLE SUBTITLE SECTIONS
+///   songwrite men --sound OUT.wav                    a short demo on the men's voices
+///   songwrite throats --sound OUT.wav                a short demo on the throat voices
+///   songwrite tavern --sound OUT.wav                 a short demo in the taproom
+///   songwrite ferry_mix --sound OUT.wav              The Black Ferry, mixed from its parts
+///   songwrite ear FILE...                            measure scores or MIDI files
+///   songwrite original FOLDER TUNE...                does a tune copy a known one?
 ///
-/// Run from the repository root or from sinew/; the scores folder is found either way.
+/// Run from the repository root or from sinew/; the scores folder and the bodies, voices and
+/// loops at the root are found either way. A sound command also writes its -notes.json beside
+/// the WAV, as the Python did.
 namespace sinew_compose
 
 pub fn main() -> u8 {
@@ -14,16 +30,9 @@ pub fn main() -> u8 {
     }
 }
 
-/// Say a line on the standard output.
-priv fn say(s: str) needs { std.sys.Stdio } {
-    let line = s.clone()
-    line.push("\n")
-    std.sys.Stdio.write_out(line) catch { _ => () }
-}
-
 /// The repository prefix: "sinew/" from the repository root, "" inside sinew/ itself.
 priv fn prefix() -> str needs { std.sys.Fs } {
-    if std.sys.Fs.exists("sinew/scores") catch { _ => false } { "sinew/".clone() } else { "".clone() }
+    if std.sys.Fs.exists("sinew/scores") catch { _ => false } { "sinew/" } else { "" }
 }
 
 /// Write one score file; 0 on success, 1 with why said when it cannot be written.
@@ -34,36 +43,122 @@ priv fn write_score(path: str, json: str) -> u8 needs { std.sys.Fs, std.sys.Stdi
             return 1
         }
     }
-    say("wrote $path")
+    say_line("wrote $path")
     0
 }
 
-priv fn run() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+fn usage() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("usage: songwrite ash|vigil|calm|all|crooked|one_more|bishops|ferry|ferry_row|vigil1|loops|film|men|throats|tavern|ferry_mix|ear|original [--sound OUT] ...")
+    2
+}
+
+fn base_name(path: str) -> str {
+    let at: u64 = 0
+    let i: u64 = 0
+    while i < path.len() {
+        if path.byte(i) == 47u8 { at = i + 1u64 }
+        i += 1u64
+    }
+    path[at..path.len()].clone()
+}
+
+priv fn run() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
     let args = std.os.args()
     if args.len() == 0 {
-        std.sys.Stdio.eprintln("usage: songwrite ash|vigil|calm|all")
-        return 2
+        return usage()
     }
     let cmd = args[0].clone()
-    let pre = prefix()
-    let code: u8 = 0
-    if cmd == "ash" || cmd == "all" {
-        let c = write_score("${pre}scores/ash_and_candle.json".clone(), ash_score_json())
-        if c != 0 { code = c }
-    }
-    if cmd == "vigil" || cmd == "all" {
-        let c = write_score("${pre}scores/blood_vigil.json".clone(), vigil_score_json())
-        if c != 0 { code = c }
-    }
-    if cmd == "calm" || cmd == "all" {
-        for pair in calm_scores() {
-            let c = write_score("${pre}scores/${pair.0}".clone(), pair.1.clone())
-            if c != 0 { code = c }
+    let sound_path = ""
+    let rest: Vec<str> = []
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "--sound" || a == "--out" {
+            if i + 1u64 >= args.len() {
+                let _ = usage()
+                return 2
+            }
+            sound_path = args[i + 1u64].clone()
+            i += 2u64
+        } else if a.starts_with("--sound=") {
+            sound_path = a[8..a.len()].clone()
+            i += 1u64
+        } else {
+            rest.push(a.clone())
+            i += 1u64
         }
     }
-    if cmd != "ash" && cmd != "vigil" && cmd != "calm" && cmd != "all" {
-        std.sys.Stdio.eprintln("usage: songwrite ash|vigil|calm|all")
-        return 2
+    let pre = prefix()
+    if cmd == "ear" {
+        let code: u8 = 0
+        if rest.len() == 0u64 { return usage() }
+        for p in rest.clone() {
+            let notes = ear_load(p.clone())
+            say_line("${base_name(p.clone())} ${ear_json(ear_look(notes.clone()))}")
+            if notes.len() == 0u64 { code = 1u8 }
+        }
+        return code
     }
-    code
+    if cmd == "original" {
+        if rest.len() < 2u64 { return usage() }
+        let tunes: Vec<str> = []
+        let j: u64 = 1
+        while j < rest.len() {
+            tunes.push(rest[j].clone())
+            j += 1u64
+        }
+        return original_command(rest[0].clone(), tunes.clone())
+    }
+    if cmd == "film" {
+        if rest.len() < 6u64 { return usage() }
+        return film_command(rest[0].clone(), rest[1].clone(), rest[2].clone(), rest[3].clone(), rest[4].clone(), rest[5].clone())
+    }
+    if cmd == "ash" {
+        if sound_path != "" { return ash_sound(sound_path.clone()) }
+        let path = if rest.len() > 0u64 { rest[0].clone() } else { "${pre}scores/ash_and_candle.json".clone() }
+        return write_score(path.clone(), ash_score_json())
+    }
+    if cmd == "vigil" {
+        if sound_path != "" { return vigil_sound(out_path_or(sound_path.clone())) }
+        let path = if rest.len() > 0u64 { rest[0].clone() } else { "${pre}scores/blood_vigil.json".clone() }
+        return write_score(path.clone(), vigil_score_json())
+    }
+    if cmd == "calm" {
+        if sound_path != "" { return calm_sound_dir(sound_path.clone()) }
+        let code: u8 = 0
+        for pair in calm_scores() {
+            let c = write_score("${pre}scores/${pair.0}".clone(), pair.1.clone())
+            if c != 0u8 { code = c }
+        }
+        return code
+    }
+    if cmd == "all" {
+        let code: u8 = 0
+        let c1 = write_score("${pre}scores/ash_and_candle.json".clone(), ash_score_json())
+        if c1 != 0u8 { code = c1 }
+        let c2 = write_score("${pre}scores/blood_vigil.json".clone(), vigil_score_json())
+        if c2 != 0u8 { code = c2 }
+        for pair in calm_scores() {
+            let c = write_score("${pre}scores/${pair.0}".clone(), pair.1.clone())
+            if c != 0u8 { code = c }
+        }
+        return code
+    }
+    if sound_path == "" {
+        return usage()
+    }
+    if cmd == "crooked" { return crooked_sound(sound_path.clone()) }
+    if cmd == "one_more" { return one_more_sound(sound_path.clone()) }
+    if cmd == "bishops" { return bishops_sound(sound_path.clone()) }
+    if cmd == "ferry" { return ferry_sound(sound_path.clone(), false) }
+    if cmd == "ferry_row" { return ferry_sound(sound_path.clone(), true) }
+    if cmd == "ferry_mix" { return ferry_sound(sound_path.clone(), false) }
+    if cmd == "vigil1" { return vigil1_sound(sound_path.clone()) }
+    if cmd == "loops" { return loops_sound_dir(sound_path.clone()) }
+    if cmd == "men" { return men_demo_sound(sound_path.clone()) }
+    if cmd == "throats" { return throats_demo_sound(sound_path.clone()) }
+    if cmd == "tavern" { return tavern_demo_sound(sound_path.clone()) }
+    usage()
 }
+
+fn out_path_or(p: str) -> str { p.clone() }

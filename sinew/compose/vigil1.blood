@@ -1,0 +1,241 @@
+/// Blood Vigil, the first version (compose/old/blood_vigil_1.py): the town tune sung slowly by
+/// a choir, then the walls shake, then ashes, at 66 to the minute with four bars of heartbeat
+/// before. Each choir line is four singers a little off in pitch and time, not all in one place.
+namespace sinew_compose
+
+pub const V1_S1: str = "A4!:1.5 Bb4:.5 A4:1 F4:1 | G4!:1.5 A4:.5 G4:1 E4:1 | F4!:1.5 G4:.5 F4:1 D4:1 | E4:3.5 -:.5 | Bb4!:1.5 C5:.5 Bb4:1 G4:1 | A4!:1.5 Bb4:.5 A4:1 F4:1 | G4!:1.5 F4:.5 E4:1 C#4:1 | D4:3.5 -:.5"
+pub const V1_A1: str = "A3:4 | A3:4 | A3:2 B3:2 | C#4:3.5 -:.5 | D4:4 | D4:4 | Eb4:2 C#4:2 | A3:3.5 -:.5"
+pub const V1_T1: str = "F3:4 | E3:4 | F3:2 G3:2 | E3:3.5 -:.5 | G3:4 | A3:4 | Bb3:2 G3:2 | F3:3.5 -:.5"
+pub const V1_B1: str = "D3:4 | C#3:4 | C3:2 B2:2 | A2:3.5 -:.5 | G2:4 | F2:4 | G2:2 A2:2 | D3:3.5 -:.5"
+pub const V1_S2: str = "A4:3 A4:1 | Bb4:2 D5!:2 | D5:2 Bb4:1 G4:1 | A4:3.5 -:.5 | D5!:3 C5:1 | Bb4:2 G4:2 | A4:2 C#5:2 | D5!:4"
+pub const V1_A2: str = "F4:4 | F4:4 | D4:4 | E4:3.5 -:.5 | F4:4 | Eb4:4 | E4:4 | F4:4"
+pub const V1_T2: str = "D4:4 | D4:4 | Bb3:4 | C#4:3.5 -:.5 | A3:4 | Bb3:4 | G3:4 | A3:4"
+pub const V1_B2: str = "D3:4 | Bb2:4 | G2:4 | A2:3.5 -:.5 | D3:4 | Eb3:4 | A2:4 | D3:4"
+
+/// Four singers on a line, each a little off in pitch and time, and not all in one place; each
+/// singer's sound is half pulled to the middle, as the section() helper there did.
+fn vigil1_section(notes: Vec<Note>, vowels: (str, str)) -> Sound {
+    if notes.len() == 0u64 { return Sound { channels: [[], []] } }
+    let detunes: Vec<f64> = [-0.07, 0.05, 0.0, 0.09]
+    let delays: Vec<f64> = [0.0, 0.018, 0.03, 0.01]
+    let pans: Vec<f64> = [-0.5, 0.4, -0.1, 0.7]
+    let out: Sound = Sound { channels: [[], []] }
+    let first = true
+    for i in 0..4u64 {
+        let dp = detunes[i]
+        let dt = delays[i]
+        let longest: f64 = 0.0
+        for n in notes.clone() {
+            if n.start + dt + n.len > longest { longest = n.start + dt + n.len }
+        }
+        let e = players.Ensemble.new((((longest + 0.42 + 1.0) * 1.0e9)).to_u64())
+        for n in notes.clone() {
+            let a = n.start + dt
+            let l = n.len
+            let k = if 0.22 < l * 0.5 { 0.22 } else { l * 0.5 }
+            let hold_end = a + std.num.max<f64>(l, k + 0.01)
+            let swell = players.Swell {
+                start_s: pyr(a, 4i64),
+                crest_s: pyr(a + k, 4i64),
+                hold_s: pyr(hold_end, 4i64),
+                end_s: pyr(a + l + 0.42, 4i64),
+                hz: pyr(440.0 * std.f64.pow(2.0, (n.pitch.to_f64() + dp - 69.0) / 12.0), 4i64),
+                level_db: pyr(-20.0 + 24.0 * (n.vel - 0.6), 2i64).to_f32(),
+                pan: pyr(pans[i], 2i64).to_f32(),
+                slide_st: 0.0,
+                c0: 0.0,
+                c1: 0.3,
+                c2: 0.0,
+            }
+            e.sing(swell, vowel_of(vowels.0.clone()), vowel_of(vowels.1.clone()))
+        }
+        let raw = ensemble_sound_pub(e)
+        let (rl, rr) = sound_pair(raw.clone())
+        let l: Vec<f64> = []
+        let r: Vec<f64> = []
+        for j in 0..rl.len() {
+            let mid = 0.5 * (rl[j] + rr[j])
+            l.push(0.55 * mid + 0.45 * rl[j])
+            r.push(0.55 * mid + 0.45 * rr[j])
+        }
+        let this_sound = Sound { channels: [l.clone(), r.clone()] }
+        if first {
+            out = this_sound
+            first = false
+        } else {
+            let (ol, orr) = sound_pair(out.clone())
+            let n = if ol.len() < l.len() { ol.len() } else { l.len() }
+            let nl: Vec<f64> = []
+            let nr: Vec<f64> = []
+            for j in 0..n {
+                nl.push(ol[j] + l[j])
+                nr.push(orr[j] + r[j])
+            }
+            out = Sound { channels: [nl.clone(), nr.clone()] }
+        }
+    }
+    out
+}
+
+/// Render the first Blood Vigil to `out_path` (a WAV), with its notes beside it.
+pub fn vigil1_sound(out_path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let clock = beat_clock(66.0, [(28.0, 32.0, 0.10), (44.0, 48.0, 0.16), (76.0, 80.0, 0.20), (88.0, 96.0, 0.35)], 0.012)
+    let a_beat: f64 = 16.0
+    let b_beat: f64 = 48.0
+    let c_beat: f64 = 80.0
+    let pair_lines: Vec<(str, str, str)> = [("S", V1_S1.clone(), V1_S2.clone()), ("A", V1_A1.clone(), V1_A2.clone()), ("T", V1_T1.clone(), V1_T2.clone()), ("B", V1_B1.clone(), V1_B2.clone())]
+    let choir_beats: Vec<Vec<Note>> = []
+    for (key, x_text, y_text) in pair_lines {
+        let line: Vec<Note> = []
+        for n in shape(tune(x_text.clone(), a_beat, 0.5), a_beat + 17.0, 0.1) { line.push(n) }
+        for n in shape(tune(y_text.clone(), b_beat, 0.78), b_beat + 20.0, 0.1) { line.push(n) }
+        if key == "T" {
+            line.push(Note { start: 8.0, len: 7.5, pitch: m("A2"), vel: 0.34 })
+            line.push(Note { start: c_beat, len: 14.0, pitch: m("A3"), vel: 0.36 })
+        }
+        if key == "B" {
+            line.push(Note { start: 8.0, len: 7.5, pitch: m("D3"), vel: 0.36 })
+            line.push(Note { start: c_beat, len: 14.0, pitch: m("D3"), vel: 0.4 })
+        }
+        if key == "A" {
+            line.push(Note { start: c_beat, len: 14.0, pitch: m("D4"), vel: 0.34 })
+        }
+        choir_beats.push(line.clone())
+    }
+    let low_beats: Vec<Note> = [
+        Note { start: 0.0, len: 8.0, pitch: m("D2"), vel: 0.34 },
+        Note { start: 0.0, len: 8.0, pitch: m("A2"), vel: 0.3 },
+        Note { start: 8.0, len: 8.0, pitch: m("D2"), vel: 0.42 },
+        Note { start: 8.0, len: 8.0, pitch: m("A2"), vel: 0.36 },
+    ]
+    for n in tune(V1_B1.clone(), a_beat, 0.5) {
+        low_beats.push(Note { start: n.start, len: n.len, pitch: if n.pitch > 45i64 { n.pitch - 12i64 } else { n.pitch }, vel: 0.44 })
+    }
+    low_beats.push(Note { start: c_beat, len: 15.0, pitch: m("D2"), vel: 0.42 })
+    low_beats.push(Note { start: c_beat, len: 15.0, pitch: m("A2"), vel: 0.34 })
+    let root_pitches: Vec<i64> = [m("D2"), m("Bb1"), m("G1"), m("A1"), m("D2"), m("Eb2"), m("A1"), m("D2")]
+    let ost_beats: Vec<Note> = []
+    for i in 0..root_pitches.len() {
+        for (k, d) in [(0u64, 0i64), (1u64, 7i64), (2u64, 12i64), (3u64, 7i64), (4u64, 0i64), (5u64, 7i64), (6u64, 12i64), (7u64, 7i64)] {
+            let extra = if k == 0u64 || k == 3u64 || k == 6u64 { 0.12 } else { 0.0 }
+            ost_beats.push(Note { start: b_beat + 4.0 * i.to_f64() + k.to_f64() / 2.0, len: 0.42, pitch: root_pitches[i] + d, vel: 0.55 + 0.035 * i.to_f64() + extra })
+        }
+    }
+    let horn_beats: Vec<Note> = []
+    for i in 0..root_pitches.len() {
+        let r = root_pitches[i]
+        horn_beats.push(Note { start: b_beat + 4.0 * i.to_f64(), len: 3.7, pitch: r + (if r < 33i64 { 12i64 } else { 0i64 }), vel: 0.62 + 0.03 * i.to_f64() })
+    }
+    let call_beats: Vec<Note> = []
+    for n in shape(tune(V1_S2.clone(), b_beat, 0.6), b_beat + 20.0) {
+        call_beats.push(Note { start: n.start, len: n.len * 0.96, pitch: n.pitch - 12i64, vel: n.vel })
+    }
+    let drum_beats: Vec<Note> = []
+    for i in 0..4u64 {
+        drum_beats.push(Note { start: 4.0 * i.to_f64(), len: 1.0, pitch: 38i64, vel: 0.42 })
+        drum_beats.push(Note { start: 4.0 * i.to_f64() + 0.45, len: 1.0, pitch: 38i64, vel: 0.28 })
+    }
+    for i in 4..12u64 {
+        drum_beats.push(Note { start: 4.0 * i.to_f64(), len: 1.0, pitch: 38i64, vel: 0.34 })
+    }
+    for i in 0..8u64 {
+        drum_beats.push(Note { start: b_beat + 4.0 * i.to_f64(), len: 1.4, pitch: 38i64, vel: 0.86 + 0.02 * i.to_f64() })
+        drum_beats.push(Note { start: b_beat + 4.0 * i.to_f64() + 1.5, len: 1.4, pitch: 38i64, vel: 0.6 + 0.02 * i.to_f64() })
+        drum_beats.push(Note { start: b_beat + 4.0 * i.to_f64() + 2.0, len: 1.4, pitch: 38i64, vel: 0.72 + 0.02 * i.to_f64() })
+        drum_beats.push(Note { start: b_beat + 4.0 * i.to_f64() + 3.5, len: 1.4, pitch: 38i64, vel: 0.5 + 0.05 * (i % 2u64).to_f64() + 0.02 * i.to_f64() })
+    }
+    drum_beats.push(Note { start: c_beat, len: 2.0, pitch: 38i64, vel: 0.95 })
+    drum_beats.push(Note { start: c_beat + 8.0, len: 1.0, pitch: 38i64, vel: 0.4 })
+    drum_beats.push(Note { start: c_beat + 8.45, len: 1.0, pitch: 38i64, vel: 0.26 })
+    let bell_beats: Vec<Note> = []
+    for (x, v) in [(0.0f64, 0.5f64), (a_beat, 0.4), (b_beat, 0.6), (c_beat, 0.5), (c_beat + 8.0, 0.36)] {
+        bell_beats.push(Note { start: x, len: 3.4, pitch: m("D3"), vel: v })
+    }
+    let cel_beats = shape(tune("A3!:1.5 Bb3:.5 A3:1 F3:1 | G3:1.5 F3:.5 E3:2 | D3:5", c_beat + 3.0, 0.55), c_beat + 4.0)
+
+    let live = numbers.Rng.from_seed(11u64)
+    let choir_s: Vec<Vec<Note>> = []
+    for beats in choir_beats.clone() {
+        choir_s.push(in_seconds(beats.clone(), clock.clone(), mut live, 0.012))
+    }
+    let strings_s = in_seconds(low_beats.clone(), clock.clone(), mut live, 0.008)
+    let ost_s = in_seconds(ost_beats.clone(), clock.clone(), mut live, 0.005)
+    let horn_s = in_seconds(horn_beats.clone(), clock.clone(), mut live, 0.008)
+    let call_s = in_seconds(call_beats.clone(), clock.clone(), mut live, 0.008)
+    let drum_s = in_seconds(drum_beats.clone(), clock.clone(), mut live, 0.002)
+    let bell_s = in_seconds(bell_beats.clone(), clock.clone(), mut live, 0.0)
+    let cello_s = in_seconds(cel_beats.clone(), clock.clone(), mut live, 0.012)
+
+    let alln: Vec<EarNote> = []
+    for list in choir_s.clone() {
+        for n in list.clone() { alln.push(EarNote { start: n.start, len: n.len, pitch: n.pitch, vel: n.vel, voice: "choir" }) }
+    }
+    for n in strings_s.clone() { alln.push(EarNote { start: n.start, len: n.len, pitch: n.pitch, vel: n.vel, voice: "strings" }) }
+    for n in ost_s.clone() { alln.push(EarNote { start: n.start, len: n.len, pitch: n.pitch, vel: n.vel, voice: "strings" }) }
+    for n in horn_s.clone() { alln.push(EarNote { start: n.start, len: n.len, pitch: n.pitch, vel: n.vel, voice: "horns" }) }
+    for n in call_s.clone() { alln.push(EarNote { start: n.start, len: n.len, pitch: n.pitch, vel: n.vel, voice: "horns" }) }
+    for n in cello_s.clone() { alln.push(EarNote { start: n.start, len: n.len, pitch: n.pitch, vel: n.vel, voice: "cello" }) }
+    for n in bell_s.clone() { alln.push(EarNote { start: n.start, len: n.len, pitch: n.pitch, vel: n.vel, voice: "bell" }) }
+    write_notes_beside(out_path.clone(), alln.clone())
+    say_line(ear_json(ear_look(alln.clone())))
+
+    let bow = ens_bow(strings_s.clone(), 0.5, 0.6)
+    let ost = ens_bow(ost_s.clone(), 0.05, 0.10)
+    let hn = ens_brass(horn_s.clone(), 0.35, 0.3, 0.0f32, 0.6f32)
+    let cl = ens_brass(call_s.clone(), 0.16, 0.25, 0.0f32, 0.25f32)
+    let dr = ens_drum(drum_s.clone())
+    let bell_snd = struck_sound(bell_s.clone(), body_path("bell.body.json"))
+    let cello_snd = sound_mono(held_sound(cello_s.clone(), body_path("cello.body.json")))
+    let parts: Vec<MixPart> = [
+        MixPart { sound: bow.clone(), db: -27.0, pan: 0.0, send: 0.35 },
+        MixPart { sound: grind_sound(bow.clone(), 5.0, 0.25), db: -36.0, pan: 0.0, send: 0.3 },
+        MixPart { sound: ost.clone(), db: -24.5, pan: 0.12, send: 0.3 },
+        MixPart { sound: grind_sound(ost.clone(), 6.0, 0.25), db: -33.0, pan: 0.12, send: 0.2 },
+        MixPart { sound: hn.clone(), db: -26.0, pan: -0.1, send: 0.35 },
+        MixPart { sound: cl.clone(), db: -25.0, pan: -0.25, send: 0.6 },
+        MixPart { sound: dr.clone(), db: -23.0, pan: 0.0, send: 0.25 },
+        MixPart { sound: bell_snd.clone(), db: -35.0, pan: 0.25, send: 1.6 },
+        MixPart { sound: cello_snd.clone(), db: -27.0, pan: 0.2, send: 0.9 },
+    ]
+    let tb = clock_at(clock.clone(), b_beat) - 0.05
+    let tc = clock_at(clock.clone(), c_beat) - 0.05
+    let voice_specs: Vec<(str, f64, f64, str)> = [("S", -25.5, -0.15, "oau"), ("A", -28.0, 0.2, "oau"), ("T", -28.0, -0.3, "uau"), ("B", -26.5, 0.1, "uou")]
+    let vi: u64 = 0
+    for (key, db, pan, vw) in voice_specs {
+        let source = choir_s[vi].clone()
+        let bounds: Vec<(f64, f64)> = [(0.0, tb), (tb, tc), (tc, 999999999.0)]
+        let rendered_segs: Vec<(Sound, str)> = []
+        let si: u64 = 0
+        for (t0, t1) in bounds {
+            let seg: Vec<Note> = []
+            for n in source.clone() {
+                if n.start >= t0 && n.start < t1 { seg.push(n) }
+            }
+            if seg.len() > 0u64 {
+                let vch = if vw.byte(si) == 97u8 { "a" } else if vw.byte(si) == 111u8 { "o" } else { "u" }
+                rendered_segs.push((vigil1_section(seg.clone(), (vch.clone(), vch.clone())), vch.clone()))
+            }
+            si += 1u64
+        }
+        let frames: u64 = 0
+        for (snd, _v) in rendered_segs.clone() {
+            let n = sound_frames(snd.clone())
+            if n > frames { frames = n }
+        }
+        let sum_l: Vec<f64> = Vec.filled(frames, 0.0)
+        let sum_r: Vec<f64> = Vec.filled(frames, 0.0)
+        for (snd, vch) in rendered_segs.clone() {
+            let vowel_factor = if vch == "u" { -1.0 } else if vch == "a" { 0.6 } else { 0.0 }
+            let g = std.f64.pow(10.0, 3.0 * vowel_factor / 20.0)
+            let (l, r) = sound_pair(snd.clone())
+            for i in 0..l.len() {
+                sum_l[i] += l[i] * g
+                sum_r[i] += r[i] * g
+            }
+        }
+        parts.push(MixPart { sound: Sound { channels: [sum_l.clone(), sum_r.clone()] }, db: db, pan: pan, send: 1.0 })
+        vi += 1u64
+    }
+    mix_to(out_path.clone(), parts.clone(), 0.42, 4.6, 0.89, 4.0)
+    0
+}

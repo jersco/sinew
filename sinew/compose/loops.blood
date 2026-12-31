@@ -1,0 +1,204 @@
+/// Blood Vigil for the game: two loops of 16 bars at 75 bpm in step with each other, in parts
+/// that add up (vigil_loops.py). The parts are the vigil score's own parts regrouped (the low
+/// strings and cello together as low, the drums and bell together, and in the threat loop the
+/// strings and brass together), gains scaled to 0.12, rendered through the engine's seamless
+/// loop mix, then scaled so the battle peaks at 0.87 and the threat sits 4 dB over that mark.
+namespace sinew_compose
+
+fn std_of_sound(s: Sound) -> f64 {
+    let values: Vec<f64> = []
+    for ch in s.channels.clone() {
+        for v in ch.clone() {
+            values.push(v)
+        }
+    }
+    numbers.standard_deviation(values.clone())
+}
+
+fn add_sounds(a: Sound, b: Sound) -> Sound {
+    let (al, ar) = sound_pair(a.clone())
+    let (bl, br) = sound_pair(b.clone())
+    let n = if al.len() < bl.len() { al.len() } else { bl.len() }
+    let l: Vec<f64> = []
+    let r: Vec<f64> = []
+    for i in 0..n {
+        l.push(al[i] + bl[i])
+        r.push(ar[i] + br[i])
+    }
+    Sound { channels: [l.clone(), r.clone()] }
+}
+
+fn scaled_sound(s: Sound, g: f64) -> Sound {
+    let (l0, r0) = sound_pair(s.clone())
+    let l: Vec<f64> = []
+    let r: Vec<f64> = []
+    for v in l0.clone() { l.push(v * g) }
+    for v in r0.clone() { r.push(v * g) }
+    Sound { channels: [l.clone(), r.clone()] }
+}
+
+/// One loop of grouped parts through the engine's seamless loop mix, as sinew_cli's render
+/// --loop wrote it.
+fn loop_render(parts: Vec<engine.Part>) -> Sound {
+    let scene = engine.Scene { name: "loop", about: "", color: "5c3a44", bpm: 75.0f32, tempo: engine.Tempo.constant(75.0f32), beats_per_bar: 4.0f32, bars: 16u64, parts: parts.clone() }
+    let score = engine.Score { title: "Blood Vigil loop", subtitle: "", seed: 11u64, room: engine.Room { size: 0.95f32, damp: 0.45f32, wet: 0.34f32 }, scenes: [scene.clone()] }
+    let (all, _g, _stems) = engine.loop_mix_gain_stems(score, 0u64)
+    let l: Vec<f64> = []
+    let r: Vec<f64> = []
+    for v in all.left.clone() { l.push(v.to_f64()) }
+    for v in all.right.clone() { r.push(v.to_f64()) }
+    Sound { channels: [l.clone(), r.clone()] }
+}
+
+/// The sum of sounds, sample by sample (the shortest length counts).
+fn sum_sounds(sounds: Vec<Sound>) -> Sound {
+    let acc = Sound { channels: [] }
+    for s in sounds.clone() {
+        if acc.channels.len() == 0u64 { acc = s.clone() } else { acc = add_sounds(acc.clone(), s.clone()) }
+    }
+    acc
+}
+
+/// Render both loops into `out_dir` (folder made if needed), one WAV per part group.
+pub fn loops_sound_dir(out_dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    std.sys.Fs.make_dir_all(out_dir.clone()) catch { _ => () }
+    let parsed = engine.read(std.bytes.of_str(vigil_score_json())) catch { e => {
+        std.sys.Stdio.eprintln("songwrite: vigil score: ${e.message}")
+        return 1u8
+    } }
+    let scene_names: Vec<str> = ["Heartbeat", "The vigil", "Something wakes", "The walls shake", "The tune returns", "Ashes"]
+    let loop_defs: Vec<(str, Vec<u64>)> = [("threat", [0u64, 1u64, 2u64]), ("battle", [3u64, 4u64])]
+    // group -> parts, per loop, with notes moved to the loop and gains scaled
+    let loop_groups: Vec<Vec<(str, Vec<engine.Part>)>> = []
+    for (loop_name, scene_idxs) in loop_defs.clone() {
+        let groups: Vec<(str, Vec<engine.Part>)> = []
+        let at0: f64 = 0.0
+        for si in scene_idxs.clone() {
+            let sc = parsed.scenes[si].clone()
+            for p in sc.parts.clone() {
+                let ins = engine.instruments.name(p.instrument)
+                let is_low_strings = ins == "strings" && (p.gain.to_f64() - 0.95).abs() < 0.000001
+                let grp = ""
+                if ins == "cello" || is_low_strings {
+                    grp = "low"
+                } else if ins == "taiko" || ins == "greatbell" {
+                    grp = "drums"
+                } else if ins == "choir" {
+                    grp = "choir"
+                } else if ins == "horns" {
+                    grp = "brass"
+                } else {
+                    grp = "strings"
+                }
+                if loop_name == "threat" && (grp == "strings" || grp == "brass") {
+                    grp = "strings_brass"
+                }
+                let moved: Vec<engine.Note> = []
+                for n in p.notes.clone() {
+                    moved.push(engine.Note { beat: pyr(n.beat.to_f64() + at0, 3i64).to_f32(), len: n.len, midi: n.midi, vel: n.vel })
+                }
+                let part = engine.Part { instrument: p.instrument, gain: (p.gain.to_f64() * 0.12).to_f32(), pan: p.pan, dirt: p.dirt, controls: p.controls.clone(), notes: moved.clone() }
+                let found = false
+                for gi in 0..groups.len() {
+                    if groups[gi].0 == grp {
+                        groups[gi].1.push(part.clone())
+                        found = true
+                    }
+                }
+                if !found {
+                    groups.push((grp.clone(), [part.clone()]))
+                }
+            }
+            at0 += sc.bars.to_f64() * 4.0
+        }
+        loop_groups.push(groups.clone())
+    }
+    let rendered: Vec<Vec<Sound>> = []
+    let rendered_all: Vec<Sound> = []
+    for li in 0..loop_groups.len() {
+        let sounds: Vec<Sound> = []
+        let all_parts: Vec<engine.Part> = []
+        for (grp, parts) in loop_groups[li].clone() {
+            sounds.push(loop_render(parts.clone()))
+            for p in parts.clone() {
+                all_parts.push(p.clone())
+            }
+        }
+        rendered.push(sounds.clone())
+        rendered_all.push(loop_render(all_parts.clone()))
+    }
+    let peak_battle: f64 = 0.0
+    for li in 0..loop_groups.len() {
+        let group_sum = sum_sounds(rendered[li].clone())
+        let peak_all = peak_of_sound(rendered_all[li].clone())
+        let peak_sum = peak_of_sound(group_sum.clone())
+        let peak = if peak_all > peak_sum { peak_all } else { peak_sum }
+        if li == 1u64 { peak_battle = peak }
+    }
+    let code: u8 = 0
+    for li in 0..loop_groups.len() {
+        let loop_name = loop_defs[li].0.clone()
+        let groups = loop_groups[li].clone()
+        let sum = Sound { channels: [] }
+        for s in rendered[li].clone() {
+            if sum.channels.len() == 0u64 { sum = s.clone() } else { sum = add_sounds(sum.clone(), s.clone()) }
+        }
+        let (sl, sr) = sound_pair(sum.clone())
+        let (al, ar) = sound_pair(rendered_all[li].clone())
+        let n = if sl.len() < al.len() { sl.len() } else { al.len() }
+        let diff_l: Vec<f64> = []
+        let diff_r: Vec<f64> = []
+        for i in 0..n {
+            diff_l.push(sl[i] - al[i])
+            diff_r.push(sr[i] - ar[i])
+        }
+        let diff = Sound { channels: [diff_l.clone(), diff_r.clone()] }
+        let g = if peak_battle > 0.0 {
+            0.87 / peak_battle * (if loop_name == "battle" { 1.0 } else { std.f64.pow(10.0, 4.0 / 20.0) })
+        } else { 0.0 }
+        if sound_frames(sum.clone()) != 2457600u64 {
+            std.sys.Stdio.eprintln("songwrite: $loop_name loop is ${sound_frames(sum.clone())} frames, want 2457600")
+            code = 1u8
+            continue
+        }
+        let db_within = if std_of_sound(sum.clone()) > 0.0 { (20.0 * (std_of_sound(diff) / std_of_sound(sum.clone()) + 0.000000001).log10()).round().to_i64() } else { 0i64 }
+        let names_text = "["
+        let first = true
+        for (grp, _parts) in groups.clone() {
+            if !first { names_text.push(", ") }
+            first = false
+            names_text.push("'${grp}'")
+        }
+        names_text.push("]")
+        let db_text = "{"
+        let first_db = true
+        for gi in 0..groups.len() {
+            if !first_db { db_text.push(", ") }
+            first_db = false
+            let scaled = scaled_sound(rendered[li][gi].clone(), g)
+            let db = pyr(20.0 * (std_of_sound(scaled.clone()) + 0.000000001).log10(), 1i64)
+            db_text.push("'${groups[gi].0}': ${numbers.json_number(db)}")
+        }
+        db_text.push("}")
+        say_line("$loop_name $names_text parts add up within $db_within dB peak ${numbers.json_number(pyr(peak_of_sound(scaled_sound(sum.clone(), g)), 2i64))} $db_text")
+        for gi in 0..groups.len() {
+            let x = scaled_sound(rendered[li][gi].clone(), g)
+            let (xl, xr) = sound_pair(x.clone())
+            let jump: f64 = 0.0
+            let step_max: f64 = 0.0
+            for ch in [xl.clone(), xr.clone()] {
+                if ch.len() > 0u64 {
+                    let j = (ch[0] - ch[ch.len() - 1u64]).abs()
+                    if j > jump { jump = j }
+                }
+                for i in 1..ch.len() {
+                    let st = (ch[i] - ch[i - 1u64]).abs()
+                    if st > step_max { step_max = st }
+                }
+            }
+            say_line("   seam ${groups[gi].0} ${numbers.json_number(pyr(jump, 5i64))} largest step inside ${numbers.json_number(pyr(step_max, 4i64))}")
+            save_sound("$out_dir/$loop_name-${groups[gi].0}.wav".clone(), x.clone())
+        }
+    }
+    code
+}

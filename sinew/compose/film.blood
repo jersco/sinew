@@ -1,0 +1,791 @@
+/// film_song.py: a scrolling score of the whole piece, lit as it plays, drawn into plain RGB
+/// frame buffers in Blood (no PIL) and piped to ffmpeg as raw video with the WAV as sound.
+/// Letters are drawn with a small TrueType rasteriser here (cmap format 4, glyf outlines
+/// flattened and filled by winding number) over the faces of the app
+/// (sinew/assets/fonts); there is no other rasteriser of font outlines in the workspace.
+namespace sinew_compose
+
+/// An RGB888 image, row by row.
+pub struct RgbImage {
+    pub w: u64 = 0
+    pub h: u64 = 0
+    pub px: Vec<u8> = []
+}
+
+fn img_new(w: u64, h: u64, r: u8, g: u8, b: u8) -> RgbImage {
+    let px: Vec<u8> = Vec.with_capacity(w * h * 3u64)
+    for _ in 0..(w * h) {
+        px.push(r)
+        px.push(g)
+        px.push(b)
+    }
+    RgbImage { w: w, h: h, px: px.clone() }
+}
+
+fn img_set(mut img: RgbImage, x: i64, y: i64, r: u8, g: u8, b: u8) {
+    if x < 0i64 || y < 0i64 || x >= img.w.to_i64() || y >= img.h.to_i64() { return }
+    let at = ((y.to_u64() * img.w + x.to_u64()) * 3u64)
+    img.px[at] = r
+    img.px[at + 1u64] = g
+    img.px[at + 2u64] = b
+}
+
+fn blend_byte(was: u8, new: u8, part: f64) -> u8 {
+    (was.to_f64() + (new.to_f64() - was.to_f64()) * part).round().to_u8()
+}
+
+/// Lays `part` (0 to 1) of a colour over what is there.
+fn img_blend(mut img: RgbImage, x: i64, y: i64, color: (u8, u8, u8), part: f64) {
+    if x < 0i64 || y < 0i64 || x >= img.w.to_i64() || y >= img.h.to_i64() { return }
+    let at = ((y.to_u64() * img.w + x.to_u64()) * 3u64)
+    img.px[at] = blend_byte(img.px[at], color.0, part)
+    img.px[at + 1u64] = blend_byte(img.px[at + 1u64], color.1, part)
+    img.px[at + 2u64] = blend_byte(img.px[at + 2u64], color.2, part)
+}
+
+fn img_fill(mut img: RgbImage, x0: i64, y0: i64, x1: i64, y1: i64, color: (u8, u8, u8)) {
+    let y = y0
+    while y <= y1 {
+        let x = x0
+        while x <= x1 {
+            img_set(mut img, x, y, color.0, color.1, color.2)
+            x += 1i64
+        }
+        y += 1i64
+    }
+}
+
+fn img_rounded(mut img: RgbImage, x0: i64, y0: i64, x1: i64, y1: i64, radius: f64, color: (u8, u8, u8)) {
+    for y in y0..y1 + 1i64 {
+        for x in x0..x1 + 1i64 {
+            let cx = if x < x0 + radius.to_i64() { x0.to_f64() + radius } else if x > x1 - radius.to_i64() { x1.to_f64() - radius + 1.0 } else { x.to_f64() + 0.5 }
+            let cy = if y < y0 + radius.to_i64() { y0.to_f64() + radius } else if y > y1 - radius.to_i64() { y1.to_f64() - radius + 1.0 } else { y.to_f64() + 0.5 }
+            let dx = x.to_f64() + 0.5 - cx
+            let dy = y.to_f64() + 0.5 - cy
+            let in_corner_x = x < x0 + radius.to_i64() || x > x1 - radius.to_i64()
+            let in_corner_y = y < y0 + radius.to_i64() || y > y1 - radius.to_i64()
+            if in_corner_x && in_corner_y && dx * dx + dy * dy > radius * radius { continue }
+            img_set(mut img, x, y, color.0, color.1, color.2)
+        }
+    }
+}
+
+// ---- a small TrueType rasteriser (format 4 cmap, glyf outlines) ----
+
+struct TtfFont {
+    bytes: Vec<u8>
+    cmap: u64
+    glyf: u64
+    loca: u64
+    hmtx: u64
+    num_hmtx: u64
+    num_glyphs: u64
+    loca_short: bool
+    upem: f64
+    ascent: f64
+    ok: bool
+}
+
+fn ttf_be16(bytes: [u8], at: u64) -> u64 {
+    if at + 2u64 > bytes.len() { return 0u64 }
+    bytes[at].to_u64() * 256u64 + bytes[at + 1u64].to_u64()
+}
+
+fn ttf_bes16(bytes: [u8], at: u64) -> i64 {
+    let v = ttf_be16(bytes, at).to_i64()
+    if v >= 32768i64 { v - 65536i64 } else { v }
+}
+
+fn ttf_be32(bytes: [u8], at: u64) -> u64 {
+    if at + 4u64 > bytes.len() { return 0u64 }
+    bytes[at].to_u64() * 16777216u64 + bytes[at + 1u64].to_u64() * 65536u64 + bytes[at + 2u64].to_u64() * 256u64 + bytes[at + 3u64].to_u64()
+}
+
+fn ttf_parse(bytes: Vec<u8>) -> TtfFont {
+    let empty = TtfFont { bytes: bytes.clone(), cmap: 0u64, glyf: 0u64, loca: 0u64, hmtx: 0u64, num_hmtx: 0u64, num_glyphs: 0u64, loca_short: true, upem: 1000.0, ascent: 800.0, ok: false }
+    if bytes.len() < 12u64 { return empty }
+    let tables: Map<str, u64> = Map.new<str, u64>()
+    let count = ttf_be16(bytes.clone(), 4u64)
+    for i in 0..count {
+        let at = 12u64 + i * 16u64
+        if at + 16u64 > bytes.len() { break }
+        let tag = bytes.slice(at, at + 4u64).to_str() catch { _ => "" }
+        tables.insert(tag.clone(), ttf_be32(bytes.clone(), at + 8u64))
+    }
+    let cmap_base = tables.lookup("cmap").unwrap_or(0u64)
+    let glyf = tables.lookup("glyf").unwrap_or(0u64)
+    let loca = tables.lookup("loca").unwrap_or(0u64)
+    let hmtx = tables.lookup("hmtx").unwrap_or(0u64)
+    let head = tables.lookup("head").unwrap_or(0u64)
+    let hhea = tables.lookup("hhea").unwrap_or(0u64)
+    let maxp = tables.lookup("maxp").unwrap_or(0u64)
+    if cmap_base == 0u64 || glyf == 0u64 || loca == 0u64 || head == 0u64 {
+        return empty
+    }
+    let n_sub = ttf_be16(bytes.clone(), cmap_base + 2u64)
+    let chosen: u64 = 0
+    let fallback: u64 = 0
+    for i in 0..n_sub {
+        let rec = cmap_base + 4u64 + i * 8u64
+        let platform = ttf_be16(bytes.clone(), rec)
+        let encoding = ttf_be16(bytes.clone(), rec + 2u64)
+        let off = ttf_be32(bytes.clone(), rec + 4u64)
+        if off != 0u64 { fallback = cmap_base + off }
+        if encoding == 1u64 && platform == 3u64 { chosen = cmap_base + off }
+        if chosen == 0u64 && platform == 0u64 { chosen = cmap_base + off }
+    }
+    if chosen == 0u64 { chosen = fallback }
+    if chosen == 0u64 || ttf_be16(bytes.clone(), chosen) != 4u64 {
+        return empty
+    }
+    let upem = ttf_be16(bytes.clone(), head + 18u64).to_f64()
+    let loca_short = ttf_bes16(bytes.clone(), head + 50u64) == 0i64
+    empty.ok = true
+    empty.cmap = chosen
+    empty.glyf = glyf
+    empty.loca = loca
+    empty.hmtx = hmtx
+    empty.num_hmtx = ttf_be16(bytes.clone(), hhea + 34u64)
+    empty.num_glyphs = ttf_be16(bytes.clone(), maxp + 4u64)
+    empty.loca_short = loca_short
+    empty.upem = if upem > 0.0 { upem } else { 1000.0 }
+    empty.ascent = ttf_bes16(bytes.clone(), hhea + 4u64).to_f64()
+    empty
+}
+
+fn ttf_glyph_id(font: TtfFont, cp: u64) -> u64 {
+    let base = font.cmap
+    let seg_count = ttf_be16(font.bytes.clone(), base + 6u64) / 2u64
+    let end_base = base + 14u64
+    let seg: u64 = seg_count
+    for i in 0..seg_count {
+        if cp <= ttf_be16(font.bytes.clone(), end_base + i * 2u64) {
+            seg = i
+            break
+        }
+    }
+    if seg >= seg_count { return 0u64 }
+    let start_base = end_base + 2u64 * seg_count + 2u64
+    let start = ttf_be16(font.bytes.clone(), start_base + seg * 2u64)
+    if cp < start { return 0u64 }
+    let delta_base = start_base + 2u64 * seg_count
+    let delta = ttf_bes16(font.bytes.clone(), delta_base + seg * 2u64)
+    let range_base = delta_base + 2u64 * seg_count
+    let range_off = ttf_be16(font.bytes.clone(), range_base + seg * 2u64)
+    if range_off == 0u64 {
+        let gid = (cp.to_i64() + delta) & 0xffffi64
+        return gid.to_u64()
+    }
+    let glyph_at = range_base + seg * 2u64 + range_off + 2u64 * (cp - start)
+    let raw = ttf_be16(font.bytes.clone(), glyph_at)
+    if raw == 0u64 { return 0u64 }
+    ((raw.to_i64() + delta) & 0xffffi64).to_u64()
+}
+
+fn ttf_advance(font: TtfFont, gid: u64) -> f64 {
+    if font.num_hmtx == 0u64 { return font.upem * 0.5 }
+    let idx = if gid < font.num_hmtx { gid } else { font.num_hmtx - 1u64 }
+    ttf_be16(font.bytes.clone(), font.hmtx + idx * 4u64).to_f64()
+}
+
+fn ttf_loca(font: TtfFont, gid: u64) -> u64 {
+    if font.loca_short {
+        ttf_be16(font.bytes.clone(), font.loca + gid * 2u64) * 2u64
+    } else {
+        ttf_be32(font.bytes.clone(), font.loca + gid * 4u64)
+    }
+}
+
+fn flatten_contour(pts_in: Vec<(f64, f64, bool)>) -> Vec<(f64, f64)> {
+    if pts_in.len() < 2u64 { return [] }
+    let expanded: Vec<(f64, f64, bool)> = []
+    let n = pts_in.len()
+    for i in 0..n {
+        let p = pts_in[i]
+        let q = pts_in[(i + 1u64) % n]
+        expanded.push(p)
+        if !p.2 && !q.2 {
+            expanded.push(((p.0 + q.0) / 2.0, (p.1 + q.1) / 2.0, true))
+        }
+    }
+    let start_idx: u64 = 0
+    for i in 0..expanded.len() {
+        if expanded[i].2 {
+            start_idx = i
+            break
+        }
+    }
+    let seq: Vec<(f64, f64, bool)> = []
+    for i in 0..expanded.len() {
+        seq.push(expanded[(start_idx + i) % expanded.len()])
+    }
+    let out: Vec<(f64, f64)> = [(seq[0].0, seq[0].1)]
+    let i: u64 = 1
+    while i < seq.len() {
+        if seq[i].2 {
+            out.push((seq[i].0, seq[i].1))
+            i += 1u64
+        } else {
+            let control = seq[i]
+            let end = if i + 1u64 < seq.len() { seq[i + 1u64] } else { seq[0] }
+            let from = out[out.len() - 1u64]
+            for step in 1..7u64 {
+                let t = step.to_f64() / 6.0
+                let u = 1.0 - t
+                let x = u * u * from.0 + 2.0 * u * t * control.0 + t * t * end.0
+                let y = u * u * from.1 + 2.0 * u * t * control.1 + t * t * end.1
+                out.push((x, y))
+            }
+            i += 2u64
+        }
+    }
+    out
+}
+
+fn ttf_contours(font: TtfFont, gid: u64, depth: u64) -> Vec<Vec<(f64, f64)>> {
+    let out: Vec<Vec<(f64, f64)>> = []
+    if depth > 4u64 || gid >= font.num_glyphs { return out }
+    let start = font.glyf + ttf_loca(font.clone(), gid)
+    let next = font.glyf + ttf_loca(font.clone(), gid + 1u64)
+    if start >= next || next > font.bytes.len() || start + 10u64 > font.bytes.len() { return out }
+    let num_contours = ttf_bes16(font.bytes.clone(), start)
+    if num_contours >= 0i64 {
+        let nc = num_contours.to_u64()
+        let at = start + 10u64
+        let ends: Vec<u64> = []
+        for _ in 0..nc {
+            ends.push(ttf_be16(font.bytes.clone(), at))
+            at += 2u64
+        }
+        let ins_len = ttf_be16(font.bytes.clone(), at)
+        at += 2u64 + ins_len
+        let total = if nc > 0u64 { ends[nc - 1u64] + 1u64 } else { 0u64 }
+        let flags_raw: Vec<u64> = []
+        while flags_raw.len() < total && at < next {
+            let flag = font.bytes[at].to_u64()
+            at += 1u64
+            flags_raw.push(flag)
+            if flag & 8u64 != 0u64 {
+                let repeat = font.bytes[at].to_u64()
+                at += 1u64
+                for _ in 0..repeat {
+                    flags_raw.push(flag)
+                }
+            }
+        }
+        let xs: Vec<f64> = []
+        let xcur: f64 = 0.0
+        for i in 0..total {
+            let flag = flags_raw[i]
+            if flag & 2u64 != 0u64 {
+                let byte = font.bytes[at].to_f64()
+                at += 1u64
+                if flag & 16u64 != 0u64 { xcur += byte } else { xcur -= byte }
+            } else if flag & 16u64 == 0u64 {
+                xcur += ttf_bes16(font.bytes.clone(), at).to_f64()
+                at += 2u64
+            }
+            xs.push(xcur)
+        }
+        let ys: Vec<f64> = []
+        let ycur: f64 = 0.0
+        for i in 0..total {
+            let flag = flags_raw[i]
+            if flag & 4u64 != 0u64 {
+                let byte = font.bytes[at].to_f64()
+                at += 1u64
+                if flag & 32u64 != 0u64 { ycur += byte } else { ycur -= byte }
+            } else if flag & 32u64 == 0u64 {
+                ycur += ttf_bes16(font.bytes.clone(), at).to_f64()
+                at += 2u64
+            }
+            ys.push(ycur)
+        }
+        let prev_end: u64 = 0
+        for ci in 0..nc {
+            let endp = ends[ci]
+            let pts: Vec<(f64, f64, bool)> = []
+            for i in prev_end..endp + 1u64 {
+                pts.push((xs[i], ys[i], flags_raw[i] & 1u64 != 0u64))
+            }
+            let flat = flatten_contour(pts.clone())
+            if flat.len() > 1u64 { out.push(flat.clone()) }
+            prev_end = endp + 1u64
+        }
+        return out
+    }
+    let at = start + 10u64
+    while at + 4u64 <= next {
+        let flags = ttf_be16(font.bytes.clone(), at)
+        let comp_gid = ttf_be16(font.bytes.clone(), at + 2u64)
+        at += 4u64
+        let arg1: i64 = 0
+        let arg2: i64 = 0
+        if flags & 1u64 != 0u64 {
+            arg1 = ttf_bes16(font.bytes.clone(), at)
+            arg2 = ttf_bes16(font.bytes.clone(), at + 2u64)
+            at += 4u64
+        } else {
+            let b1 = font.bytes[at].to_i64()
+            let b2 = font.bytes[at + 1u64].to_i64()
+            arg1 = if b1 >= 128i64 { b1 - 256i64 } else { b1 }
+            arg2 = if b2 >= 128i64 { b2 - 256i64 } else { b2 }
+            at += 2u64
+        }
+        let sx: f64 = 1.0
+        let sy: f64 = 1.0
+        let shx: f64 = 0.0
+        let shy: f64 = 0.0
+        if flags & 8u64 != 0u64 {
+            sx = ttf_bes16(font.bytes.clone(), at).to_f64() / 16384.0
+            sy = sx
+            at += 2u64
+        } else if flags & 0x40u64 != 0u64 {
+            sx = ttf_bes16(font.bytes.clone(), at).to_f64() / 16384.0
+            sy = ttf_bes16(font.bytes.clone(), at + 2u64).to_f64() / 16384.0
+            at += 4u64
+        } else if flags & 0x80u64 != 0u64 {
+            sx = ttf_bes16(font.bytes.clone(), at).to_f64() / 16384.0
+            shx = ttf_bes16(font.bytes.clone(), at + 2u64).to_f64() / 16384.0
+            shy = ttf_bes16(font.bytes.clone(), at + 4u64).to_f64() / 16384.0
+            sy = ttf_bes16(font.bytes.clone(), at + 6u64).to_f64() / 16384.0
+            at += 8u64
+        }
+        let (dx, dy) = if flags & 2u64 != 0u64 { (arg1.to_f64(), arg2.to_f64()) } else { (0.0f64, 0.0f64) }
+        let sub = ttf_contours(font.clone(), comp_gid, depth + 1u64)
+        for contour in sub.clone() {
+            let moved: Vec<(f64, f64)> = []
+            for (x, y) in contour.clone() {
+                moved.push((sx * x + shx * y + dx, shy * x + sy * y + dy))
+            }
+            if moved.len() > 1u64 { out.push(moved.clone()) }
+        }
+        if flags & 0x20u64 == 0u64 { break }
+    }
+    out
+}
+
+fn ttf_text_width(font: TtfFont, text: str, size: f64) -> f64 {
+    if !font.ok { return text.len().to_f64() * size * 0.5 }
+    let scale = size / font.upem
+    let total: f64 = 0.0
+    for c in text.chars() {
+        let cp: u32 = c
+        total += ttf_advance(font.clone(), ttf_glyph_id(font.clone(), cp.to_u64())) * scale
+    }
+    total
+}
+
+/// How many of sixteen points spread over the pixel lie inside the outline (nonzero winding).
+fn ttf_hits(edges: [((f64, f64), (f64, f64))], px: f64, py: f64) -> u64 {
+    let hits: u64 = 0
+    for k in 0..16u64 {
+        let sx = px + ((k % 4u64).to_f64() + 0.5) / 4.0
+        let sy = py + ((k / 4u64).to_f64() + 0.5) / 4.0
+        let wn: i64 = 0
+        for ((ax, ay), (bx, by)) in edges {
+            let is_left = (bx - ax) * (sy - ay) - (sx - ax) * (by - ay)
+            if ay <= sy {
+                if by > sy && is_left > 0.0 { wn += 1i64 }
+            } else if by <= sy && is_left < 0.0 {
+                wn -= 1i64
+            }
+        }
+        if wn != 0i64 { hits += 1u64 }
+    }
+    hits
+}
+
+fn ttf_draw_text(mut img: RgbImage, font: TtfFont, x_px: f64, y_top: f64, text: str, size: f64, color: (u8, u8, u8)) {
+    if !font.ok { return }
+    let scale = size / font.upem
+    let baseline = y_top + font.ascent * scale
+    let cx = x_px
+    for c in text.chars() {
+        let cp: u32 = c
+        let gid = ttf_glyph_id(font.clone(), cp.to_u64())
+        let contours = ttf_contours(font.clone(), gid, 0u64)
+        if contours.len() > 0u64 {
+            let edges: Vec<((f64, f64), (f64, f64))> = []
+            let min_x: f64 = 1.0e30
+            let max_x: f64 = -1.0e30
+            let min_y: f64 = 1.0e30
+            let max_y: f64 = -1.0e30
+            for contour in contours.clone() {
+                for i in 0..contour.len() {
+                    let p0 = contour[i]
+                    let p1 = contour[(i + 1u64) % contour.len()]
+                    let a = (cx + p0.0 * scale, baseline - p0.1 * scale)
+                    let b = (cx + p1.0 * scale, baseline - p1.1 * scale)
+                    edges.push((a, b))
+                    for (vx, vy) in [a, b] {
+                        if vx < min_x { min_x = vx }
+                        if vx > max_x { max_x = vx }
+                        if vy < min_y { min_y = vy }
+                        if vy > max_y { max_y = vy }
+                    }
+                }
+            }
+            let x_lo = min_x.floor().to_i64()
+            let x_hi = max_x.ceil().to_i64()
+            let y_lo = min_y.floor().to_i64()
+            let y_hi = max_y.ceil().to_i64()
+            let py = y_lo
+            while py <= y_hi {
+                let px = x_lo
+                while px <= x_hi {
+                    let hits = ttf_hits(edges, px.to_f64(), py.to_f64())
+                    if hits > 0u64 { img_blend(mut img, px, py, color, hits.to_f64() / 16.0) }
+                    px += 1i64
+                }
+                py += 1i64
+            }
+        }
+        cx += ttf_advance(font.clone(), gid) * scale
+    }
+}
+
+/// The app's own faces: Grenze Gotisch for titles, Inter for the small words.
+fn load_font(name: str) -> TtfFont needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read("${repo_prefix()}sinew/assets/fonts/${name}.ttf") catch { _ => [] }
+    ttf_parse(bytes)
+}
+
+struct FilmNote {
+    start: f64
+    len: f64
+    pitch: i64
+    vel: f64
+    voice: str
+}
+
+fn film_color(voice: str) -> (u8, u8, u8) {
+    match voice.clone() {
+        "men" => (214u8, 206u8, 196u8),
+        "piano" => (143u8, 163u8, 196u8),
+        "cello" => (172u8, 48u8, 56u8),
+        "recorder" => (201u8, 164u8, 92u8),
+        "bell" => (126u8, 106u8, 160u8),
+        "strings" => (172u8, 48u8, 56u8),
+        "flute" => (201u8, 164u8, 92u8),
+        "bass" => (96u8, 122u8, 104u8),
+        "drum" => (150u8, 96u8, 72u8),
+        "choir" => (188u8, 190u8, 206u8),
+        "horns" => (196u8, 112u8, 48u8),
+        "lute" => (194u8, 161u8, 77u8),
+        "dulcimer" => (143u8, 163u8, 196u8),
+        "shawm" => (127u8, 143u8, 78u8),
+        "bells" => (126u8, 106u8, 160u8),
+        "hurdy-gurdy" => (168u8, 82u8, 60u8),
+        _ => (150u8, 150u8, 150u8),
+    }
+}
+
+fn replace_all_text(s: str, from: str, to: str) -> str {
+    let out = s.clone()
+    let i: u64 = 0
+    while i < s.len() {
+        if s[i..s.len()].starts_with(from.clone()) {
+            out.push(to.clone())
+            i += from.len()
+        } else {
+            out.push(s[i..i + 1u64].clone())
+            i += 1u64
+        }
+    }
+    out
+}
+
+fn film_y_of(p: i64, lo_pitch: i64, hi_pitch: i64) -> f64 {
+    610.0 - (p - lo_pitch).to_f64() / (hi_pitch - lo_pitch).to_f64() * 440.0
+}
+
+fn film_word_y(p: i64, w: str, lo_pitch: i64, hi_pitch: i64) -> f64 {
+    let base = film_y_of(p, lo_pitch, hi_pitch)
+    if w == "do" || w == "na" || w == "no" || w == "bis" || w == "pa" || w == "cem" { base + 4.0 } else { base - 34.0 }
+}
+
+/// film WAV NOTES.json OUT.mp4 TITLE SUBTITLE 'seconds:Section|...'
+pub fn film_command(wav_path: str, notes_path: str, out_path: str, title: str, subtitle: str, sections_text: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    let font = load_font("GrenzeGotisch-wght")
+    let plain = load_font("Inter")
+    let sound = load_sound(wav_path.clone())
+    let frames_total = sound_frames(sound.clone())
+    let total_secs = frames_total.to_f64() / RATE.to_f64()
+    let env_max: Vec<f64> = Vec.with_capacity(frames_total)
+    {
+        let (l, r) = sound_pair(sound.clone())
+        for i in 0..frames_total {
+            let a = if i < l.len() { l[i].abs() } else { 0.0 }
+            let b = if i < r.len() { r[i].abs() } else { 0.0 }
+            env_max.push(if a > b { a } else { b })
+        }
+    }
+    let notes_bytes = std.sys.Fs.read(notes_path.clone()) catch { _ => {
+        std.sys.Stdio.eprintln("songwrite: cannot read $notes_path")
+        return 1u8
+    } }
+    let notes_root = engine.json.parse(notes_bytes.clone()) catch { e => {
+        std.sys.Stdio.eprintln("songwrite: $notes_path: ${e.message}")
+        return 1u8
+    } }
+    let notes: Vec<FilmNote> = []
+    match notes_root.kind.clone() {
+        engine.json.Kind.Arr(items) => {
+            for item in items.clone() {
+                match item.kind.clone() {
+                    engine.json.Kind.Arr(row) => {
+                        if row.len() >= 5u64 {
+                            notes.push(FilmNote { start: json_num(row[0].clone()), len: json_num(row[1].clone()), pitch: json_num(row[2].clone()).round().to_i64(), vel: json_num(row[3].clone()), voice: json_str(row[4].clone()) })
+                        }
+                    },
+                    _ => {}
+                }
+            }
+        },
+        _ => {}
+    }
+    if notes.len() == 0u64 {
+        std.sys.Stdio.eprintln("songwrite: no notes in $notes_path")
+        return 1u8
+    }
+    let lo_pitch: i64 = notes[0].pitch
+    let hi_pitch: i64 = notes[0].pitch
+    for n in notes.clone() {
+        if n.pitch < lo_pitch { lo_pitch = n.pitch }
+        if n.pitch > hi_pitch { hi_pitch = n.pitch }
+    }
+    lo_pitch -= 2i64
+    hi_pitch += 2i64
+    let wd: u64 = 1280
+    let ht: u64 = 720
+    let fps: u64 = 30
+    let scale_x: f64 = 120.0
+    let xoff: f64 = 400.0
+    let y0px: f64 = 170.0
+    let y1px: f64 = 610.0
+    let bh = (y1px - y0px) / (hi_pitch - lo_pitch).to_f64()
+    let wide_w = (total_secs * scale_x).to_u64() + wd + 800u64
+    let dim = img_new(wide_w, ht, 9u8, 7u8, 10u8)
+    for p in lo_pitch..hi_pitch + 1i64 {
+        if ((p % 12i64) + 12i64) % 12i64 == 2i64 {
+            let y = film_y_of(p, lo_pitch, hi_pitch).round().to_i64()
+            img_fill(mut dim, 0i64, y, (wide_w - 1u64).to_i64(), y, (34u8, 20u8, 26u8))
+        }
+    }
+    let lit = RgbImage { w: dim.w, h: dim.h, px: dim.px.clone() }
+    let ordered: Vec<FilmNote> = []
+    for n in notes.clone() {
+        if n.voice == "piano" { ordered.push(n.clone()) }
+    }
+    for n in notes.clone() {
+        if n.voice != "piano" { ordered.push(n.clone()) }
+    }
+    for n in ordered.clone() {
+        let c = film_color(n.voice.clone())
+        let f = 0.28 + 0.3 * n.vel
+        let dim_col = ((c.0.to_f64() * f).to_i64().to_u8(), (c.1.to_f64() * f).to_i64().to_u8(), (c.2.to_f64() * f).to_i64().to_u8())
+        let lit_col = (std.num.min<i64>(255i64, (c.0.to_f64() * (1.0 + 0.25 * n.vel)).round().to_i64()).to_u8(), std.num.min<i64>(255i64, (c.1.to_f64() * (1.0 + 0.25 * n.vel)).round().to_i64()).to_u8(), std.num.min<i64>(255i64, (c.2.to_f64() * (1.0 + 0.25 * n.vel)).round().to_i64()).to_u8())
+        let x0 = (xoff + n.start * scale_x).round().to_i64()
+        let x1 = (xoff + (n.start + n.len) * scale_x - 3.0).round().to_i64()
+        let yy = film_y_of(n.pitch, lo_pitch, hi_pitch)
+        let ya = (yy - bh * 0.42).round().to_i64()
+        let yb = (yy + bh * 0.42).round().to_i64()
+        img_rounded(mut dim, x0, ya, x1, yb, 3.0, dim_col)
+        img_rounded(mut lit, x0, ya, x1, yb, 3.0, lit_col)
+    }
+    let sections: Vec<(f64, str)> = []
+    for piece in sections_text.split("|") {
+        if piece == "" { continue }
+        let parts = piece.split(":")
+        if parts.len() >= 2u64 {
+            let at = std.num.parse_f64(parts[0].clone()) catch { _ => 0.0 }
+            sections.push((at, parts[1].clone()))
+        }
+    }
+    for (a, label) in sections.clone() {
+        ttf_draw_text(mut dim, font.clone(), xoff + a * scale_x + 8.0, 128.0, label.clone(), 28.0, (190u8, 176u8, 160u8))
+        let sx = (xoff + a * scale_x).round().to_i64()
+        img_fill(mut dim, sx, 130i64, sx, 610i64, (74u8, 28u8, 36u8))
+    }
+    let words_path = replace_all_text(notes_path.clone(), "-notes", "-words")
+    let words: Vec<(f64, i64, str)> = []
+    let words_there = std.sys.Fs.exists(words_path.clone()) catch { _ => false }
+    if words_there {
+        let wb = std.sys.Fs.read(words_path.clone()) catch { _ => return 1u8 }
+        let wroot = engine.json.parse(wb.clone()) catch { _ => return 1u8 }
+        match wroot.kind.clone() {
+            engine.json.Kind.Arr(items) => {
+                for item in items.clone() {
+                    match item.kind.clone() {
+                        engine.json.Kind.Arr(row) => {
+                            if row.len() >= 3u64 { words.push((json_num(row[0].clone()), json_num(row[1].clone()).round().to_i64(), json_str(row[2].clone()))) }
+                        },
+                        _ => {}
+                    }
+                }
+            },
+            _ => {}
+        }
+    }
+    for (a, p, w) in words.clone() {
+        let wy = film_word_y(p, w.clone(), lo_pitch, hi_pitch)
+        ttf_draw_text(mut dim, font.clone(), xoff + a * scale_x + 2.0, wy, w.clone(), 24.0, (120u8, 96u8, 92u8))
+        ttf_draw_text(mut lit, font.clone(), xoff + a * scale_x + 2.0, wy, w.clone(), 24.0, (240u8, 226u8, 206u8))
+    }
+    let top = img_new(wd, ht, 0u8, 0u8, 0u8)
+    ttf_draw_text(mut top, font.clone(), 48.0, 26.0, title.clone(), 56.0, (226u8, 214u8, 196u8))
+    ttf_draw_text(mut top, plain.clone(), 52.0, 92.0, subtitle.clone(), 17.0, (140u8, 124u8, 128u8))
+    let legend_order: Vec<str> = ["men", "piano", "cello", "recorder", "bell", "strings", "flute", "bass", "drum", "choir", "horns", "lute", "dulcimer", "shawm", "bells", "hurdy-gurdy"]
+    let xx: f64 = 52.0
+    for voice in legend_order {
+        let used = false
+        for n in notes.clone() {
+            if n.voice == voice { used = true }
+        }
+        if !used { continue }
+        let cap = capitalise(voice.clone())
+        img_fill(mut top, xx.round().to_i64(), 660i64, xx.round().to_i64() + 14i64, 674i64, film_color(voice.clone()))
+        ttf_draw_text(mut top, plain.clone(), xx + 22.0, 655.0, cap.clone(), 17.0, (170u8, 158u8, 150u8))
+        xx += 50.0 + ttf_text_width(plain.clone(), cap.clone(), 17.0).round() + 16.0
+    }
+    let top_mask: Vec<bool> = []
+    for i in 0..(wd * ht) {
+        top_mask.push(top.px[i * 3u64] != 0u8 || top.px[i * 3u64 + 1u64] != 0u8 || top.px[i * 3u64 + 2u64] != 0u8)
+    }
+    let af = std.sys.Env.var("AF").unwrap_or("loudnorm=I=-16:TP=-1.5:LRA=11")
+    let ffmpeg_args: Vec<str> = ["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "${wd}x${ht}".clone(), "-r", "30", "-i", "-", "-i", wav_path.clone(), "-af", af.clone(), "-ar", "48000", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart", "-shortest", out_path.clone()]
+    let cmd = std.sys.command("ffmpeg")
+    for a in ffmpeg_args {
+        std.sys.arg(mut cmd, a.clone())
+    }
+    let child = std.sys.spawn_stdin(cmd) catch { _ => {
+        std.sys.Stdio.eprintln("songwrite: cannot run ffmpeg")
+        return 1u8
+    } }
+    let frame: Vec<u8> = Vec.with_capacity(wd * ht * 3u64)
+    let total_frames = (total_secs * fps.to_f64()).to_u64()
+    let failed = false
+    for fidx in 0..total_frames {
+        let stime = fidx.to_f64() / fps.to_f64()
+        let off = (stime * scale_x).to_u64()
+        let fi: u64 = 0
+        while fi < wd * ht * 3u64 {
+            frame.push(0u8)
+            fi += 1u64
+        }
+        for row in 0..ht {
+            let src_base = (row * wide_w + off) * 3u64
+            let dst_base = row * wd * 3u64
+            for col in 0..wd {
+                if src_base + col * 3u64 + 2u64 < dim.px.len() {
+                    frame[dst_base + col * 3u64] = dim.px[src_base + col * 3u64]
+                    frame[dst_base + col * 3u64 + 1u64] = dim.px[src_base + col * 3u64 + 1u64]
+                    frame[dst_base + col * 3u64 + 2u64] = dim.px[src_base + col * 3u64 + 2u64]
+                }
+            }
+        }
+        for n in notes.clone() {
+            if n.start <= stime && stime < n.start + n.len {
+                let x0f = xoff + n.start * scale_x - off.to_f64()
+                let x1f = xoff + (n.start + n.len) * scale_x - off.to_f64()
+                let x0 = x0f.to_i64()
+                if x0 < 0i64 { x0 = 0i64 }
+                let x1 = x1f.to_i64()
+                if x1 > wd.to_i64() { x1 = wd.to_i64() }
+                let yy = film_y_of(n.pitch, lo_pitch, hi_pitch)
+                let y0 = (yy - bh * 0.42).to_i64()
+                let y1 = (yy + bh * 0.42).to_i64() + 1i64
+                for yy2 in y0..y1 {
+                    if yy2 < 0i64 || yy2 >= ht.to_i64() { continue }
+                    for xx2 in x0..x1 {
+                        let srcx = (off.to_i64() + xx2).to_u64()
+                        let src_at = (yy2.to_u64() * wide_w + srcx) * 3u64
+                        let dst_at = (yy2.to_u64() * wd + xx2.to_u64()) * 3u64
+                        if src_at + 2u64 < lit.px.len() && dst_at + 2u64 < frame.len() {
+                            frame[dst_at] = lit.px[src_at]
+                            frame[dst_at + 1u64] = lit.px[src_at + 1u64]
+                            frame[dst_at + 2u64] = lit.px[src_at + 2u64]
+                        }
+                    }
+                }
+            }
+        }
+        for (a, p, w) in words.clone() {
+            if a <= stime && stime < a + 1.6 {
+                let x0f = xoff + a * scale_x - off.to_f64()
+                let x0 = x0f.to_i64()
+                if x0 < 0i64 { x0 = 0i64 }
+                let x1 = x0f.to_i64() + 26i64 + 13i64 * w.len().to_i64()
+                if x1 > wd.to_i64() { x1 = wd.to_i64() }
+                let y0 = film_word_y(p, w.clone(), lo_pitch, hi_pitch).to_i64() - 1i64
+                for yy2 in y0..y0 + 32i64 {
+                    if yy2 < 0i64 || yy2 >= ht.to_i64() { continue }
+                    for xx2 in x0..x1 {
+                        let srcx = (off.to_i64() + xx2).to_u64()
+                        let src_at = (yy2.to_u64() * wide_w + srcx) * 3u64
+                        let dst_at = (yy2.to_u64() * wd + xx2.to_u64()) * 3u64
+                        if src_at + 2u64 < lit.px.len() && dst_at + 2u64 < frame.len() {
+                            frame[dst_at] = lit.px[src_at]
+                            frame[dst_at + 1u64] = lit.px[src_at + 1u64]
+                            frame[dst_at + 2u64] = lit.px[src_at + 2u64]
+                        }
+                    }
+                }
+            }
+        }
+        let sample_at = (stime * RATE.to_f64()).to_u64()
+        let wlevel: f64 = 0.0
+        let ei = sample_at
+        while ei < sample_at + 1600u64 && ei < env_max.len() {
+            if env_max[ei] > wlevel { wlevel = env_max[ei] }
+            ei += 1u64
+        }
+        let play_g = (40.0 + 120.0 * wlevel).round().to_i64().to_u8()
+        let play_b = (50.0 + 90.0 * wlevel).round().to_i64().to_u8()
+        for yy2 in 170i64..610i64 {
+            for xx2 in [399i64, 400i64] {
+                let dst_at = (yy2.to_u64() * wd + xx2.to_u64()) * 3u64
+                frame[dst_at] = 200u8
+                frame[dst_at + 1u64] = play_g
+                frame[dst_at + 2u64] = play_b
+            }
+        }
+        for i in 0..(wd * ht) {
+            if top_mask[i] {
+                frame[i * 3u64] = top.px[i * 3u64]
+                frame[i * 3u64 + 1u64] = top.px[i * 3u64 + 1u64]
+                frame[i * 3u64 + 2u64] = top.px[i * 3u64 + 2u64]
+            }
+        }
+        let wrote_result = try child.write_all(frame.clone())
+        match wrote_result {
+            .Ok(_) => {},
+            .Err(_) => {
+                failed = true
+                break
+            }
+        }
+        frame.clear()
+    }
+    child.close_stdin()
+    if failed {
+        std.sys.PipeChild.abort(move child)
+        return 1u8
+    }
+    let output = std.sys.PipeChild.close(move child) catch { _ => return 1u8 }
+    if output.status is .Code(0) { 0u8 } else { 1u8 }
+}
+
+fn capitalise(s: str) -> str {
+    if s.len() == 0u64 { return s.clone() }
+    let first = s.byte(0u64)
+    let out = ""
+    if first >= 97u8 && first <= 122u8 {
+        out.push_byte(first - 32u8)
+    } else {
+        out.push(s[0..1u64].clone())
+    }
+    out.push(s[1..s.len()].clone())
+    out
+}

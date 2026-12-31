@@ -1,0 +1,557 @@
+/// men.py: a gang of real low men that sings any tune with real words. The voices are six men
+/// from VocalSet (CC BY 4.0, see voices/CREDITS.md), who sing "Dona nobis pacem" and "Row, row,
+/// row your boat". Each word is cut out and rebuilt pulse by pulse of the voice at a new pitch
+/// and length: consonants keep their speed, only the vowel stretches (the time from the vowel's
+/// first mark to its last, with the marks themselves taken from a pitch tracker over the
+/// recording). `size` under 1 makes a bigger man; `growl` makes every other pulse weak.
+namespace sinew_compose
+
+const LEAD_ROW1: f64 = 0.03
+
+fn lead_of(base: str) -> f64 {
+    match base.clone() {
+        "row1" => 0.03,
+        "row2" => 0.05,
+        "row3" => 0.05,
+        "down" => 0.075,
+        "the" => 0.05,
+        "stream" => 0.26,
+        "life" => 0.07,
+        "but" => 0.075,
+        "a" => 0.02,
+        "dream" => 0.11,
+        "do" => 0.06,
+        "na" => 0.075,
+        "no" => 0.075,
+        "bis" => 0.075,
+        "pa" => 0.07,
+        "cem" => 0.13,
+        "is" => 0.03,
+        _ => 0.05,
+    }
+}
+
+fn coda_of(base: str) -> f64 {
+    match base.clone() {
+        "row1" => 0.05,
+        "row2" => 0.05,
+        "row3" => 0.05,
+        "down" => 0.17,
+        "the" => 0.02,
+        "stream" => 0.2,
+        "life" => 0.17,
+        "but" => 0.09,
+        "a" => 0.03,
+        "dream" => 0.2,
+        "do" => 0.05,
+        "na" => 0.05,
+        "no" => 0.05,
+        "bis" => 0.2,
+        "pa" => 0.04,
+        "cem" => 0.2,
+        "is" => 0.1,
+        _ => 0.06,
+    }
+}
+
+/// The voices folder under compose/ (found from the root, sinew/, or sinew/compose/).
+pub fn voices_dir() -> str needs { std.sys.Fs } {
+    let pre = repo_prefix()
+    "${pre}compose/voices/".clone()
+}
+
+/// Read a voice recording as mono f64 samples at 48 kHz, decoded by ffmpeg as the Python did.
+pub fn read_voice(path: str) -> Vec<f64> needs { std.sys.Process } {
+    let bytes = run_bytes_program("ffmpeg", ["-v", "error", "-i", path.clone(), "-ac", "1", "-ar", "48000", "-f", "f32le", "-"])
+    numbers.f32_samples_from_bytes(bytes.clone())
+}
+
+fn interp_flat(x: [f64], lo: u64, hi: u64, pos: f64) -> f64 {
+    if hi <= lo { return 0.0 }
+    if pos <= lo.to_f64() { return x[lo] }
+    if pos >= (hi - 1u64).to_f64() { return x[hi - 1u64] }
+    let base = pos.floor().to_u64()
+    let frac = pos - base.to_f64()
+    x[base] + frac * (x[base + 1u64] - x[base])
+}
+
+/// Pitch (Hz) and confidence per frame of a recording, and the frame times: autocorrelation of
+/// each Hann windowed frame in two FFTs, the best lag in range (peaks first, then the plain
+/// maximum), lightly penalised toward shorter lags, exactly as men.py's _f0 did.
+pub fn voice_f0(x: Vec<f64>, lo: f64 = 60.0, hi: f64 = 420.0, hop: u64 = 240) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+    let w: u64 = 3072
+    let nf: u64 = 1
+    if x.len() > w { nf = (x.len() - w) / hop }
+    let a = (RATE.to_f64() / hi).to_u64()
+    let b = (RATE.to_f64() / lo).to_u64()
+    let win = numbers.hanning(w)
+    let plan = numbers.FftPlan.new(2u64 * w)
+    let win_spec = plan.rfft(win.clone())
+    let win_power: Vec<numbers.Complex> = []
+    for c in win_spec.clone() {
+        win_power.push(numbers.Complex { re: c.re * c.re + c.im * c.im, im: 0.0 })
+    }
+    let wa_full = plan.irfft(win_power.clone())
+    let wa: Vec<f64> = wa_full.slice(0u64, b + 2u64)
+    let f0: Vec<f64> = Vec.with_capacity(nf)
+    let conf: Vec<f64> = Vec.with_capacity(nf)
+    let times: Vec<f64> = Vec.with_capacity(nf)
+    let qlen = b - a
+    for frame in 0..nf {
+        let start = frame * hop
+        let mean: f64 = 0.0
+        let seg: Vec<f64> = Vec.with_capacity(w)
+        for i in 0..w {
+            let v = if start + i < x.len() { x[start + i] } else { 0.0 }
+            seg.push(v)
+            mean += v
+        }
+        let mean = mean / w.to_f64()
+        let windowed: Vec<f64> = []
+        for i in 0..w {
+            windowed.push((seg[i] - mean) * win[i])
+        }
+        let spec = plan.rfft(windowed.clone())
+        let power: Vec<numbers.Complex> = []
+        for c in spec.clone() {
+            power.push(numbers.Complex { re: c.re * c.re + c.im * c.im, im: 0.0 })
+        }
+        let auto_full = plan.irfft(power.clone())
+        let norm = if auto_full[0] / wa[0] > 0.000000000001 { auto_full[0] / wa[0] } else { 0.000000000001 }
+        let q: Vec<f64> = Vec.with_capacity(qlen)
+        let mx: f64 = -1.0e300
+        let argmax_q: u64 = 0
+        for i in 0..qlen {
+            let lag = a + i
+            let r = auto_full[lag] / wa[lag] / norm
+            let v = r - 0.00025 * i.to_f64()
+            q.push(v)
+            if v > mx {
+                mx = v
+                argmax_q = i
+            }
+        }
+        let pick = argmax_q
+        let i: u64 = 1
+        while i + 1u64 < qlen {
+            if q[i] > q[i - 1u64] && q[i] >= q[i + 1u64] && q[i] > 0.88 * mx {
+                pick = i
+                break
+            }
+            i += 1u64
+        }
+        let lag = a + pick
+        let r_at_lag = auto_full[lag] / wa[lag] / norm
+        f0.push(RATE.to_f64() / lag.to_f64())
+        conf.push(r_at_lag)
+        times.push((frame * hop).to_f64() / RATE.to_f64() + (w / 2u64).to_f64() / RATE.to_f64())
+    }
+    (f0.clone(), conf.clone(), times.clone())
+}
+
+/// A voice recording with its pulse marks: samples, mark times (in samples), the period at each
+/// mark, whether it is voiced, and the amplitude envelope.
+pub struct TakeData {
+    pub samples: Vec<f64> = []
+    pub marks: Vec<f64> = []
+    pub periods: Vec<f64> = []
+    pub voiced: Vec<f64> = []
+    pub envelope: Vec<f64> = []
+}
+
+/// Take a recording apart pulse by pulse, as men.py's take did (the marks follow the wave's own
+/// peaks in voiced stretches, and step by 240 samples in unvoiced ones).
+pub fn take_voice(name: str, dir: str) -> TakeData needs { std.sys.Process } {
+    let raw = read_voice("$dir$name.flac".clone())
+    if raw.len() == 0u64 { return TakeData {} }
+    let mean_x: f64 = 0.0
+    for v in raw.clone() {
+        mean_x += v
+    }
+    mean_x /= raw.len().to_f64()
+    let x: Vec<f64> = []
+    for v in raw.clone() {
+        x.push(v - mean_x)
+    }
+    let (f0, conf, times) = voice_f0(x.clone(), 60.0, 420.0, 240u64)
+    let npow = numbers.next_power_of_two(x.len())
+    let plan = numbers.FftPlan.new(npow)
+    let spec = plan.rfft(x.clone())
+    let freqs = numbers.rfftfreq(npow, 1.0 / RATE.to_f64())
+    for k in 0..spec.len() {
+        let f = freqs[k] / 700.0
+        let g = (-(f.pow(4.0))).exp()
+        spec[k].re *= g
+        spec[k].im *= g
+    }
+    let y_full = plan.irfft(spec.clone())
+    if y_full.len() > x.len() { y_full = y_full.slice(0u64, x.len()) }
+    let ymin: f64 = 0.0
+    let ymax: f64 = 0.0
+    for v in y_full.clone() {
+        if v < ymin { ymin = v }
+        if v > ymax { ymax = v }
+    }
+    if ymin.abs() > ymax.abs() {
+        for v in mut y_full {
+            v *= -1.0
+        }
+    }
+    let marks: Vec<f64> = []
+    let periods: Vec<f64> = []
+    let voiced: Vec<f64> = []
+    let s: f64 = 200.0
+    while s < x.len().to_f64() - 1200.0 {
+        let c_at = numbers.interp(s / RATE.to_f64(), times.clone(), conf.clone())
+        if c_at > 0.7 {
+            let p = RATE.to_f64() / numbers.interp(s / RATE.to_f64(), times.clone(), f0.clone())
+            marks.push(s)
+            periods.push(p)
+            voiced.push(1.0)
+            let g = s + p
+            let a = (g - 0.18 * p).to_u64()
+            let wlen = (0.36 * p).to_u64()
+            if wlen == 0u64 || a >= y_full.len() {
+                s = g
+            } else {
+                let wend = if a + wlen < y_full.len() { a + wlen } else { y_full.len() }
+                let best = a
+                let best_v = y_full[a]
+                for i in a + 1u64..wend {
+                    if y_full[i] > best_v {
+                        best_v = y_full[i]
+                        best = i
+                    }
+                }
+                let joined = voiced[voiced.len() - 1u64] > 0.0 && voiced.len() > 2u64 && voiced[voiced.len() - 2u64] > 0.0
+                if joined {
+                    s = 0.5 * g + 0.5 * best.to_f64()
+                } else {
+                    s = best.to_f64()
+                }
+            }
+        } else {
+            marks.push(s)
+            periods.push(240.0)
+            voiced.push(0.0)
+            s += 240.0
+        }
+    }
+    // The envelope: windowed RMS over 960 samples (480 back, 479 forward), as the same-mode
+    // convolution of the squares with a thousand-sample box.
+    let prefix: Vec<f64> = Vec.with_capacity(x.len() + 1u64)
+    prefix.push(0.0)
+    for v in x.clone() {
+        prefix.push(prefix[prefix.len() - 1u64] + v * v)
+    }
+    let envelope: Vec<f64> = Vec.with_capacity(x.len())
+    for i in 0..x.len() {
+        let lo = if i >= 480u64 { i - 480u64 } else { 0u64 }
+        let hi = if i + 480u64 < x.len() { i + 480u64 } else { x.len() }
+        let window_sum = prefix[hi] - prefix[lo]
+        envelope.push((window_sum / 960.0).sqrt())
+    }
+    TakeData { samples: x.clone(), marks: marks.clone(), periods: periods.clone(), voiced: voiced.clone(), envelope: envelope.clone() }
+}
+
+fn json_num(v: engine.json.JVal) -> f64 {
+    match v.kind.clone() {
+        engine.json.Kind.Num(x) => x,
+        _ => 0.0,
+    }
+}
+
+fn json_str(v: engine.json.JVal) -> str {
+    match v.kind.clone() {
+        engine.json.Kind.Str(s) => s.clone(),
+        _ => "",
+    }
+}
+
+fn span_or_zero(words: Map<str, Vec<(f64, f64)>>, key: str) -> (f64, f64) {
+    match words.lookup(key.clone()) {
+        .Some(v) => if v.len() > 0u64 { v[0] } else { (0.0f64, 0.0f64) },
+        .None => (0.0f64, 0.0f64),
+    }
+}
+
+/// One word span (start, vowel start, vowel end, end in seconds) of a take, from words.json
+/// with the lead and coda rules of men.py.
+pub fn word_span(words: Map<str, Vec<(f64, f64)>>, word: str) -> (f64, f64, f64, f64) {
+    let seg = words.lookup(word.clone())
+    let span = match seg {
+        .Some(v) => v.clone(),
+        .None => return (0.0, 0.0, 0.0, 0.0),
+    }
+    if span.len() == 0u64 { return (0.0, 0.0, 0.0, 0.0) }
+    let (a, b) = span[0]
+    let keys: Vec<str> = []
+    for k in words.keys_view().clone() {
+        keys.push(k.clone())
+    }
+    // keys sorted by their start, stable as Python's sorted on the dict's order
+    let order: Vec<u64> = []
+    for i in 0..keys.len() {
+        order.push(i)
+    }
+    let i: u64 = 1
+    while i < order.len() {
+        let j = i
+        while j > 0u64 {
+            let prev = order[j - 1u64]
+            let cur = order[j]
+            let pa = span_or_zero(words.clone(), keys[prev].clone()).0
+            let ca = span_or_zero(words.clone(), keys[cur].clone()).1
+            let cb = span_or_zero(words.clone(), keys[cur].clone()).0
+            let _ = ca
+            if pa <= cb { break }
+            order[j - 1u64] = cur
+            order[j] = prev
+            j -= 1u64
+        }
+        i += 1u64
+    }
+    let sorted_keys: Vec<str> = []
+    for idx in order.clone() {
+        sorted_keys.push(keys[idx].clone())
+    }
+    let wi: u64 = sorted_keys.len()
+    for i in 0..sorted_keys.len() {
+        if sorted_keys[i] == word { wi = i }
+    }
+    let base = if word == "pa2" { "pa" } else if word == "cem2" { "cem" } else { word.clone() }
+    let st = a - lead_of(base.clone())
+    if st < 0.0 { st = 0.0 }
+    let e = b + 0.12
+    if wi + 1u64 < sorted_keys.len() {
+        let next_key = sorted_keys[wi + 1u64].clone()
+        let next_base = if next_key == "pa2" { "pa" } else if next_key == "cem2" { "cem" } else { next_key.clone() }
+        let next_start = span_or_zero(words.clone(), next_key.clone()).0
+        let cand = next_start - lead_of(next_base.clone()) * 0.9
+        if cand < e { e = cand }
+    }
+    if base == "do" || base == "no" || base == "pa" { e = b - 0.03 }
+    if e < b - 0.05 { e = b - 0.05 }
+    let c = coda_of(base.clone())
+    let cap = (e - a) * 0.4
+    if cap < c { c = cap }
+    let vowel_end = e - c
+    (st, a + 0.05, if a + 0.09 > vowel_end { a + 0.09 } else { vowel_end }, e)
+}
+
+/// All the word spans of words.json, by take then word.
+pub fn load_word_spans(dir: str) -> Map<str, Map<str, Vec<(f64, f64)>>> needs { std.sys.Fs, std.sys.Stdio } {
+    let out: Map<str, Map<str, Vec<(f64, f64)>>> = Map.new<str, Map<str, Vec<(f64, f64)>>>()
+    let bytes = std.sys.Fs.read("$dir/words.json".clone()) catch { _ => {
+        std.sys.Stdio.eprintln("songwrite: cannot read $dir/words.json")
+        return out
+    } }
+    let root = engine.json.parse(bytes.clone()) catch { e => {
+        std.sys.Stdio.eprintln("songwrite: words.json: ${e.message}")
+        return out
+    } }
+    match root.kind.clone() {
+        engine.json.Kind.Obj(members) => {
+            for m in members.clone() {
+                let take_words: Map<str, Vec<(f64, f64)>> = Map.new<str, Vec<(f64, f64)>>()
+                match m.value.kind.clone() {
+                    engine.json.Kind.Obj(words) => {
+                        for w in words.clone() {
+                            match w.value.kind.clone() {
+                                engine.json.Kind.Arr(items) => {
+                                    if items.len() >= 2u64 {
+                                        take_words.insert(w.key.clone(), [(json_num(items[0].clone()), json_num(items[1].clone()))])
+                                    }
+                                },
+                                _ => {}
+                            }
+                        }
+                    },
+                    _ => {}
+                }
+                out.insert(m.key.clone(), take_words.clone())
+            }
+        },
+        _ => {}
+    }
+    out
+}
+
+/// One word to sing: its word in the take, pitch points (seconds, midi), its end, and its force.
+pub struct MenWord {
+    pub word: str = ""
+    pub pts: Vec<(f64, i64)> = []
+    pub end: f64 = 0.0
+    pub vel: f64 = 0.5
+}
+
+/// Sing words pulse by pulse into the mono `out` (mutated), as men.py's sing did. The vowel
+/// falls on the beat: the word's lead-in is laid so its vowel starts at the first pitch point.
+pub fn sing_words(mut out: Vec<f64>, take: TakeData, spans: Map<str, Vec<(f64, f64)>>, words_in: Vec<MenWord>, mut meter: numbers.Rng, size: f64 = 1.0, cents: f64 = 0.0, late: f64 = 0.0, gain: f64 = 1.0, growl: f64 = 0.0, vib: f64 = 18.0, oct: i64 = 0, shake: f64 = 9.0) {
+    let vr = meter.uniform(4.3, 5.2)
+    let ph = meter.uniform(0.0, 6.28)
+    let tilt = meter.uniform(0.0, 6.28)
+    let _ = tilt
+    let x = take.samples.clone()
+    let mt = take.marks.clone()
+    if mt.len() == 0u64 || x.len() == 0u64 { return }
+    let mp = take.periods.clone()
+    let mv = take.voiced.clone()
+    for q in words_in.clone() {
+        if q.pts.len() == 0u64 { continue }
+        if spans.lookup(q.word.clone()).is_none() { continue }
+        let (st, v0, v1, e) = word_span(spans.clone(), q.word.clone())
+        let t0 = q.pts[0].0 + late + meter.normal(0.0, 0.013)
+        let word_end = q.end + late + meter.normal(0.0, 0.02)
+        let a = st - (v0 - 0.05) + t0
+        let lead = v0 - st
+        let coda = e - v1
+        let body = word_end - (a + lead) - coda
+        if body < 0.05 { body = 0.05 }
+        let kk: Vec<f64> = [a, a + lead, a + lead + body, a + lead + body + coda]
+        let qq: Vec<f64> = [st, v0, v1, e]
+        let seg_lo = (v0 * RATE.to_f64()).to_u64()
+        let seg_hi = (v1 * RATE.to_f64()).to_u64()
+        let energy: f64 = 0.0
+        let count: u64 = 0
+        let si = seg_lo
+        while si < seg_hi && si < x.len() {
+            energy += x[si] * x[si]
+            count += 1u64
+            si += 1u64
+        }
+        let level_vowel = if count > 0u64 { (energy / count.to_f64()).sqrt() } else { 0.0 }
+        let g0 = gain * q.vel / (level_vowel + 0.000001) * 0.1
+        let sm: Vec<(f64, i64)> = []
+        for pt in q.pts.clone() {
+            sm.push((pt.0 + late, pt.1))
+        }
+        let s = a * RATE.to_f64()
+        let wob = meter.normal(0.0, shake)
+        let alt: f64 = 1.0
+        while s < kk[3] * RATE.to_f64() {
+            let t = s / RATE.to_f64()
+            let u = numbers.interp(t, kk.clone(), qq.clone()) * RATE.to_f64()
+            let i = numbers.searchsorted(mt.clone(), u)
+            if i < 1u64 { i = 1u64 }
+            if mt.len() > 1u64 && i > mt.len() - 1u64 { i = mt.len() - 1u64 }
+            if i >= 1u64 && u - mt[i - 1u64] < mt[i] - u { i -= 1u64 }
+            let is_voiced = i < mv.len() && mv[i] > 0.0
+            let p = if i < mp.len() { mp[i] } else { 240.0 }
+            let step = p
+            if is_voiced {
+                let mcur = sm[0].1.to_f64()
+                for idx in 1..sm.len() {
+                    let ta = sm[idx].0
+                    let pa = sm[idx].1
+                    let wgt = if t < ta - 0.05 { 0.0 } else if t > ta + 0.05 { 1.0 } else { 0.5 - 0.5 * std.f64.cos(std.f64.PI * (t - ta + 0.05) / 0.1) }
+                    mcur += (pa.to_f64() - mcur) * wgt
+                }
+                let since = t - t0
+                wob += meter.normal(0.0, 0.9) - 0.02 * wob
+                let since_pos = if since + 0.05 > 0.0 { since + 0.05 } else { 0.0 }
+                let dip = if q.vel > 0.5 { 70.0 * (-since_pos / 0.055).exp() } else { 0.0 }
+                let vib_amt = vib * std.num.min<f64>(1.0, std.num.max<f64>(0.0, (since - 0.45) / 0.5)) * std.f64.sin(2.0 * std.f64.PI * vr * t + ph)
+                let c = cents + wob - dip + vib_amt
+                let f = 440.0 * std.f64.pow(2.0, (mcur + oct.to_f64() - 69.0 + c / 100.0) / 12.0)
+                step = RATE.to_f64() / f
+            }
+            let h = if is_voiced && step < p { std.num.min<f64>(p, step * 1.15) } else { p }
+            let h_int = h.to_u64()
+            let h_use = if h_int < 40u64 { 40u64 } else { h_int }
+            let kpos = mt[i].to_u64()
+            let w_half = (h_use.to_f64() / size).to_u64()
+            let am: f64 = 1.0
+            let s_at = s
+            alt = -alt
+            if is_voiced && growl != 0.0 {
+                am = 1.0 + growl * (0.55 * alt + meter.normal(0.0, 0.22))
+                s_at = s + growl * alt * 0.03 * step
+            }
+            if is_voiced {
+                let ratio = if step / p > 1.0 { step / p } else { 1.0 }
+                am *= ratio.pow(0.5)
+            }
+            let j_signed = s_at.to_i64() - w_half.to_i64()
+            if j_signed >= 0i64 {
+                let j = j_signed.to_u64()
+                let width = 2u64 * w_half + 1u64
+                if j + width <= out.len() {
+                    let lo = if kpos > h_use + 2u64 { kpos - h_use - 2u64 } else { 0u64 }
+                    let hi = if kpos + h_use + 3u64 < x.len() { kpos + h_use + 3u64 } else { x.len() }
+                    for ridx in 0..width {
+                        let r = ridx.to_i64() - w_half.to_i64()
+                        let pos = kpos.to_f64() + r.to_f64() * size
+                        let sample = interp_flat(x, lo, hi, pos)
+                        let win = 0.5 + 0.5 * std.f64.cos(std.f64.PI * r.to_f64() / w_half.to_f64())
+                        out[j + ridx] += sample * win * g0 * am
+                    }
+                }
+            }
+            s += step
+        }
+    }
+}
+
+/// One singer of a gang: a take, a size, and the draws that may be left to the meter.
+pub struct MenWho {
+    pub take: str = ""
+    pub size: f64 = 1.0
+    pub cents: f64 = 0.0
+    pub has_cents: bool = false
+    pub late: f64 = 0.0
+    pub has_late: bool = false
+    pub gain: f64 = 1.0
+    pub growl: f64 = 0.0
+    pub vib: f64 = 0.0
+    pub has_vib: bool = false
+    pub oct: i64 = 0
+    pub pan: f64 = 0.0
+    pub has_pan: bool = false
+}
+
+/// A gang of men singing words (only the words each man's take has): stereo, each man placed
+/// by his pan. The meter draws are made in men.py's order even where a man carries his own
+/// cents, late or pan, so the march of draws matches.
+pub fn men_gang(words: Vec<MenWord>, length: f64, who: Vec<MenWho>, spans_all: Map<str, Map<str, Vec<(f64, f64)>>>, mut cache: Map<str, TakeData>, seed: u64 = 1, vib: f64 = 16.0, width: f64 = 0.9) -> Sound needs { std.sys.Fs, std.sys.Process } {
+    let dir = voices_dir()
+    let right: Vec<f64> = Vec.filled((length * RATE.to_f64()).to_u64(), 0.0)
+    let left: Vec<f64> = right.clone()
+    let k: u64 = 0
+    for w in who.clone() {
+        let meter = numbers.Rng.from_seed(seed * 1000u64 + k)
+        let cents_draw = meter.normal(0.0, 9.0)
+        let late_draw = meter.normal(0.0, 0.022).abs()
+        let take_name = w.take.clone()
+        let take = match cache.lookup(take_name.clone()) {
+            .Some(v) => v.clone(),
+            .None => {
+                let loaded = take_voice(take_name.clone(), dir.clone())
+                cache.insert(take_name.clone(), loaded.clone())
+                loaded.clone()
+            }
+        }
+        let spans = spans_all.lookup(take_name.clone()).unwrap_or(Map.new<str, Vec<(f64, f64)>>())
+        let my_words: Vec<MenWord> = []
+        for q in words.clone() {
+            if spans.lookup(q.word.clone()).is_some() { my_words.push(q.clone()) }
+        }
+        let cents = if w.has_cents { w.cents } else { cents_draw }
+        let late = if w.has_late { w.late } else { late_draw }
+        let my_vib = if w.has_vib { w.vib } else { vib }
+        let mono: Vec<f64> = Vec.filled(left.len(), 0.0)
+        sing_words(mut mono, take.clone(), spans.clone(), my_words.clone(), mut meter, w.size, cents, late, w.gain, w.growl, my_vib, w.oct, 9.0)
+        let pan_draw = meter.uniform(-width, width)
+        let pan_raw = if w.has_pan { w.pan } else { pan_draw }
+        let pan = numbers.clip_value(pan_raw, -1.0, 1.0)
+        let ang = (pan + 1.0) * std.f64.PI / 4.0
+        let gl = ang.cos()
+        let gr = ang.sin()
+        for i in 0..mono.len() {
+            left[i] += mono[i] * gl
+            right[i] += mono[i] * gr
+        }
+        k += 1u64
+    }
+    Sound { channels: [left.clone(), right.clone()] }
+}

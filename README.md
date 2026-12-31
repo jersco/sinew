@@ -11,7 +11,8 @@ is a sample. Written in [Blood](https://blood-lang.org) with [Vein](https://gith
 | `sinew/foundry` | game sounds from models of steel, wood, stone, flesh, fire and beasts: `foundry_cli pack` |
 | `sinew/capture` | learns the body of a recorded sound and rebuilds it as an instrument, without keeping the recording |
 | `sinew/scores` | songs the app plays |
-| `compose/` | songs written by hand in Python, and `ear.py`, which checks the notes |
+| `sinew/compose` | the songs, written by hand: `songwrite SONG --sound OUT.wav`, and `songwrite ear`, which checks the notes |
+| `compose/` | the singers the songs are built from, and `master.sh` for the last gain |
 | `music/` | finished music for the game |
 | `reference/` | measuring tools, sketches, and where to find the free recordings we measure against |
 | `ears/` | measures finished sound |

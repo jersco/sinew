@@ -1,0 +1,276 @@
+/// The calm loops as sound: each part rendered on its own and all together (gains scaled to a
+/// quarter, as calm.py scaled them) through the engine's seamless-loop mix, then ducked slowly
+/// round the loop so what stands out is held back with no seam, scaled to the threat loop's
+/// level, saved as WAV and Opus. The scores are in calm.blood.
+namespace sinew_compose
+
+fn circular_smooth(e: Vec<f64>, w: u64) -> Vec<f64> {
+    let n = e.len()
+    if n == 0u64 || w == 0u64 { return e.clone() }
+    let win = numbers.hanning(2u64 * w + 1u64)
+    let wsum = numbers.sum_values(win.clone())
+    let kernel: Vec<f64> = Vec.filled(n, 0.0)
+    for i in 0..win.len() {
+        kernel[i] = win[i] / wsum
+    }
+    let rolled: Vec<f64> = []
+    for i in 0..n {
+        rolled.push(kernel[(i + w) % n])
+    }
+    let plan = numbers.FftPlan.new(n)
+    let a = plan.rfft(e.clone())
+    let b = plan.rfft(rolled.clone())
+    let spec: Vec<numbers.Complex> = []
+    for k in 0..a.len() {
+        spec.push(numbers.Complex { re: a[k].re * b[k].re - a[k].im * b[k].im, im: a[k].re * b[k].im + a[k].im * b[k].re })
+    }
+    let time = plan.irfft(spec.clone())
+    let out: Vec<f64> = []
+    for v in time.clone() {
+        out.push(if v > 0.0 { v } else { 0.0 })
+    }
+    out
+}
+
+/// Lies under a game: what stands out is held back, slowly and round the loop, so there is
+/// still no seam.
+pub fn under_sound(s: Sound, ratio: f64 = 0.5) -> Sound {
+    let (left_in, right_in) = sound_pair(s.clone())
+    let frames = left_in.len()
+    let left: Vec<f64> = left_in.clone()
+    let right: Vec<f64> = right_in.clone()
+    let pass: u64 = 0
+    for (w, r) in [((0.35 * RATE.to_f64()).to_u64(), ratio), ((0.02 * RATE.to_f64()).to_u64(), ratio)] {
+        let energy: Vec<f64> = []
+        for i in 0..frames {
+            energy.push(0.5 * (left[i] * left[i] + right[i] * right[i]))
+        }
+        let smoothed = circular_smooth(energy.clone(), w)
+        let env: Vec<f64> = []
+        for v in smoothed.clone() {
+            env.push(v.sqrt() + 0.0000001)
+        }
+        let energy_all: f64 = 0.0
+        for v in left.clone() { energy_all += v * v }
+        for v in right.clone() { energy_all += v * v }
+        let m = if frames > 0u64 { (energy_all / (2.0 * frames.to_f64())).sqrt() } else { 0.0 }
+        let duck_src: Vec<f64> = []
+        for e in env.clone() {
+            let held = std.num.min<f64>(1.0, std.f64.pow(m / e, r))
+            duck_src.push(held)
+        }
+        let duck = circular_smooth(duck_src.clone(), w / 2u64)
+        for i in 0..frames {
+            left[i] *= duck[i]
+            right[i] *= duck[i]
+        }
+        pass += 1u64
+    }
+    pass += 0u64
+    Sound { channels: [left.clone(), right.clone()] }
+}
+
+fn rms_of_sound(s: Sound) -> f64 {
+    let total: f64 = 0.0
+    let count: u64 = 0
+    for ch in s.channels.clone() {
+        for v in ch.clone() {
+            total += v * v
+            count += 1u64
+        }
+    }
+    if count == 0u64 { return 0.0 }
+    (total / count.to_f64()).sqrt()
+}
+
+fn peak_of_sound(s: Sound) -> f64 {
+    let peak: f64 = 0.0
+    for ch in s.channels.clone() {
+        for v in ch.clone() {
+            if v.abs() > peak { peak = v.abs() }
+        }
+    }
+    peak
+}
+
+fn engine_loop_sound(score_json: str, part_index: i64) -> Sound needs { std.sys.Stdio } {
+    let score = engine.read(std.bytes.of_str(score_json.clone())) catch { e => {
+        std.sys.Stdio.eprintln("songwrite: calm score: ${e.message}")
+        return Sound { channels: [[], []] }
+    } }
+    let picked = score.clone()
+    if part_index >= 0i64 {
+        let idx = part_index.to_u64()
+        let one: Vec<engine.Part> = []
+        if idx < picked.scenes[0].parts.len() {
+            one.push(picked.scenes[0].parts[idx].clone())
+        }
+        picked.scenes[0].parts.clear()
+        for p in one.clone() {
+            picked.scenes[0].parts.push(p.clone())
+        }
+    }
+    for gi in 0..picked.scenes[0].parts.len() {
+        picked.scenes[0].parts[gi].gain = pyr(picked.scenes[0].parts[gi].gain.to_f64() * 0.25, 4i64).to_f32()
+    }
+    let (all, _g, _stems) = engine.loop_mix_gain_stems(picked.clone(), 0u64)
+    let l: Vec<f64> = []
+    let r: Vec<f64> = []
+    for v in all.left.clone() { l.push(v.to_f64()) }
+    for v in all.right.clone() { r.push(v.to_f64()) }
+    Sound { channels: [l.clone(), r.clone()] }
+}
+
+fn threat_level_db() -> f64 needs { std.sys.Fs, std.sys.Stdio } {
+    let pre = repo_prefix()
+    let names: Vec<str> = ["low", "choir", "drums", "strings_brass"]
+    let sum: Sound = Sound { channels: [] }
+    let idx: u64 = 0
+    for k in names {
+        let loaded = load_sound("${pre}music/blood-vigil-loops/threat-$k.wav".clone())
+        if idx == 0u64 {
+            sum = loaded.clone()
+        } else {
+            let (l0, r0) = sound_pair(sum.clone())
+            let (l1, r1) = sound_pair(loaded.clone())
+            let n = if l0.len() < l1.len() { l0.len() } else { l1.len() }
+            let l: Vec<f64> = []
+            let r: Vec<f64> = []
+            for i in 0..n {
+                l.push(l0[i] + l1[i])
+                r.push(r0[i] + r1[i])
+            }
+            sum = Sound { channels: [l.clone(), r.clone()] }
+        }
+        idx += 1u64
+    }
+    20.0 * rms_of_sound(sum.clone()).log10()
+}
+
+/// Render the three calm loops into `out_dir` (folder made if needed), WAV and Opus in each,
+/// and write their scores beside the shipped ones. Returns 0 or 1.
+pub fn calm_sound_dir(out_dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    std.sys.Fs.make_dir_all(out_dir.clone()) catch { _ => () }
+    let song_names: Vec<str> = ["town_calm", "night_calm", "threat_calm"]
+    let label_sets: Vec<Vec<str>> = [
+        ["piano", "cello"],
+        ["hum", "cello", "low", "bell"],
+        ["low", "hum", "heart"],
+    ]
+    let scores = calm_scores()
+    for pair in calm_lines().clone() {
+        let look = ear_look(ear_notes(pair.1.clone(), "t"))
+        say_line("   ${pair.0} ${ear_subset(look.clone(), ["steps", "leaps", "motif_again"])}")
+    }
+    let code: u8 = 0
+    let song_idx: u64 = 0
+    for pair in scores.clone() {
+        let file_name = pair.0.clone()
+        let score_json = pair.1.clone()
+        let name = song_names[song_idx].clone()
+        let labels = label_sets[song_idx].clone()
+        let parsed = engine.read(std.bytes.of_str(score_json.clone())) catch { e => {
+            std.sys.Stdio.eprintln("songwrite: $name: ${e.message}")
+            return 1u8
+        } }
+        let sc = parsed.scenes[0].clone()
+        let bpm = sc.bpm.to_f64()
+        let ear_notes_all = ear_from_score_json(std.bytes.of_str(score_json.clone()), false, labels.clone())
+        let on_pairs = ear_notes_all.len()
+        say_line("$name ${ear_json(ear_look(ear_notes_all.clone()))}")
+        let per_minute = on_pairs.to_f64() / (sc.bars.to_f64() * 4.0 / bpm)
+        say_line("   notes a minute ${pyr(per_minute, 0i64).to_i64()}")
+        let all_sound = engine_loop_sound(score_json.clone(), -1i64)
+        let part_sounds: Vec<Sound> = []
+        let pj: u64 = 0
+        while pj < sc.parts.len() {
+            part_sounds.push(engine_loop_sound(score_json.clone(), pj.to_i64()))
+            pj += 1u64
+        }
+        let want = pyr(sc.bars.to_f64() * 4.0 * 60.0 / bpm * RATE.to_f64(), 0i64).to_u64()
+        if sound_frames(all_sound.clone()) != want {
+            std.sys.Stdio.eprintln("songwrite: $name loop is ${sound_frames(all_sound.clone())} frames, want $want")
+            code = 1u8
+            continue
+        }
+        let ducked = under_sound(all_sound.clone(), 0.5)
+        let want_db = if name == "threat_calm" {
+            threat_level_db() - 6.0
+        } else if name == "town_calm" {
+            -26.0
+        } else {
+            -24.0
+        }
+        let rms = rms_of_sound(ducked.clone())
+        let g = if rms > 0.0 { std.f64.pow(10.0, want_db / 20.0) / rms } else { 0.0 }
+        let (dl, dr) = sound_pair(ducked.clone())
+        let out_l: Vec<f64> = []
+        let out_r: Vec<f64> = []
+        for v in dl.clone() { out_l.push(v * g) }
+        for v in dr.clone() { out_r.push(v * g) }
+        let finished = Sound { channels: [out_l.clone(), out_r.clone()] }
+        if peak_of_sound(finished.clone()) >= 0.89 {
+            std.sys.Stdio.eprintln("songwrite: $name peaks over 0.89")
+            code = 1u8
+            continue
+        }
+        let wav_path = "$out_dir/$name.wav"
+        save_sound(wav_path.clone(), finished.clone())
+        let title = parsed.title.clone()
+        let opus_ok = run_program("ffmpeg", ["-v", "error", "-y", "-i", wav_path.clone(), "-c:a", "libopus", "-b:a", "128k", "-metadata", "title=$title".clone(), "$out_dir/$name.opus".clone()])
+        if !opus_ok {
+            std.sys.Stdio.eprintln("songwrite: ffmpeg could not write $name.opus")
+            code = 1u8
+        }
+        let db_text = "{"
+        let first = true
+        let pj2: u64 = 0
+        for ps in part_sounds.clone() {
+            if !first { db_text.push(", ") }
+            first = false
+            let voice = if pj2 < labels.len() { labels[pj2].clone() } else { "" }
+            let lev = sound_level(sound_mono_mean(ps.clone()))
+            let db = if lev > 0.0 { pyr(20.0 * lev.log10(), 1i64) } else { 0.0 }
+            db_text.push("'${voice}': ${numbers.json_number(db)}")
+            pj2 += 1u64
+        }
+        db_text.push("}")
+        say_line("$name ${numbers.json_number(pyr(sound_frames(finished.clone()).to_f64() / RATE.to_f64(), 2i64))} s peak ${numbers.json_number(pyr(peak_of_sound(finished.clone()), 3i64))} parts dB $db_text")
+        // seam and level per 8 s, as printed there
+        let frames = sound_frames(finished.clone())
+        let (fl, fr) = sound_pair(finished.clone())
+        let seam_ratios: Vec<f64> = []
+        for ch in [fl.clone(), fr.clone()] {
+            let steps: Vec<f64> = []
+            for i in 1..ch.len() {
+                steps.push((ch[i] - ch[i - 1u64]).abs())
+            }
+            let p99 = numbers.percentile(steps.clone(), 99.0)
+            let jump = if ch.len() > 0u64 { (ch[0] - ch[ch.len() - 1u64]).abs() } else { 0.0 }
+            seam_ratios.push(if p99 > 0.0 { pyr(jump / p99, 2i64) } else { 0.0 })
+        }
+        say_line("   seam / 99th step [${numbers.json_number(seam_ratios[0])}, ${numbers.json_number(seam_ratios[1])}]")
+        let levels_text = "["
+        let first_level = true
+        let at: u64 = 0
+        while at + 4u64 * RATE < frames {
+            let seg_end = if at + 8u64 * RATE < frames { at + 8u64 * RATE } else { frames }
+            let seg_l = fl.slice(at, seg_end)
+            let seg_r = fr.slice(at, seg_end)
+            let merged: Vec<f64> = seg_l.clone()
+            for v in seg_r.clone() { merged.push(v) }
+            let sd = numbers.standard_deviation(merged.clone())
+            let db = pyr(20.0 * (sd + 1.0e-9).log10(), 1i64)
+            if !first_level { levels_text.push(", ") }
+            first_level = false
+            levels_text.push(numbers.json_number(db))
+            at += 8u64 * RATE
+        }
+        levels_text.push("]")
+        say_line("   level per 8 s $levels_text")
+        let _ = file_name
+        song_idx += 1u64
+    }
+    let _ = song_idx
+    code
+}

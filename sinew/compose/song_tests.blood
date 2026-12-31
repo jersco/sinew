@@ -1,0 +1,324 @@
+/// Constants from the Python runs: the shipped scores note for note, the hall/level/mix/clock
+/// numbers, and a spot value or two from every song's note lists, all as the Python printed or
+/// wrote them. Tolerances are for FFT and libm rounding only.
+namespace sinew_compose
+
+fn near(a: f64, b: f64, tol: f64) -> bool {
+    (a - b).abs() <= tol
+}
+
+fn note_is(n: Note, start: f64, len: f64, pitch: i64, vel: f64) {
+    assert near(n.start, start, 0.000000001)
+    assert near(n.len, len, 0.000000001)
+    assert n.pitch == pitch
+    assert near(n.vel, vel, 0.000000001)
+}
+
+fn json_equal(a: engine.json.JVal, b: engine.json.JVal) -> bool {
+    match a.kind.clone() {
+        engine.json.Kind.Num(x) => match b.kind.clone() {
+            engine.json.Kind.Num(y) => x == y,
+            _ => false
+        },
+        engine.json.Kind.Str(s) => match b.kind.clone() {
+            engine.json.Kind.Str(t) => s == t.clone(),
+            _ => false
+        },
+        engine.json.Kind.Bool(x) => match b.kind.clone() {
+            engine.json.Kind.Bool(y) => x == y,
+            _ => false
+        },
+        engine.json.Kind.Null => match b.kind.clone() {
+            engine.json.Kind.Null => true,
+            _ => false
+        },
+        engine.json.Kind.Arr(xs) => match b.kind.clone() {
+            engine.json.Kind.Arr(ys) => {
+                if xs.len() != ys.len() { return false }
+                for i in 0..xs.len() {
+                    if !json_equal(xs[i].clone(), ys[i].clone()) { return false }
+                }
+                true
+            },
+            _ => false
+        },
+        engine.json.Kind.Obj(ms) => match b.kind.clone() {
+            engine.json.Kind.Obj(ns) => {
+                if ms.len() != ns.len() { return false }
+                for m in ms.clone() {
+                    let other = json_obj_get(ns.clone(), m.key.clone())
+                    match other.kind.clone() {
+                        engine.json.Kind.Null => {
+                            let exists = false
+                            for cand in ns.clone() {
+                                if cand.key == m.key { exists = true }
+                            }
+                            if !exists { return false }
+                        },
+                        _ => {}
+                    }
+                    if !json_equal(m.value.clone(), other.clone()) { return false }
+                }
+                true
+            },
+            _ => false
+        },
+    }
+}
+
+test "scores match the shipped scores" {
+    provide { std.sys.Host } {
+    let ash = std.sys.Fs.read_text("scores/ash_and_candle.json") catch { _ => "" }
+    assert !ash.is_empty()
+    let ash_got = engine.json.parse(std.bytes.of_str(ash.clone())) catch { _ => return }
+    let ash_want = engine.json.parse(std.bytes.of_str(ash_score_json())) catch { _ => return }
+    assert json_equal(ash_got.clone(), ash_want.clone())
+    let vigil = std.sys.Fs.read_text("scores/blood_vigil.json") catch { _ => "" }
+    let vigil_got = engine.json.parse(std.bytes.of_str(vigil.clone())) catch { _ => return }
+    let vigil_want = engine.json.parse(std.bytes.of_str(vigil_score_json())) catch { _ => return }
+    assert json_equal(vigil_got.clone(), vigil_want.clone())
+    for pair in calm_scores().clone() {
+        let shipped = std.sys.Fs.read_text("scores/${pair.0}".clone()) catch { _ => "" }
+        let got = engine.json.parse(std.bytes.of_str(shipped.clone())) catch { _ => return }
+        let want = engine.json.parse(std.bytes.of_str(pair.1.clone())) catch { _ => return }
+        assert json_equal(got.clone(), want.clone())
+    }
+    }
+}
+
+test "hall level and mix match the Python" {
+    provide { std.sys.Host } {
+    let h = hall(3.2, 5u64, 0.022)
+    assert h[0].len() == 193056u64 && h[1].len() == 193056u64
+    assert h[0][0] == 0.0 && h[1][0] == 0.0
+    assert near(h[0][1057], -0.0000075656850077698485, 0.000000001)
+    assert near(h[0][1058], -0.000016258812463841876, 0.000000001)
+    assert near(h[1][1057], 0.0000010361136850609666, 0.000000001)
+    let x: Vec<f64> = Vec.filled(144000u64, 0.0)
+    for i in 0..48000u64 {
+        let t = i.to_f64() / 48000.0
+        x[i] = 0.5 * std.f64.sin(2.0 * std.f64.PI * 440.0 * t)
+        x[48000u64 + i] = 0.25 * std.f64.sin(2.0 * std.f64.PI * 220.0 * (48000u64 + i).to_f64() / 48000.0)
+    }
+    assert near(sound_level(x.clone()), 0.2795084971874737, 0.000000000001)
+    let sine: Vec<f64> = []
+    for i in 0..12000u64 {
+        sine.push(0.5 * std.f64.sin(2.0 * std.f64.PI * 440.0 * (i.to_f64() / 48000.0)))
+    }
+    let meter = numbers.Rng.from_seed(3u64)
+    let noise = meter.normal_n(0.0, 1.0, 12000u64)
+    let nl: Vec<f64> = []
+    let nr: Vec<f64> = []
+    for v in noise.clone() {
+        nl.push(v * 0.3)
+        nr.push(v * 0.2)
+    }
+    let mixed = mix_to("", [
+        MixPart { sound: sound_mono(sine.clone()), db: -6.0, pan: 0.0, send: 0.5 },
+        MixPart { sound: Sound { channels: [nl.clone(), nr.clone()] }, db: -12.0, pan: 0.5, send: 0.8 },
+    ], 0.3, 0.5, 0.89, 3.5)
+    assert sound_frames(mixed) == 36000u64
+    assert near(mixed.channels[0][1000], 0.170684814453125, 0.0001)
+    assert near(mixed.channels[0][0], 0.183135986328125, 0.0001)
+    assert near(peak_of_sound(mixed.clone()), 0.88995361328125, 0.0001)
+    }
+}
+
+test "clock and seconds match the Python" {
+    let clock = beat_clock(72.0, [(20.0, 24.0, 0.1), (52.0, 56.0, 0.1)], 0.012)
+    assert near(clock_at(clock.clone(), 0.0), 0.0, 0.000000001)
+    assert near(clock_at(clock.clone(), 10.0), 8.39234053216372, 0.000000001)
+    assert near(clock_at(clock.clone(), 20.0), 16.67906090175855, 0.000000001)
+    assert near(clock_at(clock.clone(), 24.0), 20.190763080528754, 0.000000001)
+    assert near(clock_at(clock.clone(), 104.0), 86.94248098009012, 0.000000001)
+    let plain = beat_clock(72.0, [], 0.012)
+    let meter = numbers.Rng.from_seed(7u64)
+    let got = in_seconds([Note { start: 0.0, len: 1.0, pitch: 69i64, vel: 0.6 }, Note { start: 1.5, len: 0.5, pitch: 70i64, vel: 0.5 }, Note { start: 2.0, len: 1.0, pitch: 69i64, vel: 0.55 }], plain.clone(), mut meter, 0.007)
+    note_is(got[0], 0.00000861107350237802, 0.8408119406544926, 69i64, 0.6)
+    note_is(got[1], 1.2643013262040872, 0.421251134743744, 70i64, 0.5)
+    note_is(got[2], 1.6815422771977364, 0.8405784665408602, 69i64, 0.55)
+}
+
+test "ash notes match the Python" {
+    let (bass, acc, endb) = ash_bass_acc()
+    assert bass.len() == 30u64 && acc.len() == 178u64 && near(endb, 104.0, 0.000000001)
+    let tune_a = shape(tune(ASH_TA.clone(), 8.0, 0.58), 25.0)
+    note_is(tune_a[0], 8.0, 1.5, 69i64, 0.6338611925708699)
+    note_is(tune_a[1], 9.5, 0.5, 70i64, 0.5778787878787879)
+    note_is(tune_a[2], 10.0, 1.0, 69i64, 0.5689149560117301)
+    let cel = notes_join([shape(tune(ASH_TB.clone(), 40.0, 0.62, -12i64), 57.0), tune(ASH_CA.clone(), 72.0, 0.45)])
+    note_is(cel[0], 40.0, 2.0, 60i64, 0.6840430107526881)
+    note_is(cel[1], 42.0, 1.0, 57i64, 0.5770967741935483)
+}
+
+test "vigil notes match the Python" {
+    assert vigil_low().len() == 20u64
+    assert vigil_ost().len() == 187u64
+    let (horn_v, call_v) = vigil_horn()
+    assert horn_v.len() == 24u64 && call_v.len() == 51u64
+    assert vigil_drum().len() == 135u64
+    assert vigil_slam().len() == 29u64
+    assert vigil_bell().len() == 7u64
+    assert vigil_cel().len() == 8u64
+    assert vigil_ans().len() == 24u64
+    assert vigil_lead().len() == 15u64
+    assert vigil_choir_voice("verse", "S").len() == 26u64
+    assert vigil_choir_voice("verse", "A").len() == 10u64
+    assert vigil_choir_voice("back", "D").len() == 10u64
+    assert vigil_choir_voice("fight", "S").len() == 25u64
+    assert vigil_choir_voice("hum", "T").len() == 1u64
+    let verse_s = vigil_choir_voice("verse", "S")
+    note_is(verse_s[0], 16.0, 1.5, 69i64, 0.5627801827801827)
+    note_is(verse_s[1], 17.5, 0.5, 70i64, 0.49980759980759987)
+    let drum = vigil_drum()
+    note_is(drum[0], 0.0, 1.0, 38i64, 0.42)
+    note_is(drum[1], 0.45, 1.0, 38i64, 0.28)
+}
+
+test "calm lines match the Python" {
+    for pair in calm_lines().clone() {
+        let want = if pair.0 == "town_piano" { 22u64 } else if pair.0 == "town_cello" { 14u64 } else { 11u64 }
+        assert pair.1.len() == want
+    }
+    let lines = calm_lines()
+    note_is(lines[0].1[0], 8.0, 3.0, 69i64, 0.3877777777777778)
+    note_is(lines[0].1[1], 11.0, 1.0, 70i64, 0.43777777777777777)
+}
+
+test "crooked notes match the Python" {
+    let rec = notes_join([shape(tune(CROOKED_A.clone(), 24.0, 0.52), 51.0), shape(tune(CROOKED_A.clone(), 72.0, 0.56), 99.0), shape(tune(CROOKED_A.clone(), 168.0, 0.64), 195.0)])
+    note_is(rec[0], 24.0, 2.0, 74i64, 0.5639574468085107)
+    note_is(rec[1], 26.0, 1.0, 76i64, 0.521886524822695)
+    assert crooked_k("D") == "D3 A3 D4 F4 D4 A3"
+    assert crooked_k("Bb") == "D3 A3 D4 F4 D4 A3"
+}
+
+test "one more notes match the Python" {
+    let clock = tempo_curve([(0.0, 126.0), (208.0, 130.0), (239.0, 130.0), (240.0, 133.0), (303.0, 140.0), (310.0, 138.0)], 0.004)
+    clock.lilt = true
+    assert near(clock_at(clock.clone(), 16.0), 7.609487991562552, 0.000000001)
+    assert near(clock_at(clock.clone(), 48.0), 22.771270428555557, 0.000000001)
+    assert near(clock_at(clock.clone(), 304.0), 140.4002870686456, 0.000000001)
+    let harm0 = one_harm(16.0, "R", 0i64)
+    assert near(harm0[0].start, 16.0, 0.000000001) && harm0[0].root == 45i64 && harm0[0].fifth == 52i64
+    assert harm0[0].tones[0] == 57i64 && harm0[0].tones[1] == 60i64 && harm0[0].tones[2] == 64i64
+}
+
+test "bishops notes match the Python" {
+    let (bname, fname, tones) = bish_tone("D")
+    assert bname == "D3" && fname == "A2" && tones[0] == 57i64 && tones[1] == 62i64 && tones[2] == 66i64
+    let first_tune = tune(BISH_TUNE.clone(), 60.0, 0.74)
+    note_is(first_tune[0], 60.0, 2.0, 57i64, 0.82)
+    let jig = tune(BISH_JIG.clone(), 204.0, 0.64)
+    note_is(jig[0], 204.0, 1.0, 69i64, 0.72)
+}
+
+test "ferry notes and who match the Python" {
+    let data = ferry_data_new()
+    assert data.tun.len() > 20u64
+    let first = data.tun[0]
+    assert near(first.start, 256.0, 0.000000001) && near(first.len, 3.0, 0.000000001) && near(first.pitch, 47.0, 0.000000001) && near(first.vel, 0.92, 0.000000001) && near(first.open, 0.8, 0.000000001)
+    let second = data.tun[1]
+    assert near(second.start, 259.0, 0.000000001) && near(second.pitch, 50.0, 0.000000001) && near(second.open, 0.8375, 0.000000001)
+    let a6: Vec<str> = ["m1", "m4", "m5", "m6", "m8", "m10"]
+    let who = ferry_who(a6, [0.9, 0.96], 3u64, [0i64], 0.2, 0.5)
+    assert who.len() == 12u64
+    assert who[0].man == "m1" && near(who[0].size, 0.8850833700171705, 0.000000000001) && near(who[0].growl, 0.27104315197882994, 0.000000000001) && near(who[0].gain, 1.030446062822239, 0.000000000001)
+    assert who[1].man == "m4" && near(who[1].size, 0.9029578332983174, 0.000000000001) && near(who[1].growl, 0.22823859267211977, 0.000000000001) && near(who[1].gain, 0.9015944290827659, 0.000000000001)
+    let row = ferry_data_old()
+    let rfirst = row.tun[0]
+    assert near(rfirst.start, 384.0, 0.000000001) && near(rfirst.len, 6.0, 0.000000001) && near(rfirst.pitch, 46.0, 0.000000001) && near(rfirst.vel, 0.92, 0.000000001) && near(rfirst.open, 0.8, 0.000000001)
+}
+
+test "vigil1 notes match the Python" {
+    let line = notes_join([shape(tune(V1_S1.clone(), 16.0, 0.5), 33.0, 0.1), shape(tune(V1_S2.clone(), 48.0, 0.78), 68.0, 0.1)])
+    note_is(line[0], 16.0, 1.5, 69i64, 0.5627801827801827)
+    note_is(line[1], 17.5, 0.5, 70i64, 0.49980759980759987)
+}
+
+test "men span and take match the Python" {
+    provide { std.sys.Host } {
+    let spans_all = load_word_spans(voices_dir())
+    let row_spans = spans_all.lookup("m4-row").unwrap_or(Map.new<str, Vec<(f64, f64)>>())
+    let (st, v0, v1, e) = word_span(row_spans.clone(), "row1")
+    assert near(st, 0.063, 0.000000001) && near(v0, 0.14300000000000002, 0.000000001) && near(v1, 0.8829999999999999, 0.000000001) && near(e, 0.9329999999999999, 0.000000001)
+    }
+}
+
+test "throats bank marks match the Python" {
+    provide { std.sys.Host } {
+    let dir = voices_dir()
+    let x = read_voice("$dir/m8-a-high.flac".clone())
+    let entry = throat_bank_entry(x.clone(), dir.clone(), "a", "high")
+    assert entry.marks.len() == 656u64
+    assert entry.marks[0] == 952i64 && entry.marks[1] == 1133i64 && entry.marks[2] == 1314i64
+    assert near(entry.periods[0], 182.00000000000003, 0.0000000001)
+    }
+}
+
+test "tavern helpers match the Python" {
+    let up = up3_notes([Note { start: 0.0, len: 1.0, pitch: 60i64, vel: 0.5 }, Note { start: 1.0, len: 1.0, pitch: 64i64, vel: 0.5 }, Note { start: 2.0, len: 1.0, pitch: 57i64, vel: 0.5 }], [9i64, 11i64, 0i64, 2i64, 4i64, 5i64, 7i64], 0i64)
+    assert up[0].pitch == 64i64 && up[1].pitch == 67i64 && up[2].pitch == 60i64
+    let ones = sound_stereo(Vec.filled(48000u64, 1.0), Vec.filled(48000u64, 1.0))
+    let said = said_sound(ones.clone(), [Note { start: 0.5, len: 1.0, pitch: 69i64, vel: 0.5 }], 0.72, 0.05)
+    assert near(said.channels[0][(0.487f64 * 48000.0).to_u64()], 0.28069594990889757, 0.000000001)
+    assert near(said.channels[0][24000], 0.37777142508258577, 0.000000001)
+    assert near(said.channels[0][(0.51f64 * 48000.0).to_u64()], 0.5728761083328078, 0.000000001)
+}
+
+test "chunk matches the Python sketch" {
+    let meter = numbers.Rng.from_seed(9u64)
+    let y = chunk_sound(2i64, mut meter, 1.0)
+    assert y.len() == 40320u64
+    assert near(y[0], 0.08176615092736776, 0.0000001)
+    assert near(y[1], 0.09085756035276339, 0.0000001)
+    assert near(y[1000], -0.6806513488938448, 0.000001)
+}
+
+test "film font matches the Python font metrics" {
+    provide { std.sys.Host } {
+    let font = load_font("GrenzeGotisch-wght")
+    assert font.ok
+    assert ttf_glyph_id(font.clone(), 65u64) == 1u64
+    assert near(ttf_advance(font.clone(), 1u64), 594.0, 0.000000001)
+    assert ttf_glyph_id(font.clone(), 97u64) == 435u64
+    assert near(ttf_advance(font.clone(), 435u64), 415.0, 0.000000001)
+    let contours = ttf_contours(font.clone(), 1u64, 0u64)
+    assert contours.len() > 0u64
+    }
+}
+
+test "original longest run matches the Python" {
+    let famous = famous_tunes()
+    let row_notes: Vec<ScaledNote> = []
+    let god_notes: Vec<ScaledNote> = []
+    for (name, notes) in famous.clone() {
+        if name == "Row your boat (famous)" { row_notes = notes.clone() }
+        if name == "God rest ye merry (famous)" { god_notes = notes.clone() }
+    }
+    assert row_notes.len() > 0u64 && god_notes.len() > 0u64
+    let (k, s_val) = longest_run(row_notes.clone(), god_notes.clone())
+    assert k == 5u64 && near(s_val, 0.6, 0.000000001)
+    let (k2, s2) = longest_run(row_notes.clone(), row_notes.clone())
+    assert k2 == row_notes.len() - 1u64 && near(s2, 1.0, 0.000000001)
+}
+
+/// How much of a sound is high up: its bends from sample to sample against its loudness.
+fn brightness(line: [f64]) -> f64 {
+    let bent: f64 = 0.0
+    let loud: f64 = 0.0
+    for i in 2..line.len() {
+        let bend = line[i] - 2.0 * line[i - 1u64] + line[i - 2u64]
+        bent += bend * bend
+        loud += line[i] * line[i]
+    }
+    bent / loud
+}
+
+test "the songs keep the dark bow they were written for" {
+    let note = players.Swell { start_s: 0.0, crest_s: 0.2, hold_s: 0.8, end_s: 1.0, hz: 146.83, level_db: -12.0, pan: 0.0, slide_st: 0.0, c0: 0.25, c1: 0.5, c2: 0.3 }
+    let new = players.Ensemble.new(1200000000u64)
+    new.bow(note)
+    let song = ens_bow([Note { start: 0.0, len: 0.8, pitch: 50, vel: 0.7 }], 0.2, 0.2)
+    assert brightness(sound_pair(song).0) * 2.0 < brightness(sound_pair(ensemble_sound(new)).0)
+}

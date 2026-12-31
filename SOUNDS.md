@@ -112,5 +112,5 @@ held notes a semitone apart 30 to 54% of the time (real music 0 to 4%), and hard
 rule above that Eb should grind against a D drone. So:
 - No held semitones. Eb comes as a chord (Eb major, then A7, then D minor) or as a passing note. In minor, C# before home.
 - The conductor composes all songs, by the skill `composing` (~/.agents/skills/composing/SKILL.md). Agents write no music; for tests
-  they use compose/ash_and_candle.py's notes. `python3 compose/ear.py SCORE.json` checks any score.
+  they use the notes of `sinew/compose/ash.blood`. `songwrite ear SCORE.json` checks any score.
 - Dark comes from the harmony, a falling bass, low register, space and the bell; dirt sits on one layer, the tune stays clear.

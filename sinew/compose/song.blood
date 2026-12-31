@@ -1,7 +1,6 @@
-/// song.blood: small tools to write music by hand, as the Python song.py had them: names to numbers, smooth chord
+/// song.blood: small tools to write music by hand, names to numbers, smooth chord
 /// voicing, phrase shaping, and the score JSON the app reads. Beats in, seconds out; a note is (beat, beats, midi,
-/// velocity). The audio-rendering half of the old song.py (hall, mix, the Bloodshot voices) is not ported here yet:
-/// finished mixes are still rendered by scripts that call the players directly.
+/// velocity). The sound half is in sound.blood and render.blood.
 namespace sinew_compose
 
 /// One note: where it starts, how long, its pitch as a MIDI number, and how hard.
@@ -131,7 +130,7 @@ pub fn voice(chords: Vec<(str, Vec<i64>)>, lo: i64, hi: i64) -> Vec<Vec<i64>> {
             if root.byte(i) == 98u8 { r -= 1 }
         }
         let tones: Vec<i64> = []
-        for k in kind.clone() { tones.push(((r + k) % 12 + 12) % 12) }
+        for k in kind { tones.push(((r + k) % 12 + 12) % 12) }
         let pool: Vec<i64> = []
         let p = lo
         while p <= hi {
@@ -198,8 +197,11 @@ pub fn interp(pts: Vec<(f64, f64)>, q: f64) -> f64 {
     pts[pts.len() - 1].1
 }
 
-/// Round to three places, as the scores' numbers are written.
-pub fn r3(x: f64) -> f64 { (x * 1000.0).round() / 1000.0 }
+/// Round to three places, as the scores' numbers are written: Python's round, half to even on the exact value.
+pub fn r3(x: f64) -> f64 { numbers.python_round(x, 3i64) }
+
+/// Round to `digits` places the way Python's round does.
+pub fn pyr(x: f64, digits: i64) -> f64 { numbers.python_round(x, digits) }
 
 /// A number as Python's json wrote it: whole floats with their ".0", the rest in shortest form.
 pub fn pyf(x: f64) -> str {
@@ -252,4 +254,48 @@ pub fn part_json(instrument: str, gain: f64, pan: f64, dirt: f64, controls: Vec<
 /// A score's room as JSON.
 pub fn room_json(size: f64, damp: f64, wet: f64) -> str {
     "{\"size\": ${pyf(size)}, \"damp\": ${pyf(damp)}, \"wet\": ${pyf(wet)}}"
+}
+
+/// Every list of notes in order, as one list (the order the draws were made in is kept).
+pub fn notes_join(lists: Vec<Vec<Note>>) -> Vec<Note> {
+    let out: Vec<Note> = []
+    for list in lists.clone() {
+        for n in list.clone() {
+            out.push(n)
+        }
+    }
+    out
+}
+
+/// The notes with every pitch moved by `steps` semitones.
+pub fn notes_up(notes: Vec<Note>, steps: i64) -> Vec<Note> {
+    let out: Vec<Note> = []
+    for n in notes.clone() {
+        out.push(Note { start: n.start, len: n.len, pitch: n.pitch + steps, vel: n.vel })
+    }
+    out
+}
+
+/// The notes with every length scaled.
+pub fn notes_scaled_len(notes: Vec<Note>, k: f64) -> Vec<Note> {
+    let out: Vec<Note> = []
+    for n in notes.clone() {
+        out.push(Note { start: n.start, len: n.len * k, pitch: n.pitch, vel: n.vel })
+    }
+    out
+}
+
+/// The repository prefix for files at its root (progress/, compose/, music/): "" at the root,
+/// "../" inside sinew/, "../../" inside sinew/compose/, found by looking for a body file.
+pub fn repo_prefix() -> str needs { std.sys.Fs } {
+    for pre in ["", "../", "../../", "../../../"] {
+        let there = std.sys.Fs.exists("${pre}progress/capture/cello.body.json") catch { _ => false }
+        if there { return pre.clone() }
+    }
+    ""
+}
+
+/// A body file path under progress/capture/.
+pub fn body_path(name: str) -> str needs { std.sys.Fs } {
+    "${repo_prefix()}progress/capture/$name"
 }
