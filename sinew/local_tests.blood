@@ -138,7 +138,7 @@ test "local 5: a player failure stops the playing state" {
     assert !app.playing && !app.loc_started
 }
 
-test "local 6: calls the Mac cannot do are refused before anything is changed or remembered" {
+test "local 6: notes are written, and calls the Mac cannot do are refused before anything is changed or remembered" {
     let p = testing.phone<sinew.Msg>()
     let app = loc_boot(mut p, tiny_score())
     loc_render_done(mut p, mut app, "tmp:local_mix.wav")
@@ -148,19 +148,19 @@ test "local 6: calls the Mac cannot do are refused before anything is changed or
     assert app.notice == "Saving to a file is not in the Mac app yet"
     assert p.equals(p.asked("synth.save_score"), 0u64, "no save call")
     assert app.undo.len() == steps
-    // A song-view edit is refused with its undo step unspent.
+    // A note is written as anywhere else, for the engine does that itself.
     p.says(mut app, synth.fake.rolled("add", 0i64, 2.0, 0.25, 62i64, 0.8))
-    assert app.notice == "Editing notes in the song view is not in the Mac app yet"
-    assert p.equals(p.asked("synth.edit_note"), 0u64, "no edit call")
-    assert app.undo.len() == steps
+    assert sinew.roll_data(app.draft.clone(), 0u64, 0u64).contains("2.0,0.25,62,0.8")
+    assert app.undo.len() == steps + 1u64
+    p.key(mut app, "cmd+z")
     assert p.tap(mut app, "Close the editor without playing")
-    // Recording never starts, and spends no undo step either.
+    loc_render_done(mut p, mut app, "tmp:local_mix.wav")
+    // Notes are recorded into the score too.
     p.says(mut app, synth.fake.picked(0))
     assert p.tap(mut app, "Record")
-    assert !app.recording
-    assert app.notice == "Recording notes is not in the Mac app yet"
-    assert p.equals(p.asked("synth.record"), 0u64, "no record call")
-    assert app.undo.len() == steps
+    assert app.recording
+    p.key(mut app, "a")
+    assert p.equals(app.rec_count, 1u64, "the note is in the take")
 }
 
 test "local 7: a failed add takes its undo step back, and a refused local score leaves nothing pending" {
@@ -173,18 +173,13 @@ test "local 7: a failed add takes its undo step back, and a refused local score 
     p.show(mut app)
     assert app.status == "ready"
     let before = app.undo.len()
-    assert p.scroll_to(mut app, "Add instrument")
-    assert p.tap(mut app, "Add instrument")
-    assert p.tap(mut app, "Add Lute")
-    assert p.equals(p.asked("synth.edit_note"), 1u64, "the add goes through the score text")
-    assert app.add_pending && app.undo.len() == before + 1u64
-    app.pending_notice = "Lute added"
-    app.opened_name = "somewhere.json"
-    p.answer(mut app, "synth.edit_note", synth.fake.failed("The note could not be written."))
+    // A draft that is no score takes no note, and the undo step is given back.
+    assert p.tap(mut app, "Edit score")
+    app.draft = "{ not json"
+    p.says(mut app, synth.fake.rolled("add", 0i64, 2.0, 0.25, 62i64, 0.8))
     assert !app.add_pending && !app.pending_cap_panel
-    assert app.pending_notice == "" && app.opened_name == ""
     assert app.undo.len() == before
-    assert app.notice == "The note could not be written."
+    assert app.notice.starts_with("The score is not valid JSON")
     // The same refusal through the local synth's own load.
     let p2 = testing.phone<sinew.Msg>()
     let local = loc_boot(mut p2, tiny_score())

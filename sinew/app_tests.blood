@@ -511,17 +511,12 @@ test "record: keys played go into the scene as notes, and one take is one step o
     p.says(mut app, synth.fake.at(2.0))
     p.key(mut app, "a")
     assert p.equals(p.asked("synth.note"), 1u64, "the note is heard at once")
-    assert p.equals(p.asked("synth.record"), 1u64, "the note is handed to the score")
-    let take1 = good_score().replace("[[0, 1, 60, 0.6]]", "[[0, 1, 60, 0.6], [3, 0.5, 60, 0.8]]")
-    p.answer(mut app, "synth.record", synth.fake.recorded(take1))
-    assert app.rec_count == 1u64 && app.draft == take1
+    assert app.rec_count == 1u64 && sinew.roll_data(app.draft.clone(), 0u64, 0u64).contains(",60,0.8")
     assert p.sees(testing.containing("1 note"))
     p.says(mut app, synth.fake.at(3.0))
     p.key(mut app, "d")
-    assert p.equals(p.asked("synth.record"), 2u64, "a second note")
-    let take2 = good_score().replace("[[0, 1, 60, 0.6]]", "[[0, 1, 60, 0.6], [3, 0.5, 60, 0.8], [4.5, 0.5, 64, 0.8]]")
-    p.answer(mut app, "synth.record", synth.fake.recorded(take2))
-    assert app.rec_count == 2u64 && app.draft == take2
+    let take2 = app.draft.clone()
+    assert app.rec_count == 2u64 && sinew.roll_data(take2, 0u64, 0u64).contains(",64,0.8")
     assert app.score.contains("Village Morning")
     // Stop: the take is put into the score in play.
     assert p.tap(mut app, "Stop recording")
@@ -529,7 +524,6 @@ test "record: keys played go into the scene as notes, and one take is one step o
     assert p.equals(p.asked("synth.load"), 2u64, "loads after the take")
     p.answer(mut app, "synth.load", synth.fake.ready(40.5))
     assert app.score == take2 && !app.applying
-    assert app.meta.title == "Village"
     assert p.sees(testing.containing("Recorded 2 notes"))
     // One take is one step of undo: Cmd+Z puts the old score back, Cmd+Shift+Z the take again.
     p.key(mut app, "cmd+z")
@@ -540,7 +534,7 @@ test "record: keys played go into the scene as notes, and one take is one step o
     p.key(mut app, "cmd+shift+z")
     assert p.equals(p.asked("synth.load"), 4u64, "the take is loaded again")
     p.answer(mut app, "synth.load", synth.fake.ready(40.5))
-    assert app.score == take2 && app.meta.title == "Village"
+    assert app.score == take2
     assert p.sees(testing.containing("Redone"))
 }
 
@@ -647,27 +641,22 @@ test "a recorded note snapped to or past a scene's end goes to the next scene, o
     // Scene 1 ends at beat 16 (4 bars of 4 at 66 bpm, 14.55 s). At 14.45 s the beat is 15.895: it snaps to 16, the end.
     p.says(mut app, synth.fake.at(14.45))
     p.key(mut app, "a")
-    assert p.equals(p.asked("synth.record"), 1u64, "the note is handed to the score")
     assert p.equals(app.last_rec_scene, 1i64, "the note belongs to the second scene")
     assert p.equals(app.last_rec_beat, 0.0, "at its beat 0")
     assert p.equals(app.last_rec_dur, 1.0, "an eighth-grid note is a beat long") || p.equals(app.last_rec_dur, 0.5, "an eighth-grid note is half a beat long")
-    let text = app.draft.clone()
-    p.answer(mut app, "synth.record", synth.fake.recorded(text))
     assert p.equals(app.rec_count, 1u64, "a note was recorded, none dropped")
     // The last scene (Hearthglow, 4 bars of 4 at 58 bpm, 16.55 s): at its very end the note goes to its last 1/8 step.
     let sc = app.meta.scenes[2].clone()
     p.says(mut app, synth.fake.at(sc.start + sc.dur - 0.03))
     p.key(mut app, "d")
-    assert p.equals(p.asked("synth.record"), 2u64, "the second note is handed too")
     assert p.equals(app.last_rec_scene, 2i64, "still in the last scene")
     assert p.equals(app.last_rec_beat, 15.5, "at its last eighth step")
     assert p.equals(app.last_rec_dur, 0.5, "half a beat long")
-    p.answer(mut app, "synth.record", synth.fake.recorded(text))
     assert p.equals(app.rec_count, 2u64, "no played note vanished")
     // A note in the middle of a scene stays where it was played: at 2.0 s of the first scene, 1/8 grid: beat 2.0 (2*66/60 = 2.2 -> 2.0).
     p.says(mut app, synth.fake.at(2.0))
     p.key(mut app, "g")
-    assert p.equals(p.asked("synth.record"), 3u64, "the third note")
+    assert p.equals(app.rec_count, 3u64, "the third note")
     assert p.equals(app.last_rec_scene, 0i64, "in the first scene")
     assert p.equals(app.last_rec_beat, 2.0, "snapped to the eighth grid")
 }
@@ -683,8 +672,7 @@ test "undo after a take keeps the panel open and the music playing, at the playh
     assert p.tap(mut app, "Record")
     p.says(mut app, synth.fake.at(2.0))
     p.key(mut app, "a")
-    let take1 = good_score()
-    p.answer(mut app, "synth.record", synth.fake.recorded(take1))
+    let take1 = app.draft.clone()
     assert p.tap(mut app, "Stop recording")
     assert p.equals(p.asked("synth.load"), 2u64, "loads after the take")
     p.answer(mut app, "synth.load", synth.fake.ready(40.5))
@@ -814,30 +802,28 @@ test "the song view: a piano roll for the chosen scene and instrument that write
     // The grid is the same choice as recording's.
     assert p.tap(mut app, "Grid 1/16")
     assert p.equals(app.rec_grid, 2u8, "the roll's grid is the recording grid")
-    // A gesture in the roll (add a note) goes to the synth, which writes the score text; the text is the draft.
+    // A gesture in the roll (add a note) is written into the draft at once.
     let steps = app.undo.len()
     p.says(mut app, synth.fake.rolled("add", 0i64, 2.0, 0.25, 62i64, 0.8))
-    assert p.equals(p.asked("synth.edit_note"), 1u64, "edit calls")
     assert p.equals(app.undo.len(), steps + 1u64, "a gesture is one step of undo")
-    p.answer(mut app, "synth.edit_note", synth.fake.edited(good_score()))
-    assert app.draft == good_score() && app.kept.draft == good_score()
+    let added = app.draft.clone()
+    assert sinew.roll_data(added, 0u64, 0u64).contains("2.0,0.25,62,0.8") && app.kept.draft == added
     assert app.editor_open && p.sees(testing.containing("Note added"))
     // Undo puts the text back; redo brings the edit again; a delete is another step.
     p.key(mut app, "cmd+z")
     assert app.draft == sinew.starter_calm() && app.editor_open
     p.key(mut app, "cmd+shift+z")
-    assert app.draft == good_score()
+    assert app.draft == added
     p.says(mut app, synth.fake.rolled("delete", 0i64, 0.0, 0.0, 0i64, 0.0))
-    assert p.equals(p.asked("synth.edit_note"), 2u64, "delete calls")
-    p.answer(mut app, "synth.edit_note", synth.fake.edited(sinew.starter_calm()))
-    assert app.draft == sinew.starter_calm()
+    assert sinew.roll_data(app.draft.clone(), 0u64, 0u64).split(";").len() + 1u64 == sinew.roll_data(added, 0u64, 0u64).split(";").len()
     // Apply still works from the song view: the score in play becomes the draft.
     p.says(mut app, synth.fake.rolled("set", 0i64, 1.0, 0.5, 64i64, 0.7))
-    p.answer(mut app, "synth.edit_note", synth.fake.edited(good_score()))
+    let applied = app.draft.clone()
+    assert sinew.roll_data(applied, 0u64, 0u64).contains("1.0,0.5,64,0.7")
     assert p.tap(mut app, "Check and play the score")
     assert p.equals(p.asked("synth.load"), 2u64, "loads after Apply from the song view")
     p.answer(mut app, "synth.load", synth.fake.ready(12.0))
-    assert app.score == good_score() && app.meta.title == "Village"
+    assert app.score == applied
     // The JSON view is beside the song, on the same text.
     assert p.tap(mut app, "Edit score")
     assert p.tap(mut app, "JSON text")
@@ -865,17 +851,10 @@ test "a note written with fractional beats shows in the roll as written and keep
     assert p.tap(mut app, "Grid 1/8")
     assert p.tap(mut app, "Grid off")
     assert p.equals(sinew.roll_data(app.draft.clone(), 0u64, 0u64), data, "the fractions are untouched")
+    app.roll_inst = 0u64
     // A velocity change is not a move: the note keeps its fractional beat and length.
     p.says(mut app, synth.fake.rolled("set", 0i64, 0.375, 0.125, 62i64, 0.45))
-    assert p.equals(p.asked("synth.edit_note"), 1u64, "edit calls")
-    let changed = frac.replace("[0.375, 0.125, 62, 0.6]", "[0.375, 0.125, 62, 0.45]")
-    p.answer(mut app, "synth.edit_note", synth.fake.edited(changed))
-    assert app.draft == changed && app.draft.contains("0.375, 0.125, 62, 0.45")
-}
-
-/// A score with a piano and a lute, for the Add instrument flow.
-priv fn two_part_score() -> str {
-    "{\n \"title\": \"Duet\",\n \"subtitle\": \"Piano and lute\",\n \"seed\": 3,\n \"room\": {\"size\": 0.5, \"damp\": 0.5, \"wet\": 0.2},\n \"scenes\": [\n  {\"name\": \"Green\", \"about\": \"Two parts\", \"color\": \"8fa3c4\", \"bpm\": 100, \"beats_per_bar\": 4, \"bars\": 4,\n   \"parts\": [\n    {\"instrument\": \"piano\", \"gain\": 0.8, \"pan\": 0.0, \"controls\": {}, \"notes\": [[0, 1, 62, 0.6]]},\n    {\"instrument\": \"lute\", \"gain\": 0.8, \"pan\": 0.0, \"controls\": {\"pluck\": [[0, 0.5]], \"damp\": [[0, 0.5]]}, \"notes\": [[1, 1, 69, 0.6]]}\n   ]}\n ]\n}"
+    assert p.equals(sinew.roll_data(app.draft.clone(), 0u64, 0u64), data.replace("62,0.6", "62,0.45"), "only the velocity changed")
 }
 
 /// A score with a piano and a waterphone, for the Add instrument flow (index 11, playable in the engine today).
@@ -996,20 +975,19 @@ test "the instrument table: twenty-three instruments one line each, only the use
     assert p.check(p.scroll_to(mut app, "Add Growl") && p.sees("Add Growl") && p.sees("Add Bells"), "Add Growl and Add Bells offered")
     p.key(mut app, "escape")
     assert !app.add_open
-    // Adding one: the synth writes the new part into the score, the score in play is loaded again, and its card shows.
+    // Adding one: the new part is written into the score, the score in play is loaded again, and its card shows.
     assert p.scroll_to(mut app, "Add instrument")
     assert p.tap(mut app, "Add instrument")
     assert p.tap(mut app, "Add Lute")
-    assert p.equals(p.asked("synth.edit_note"), 1u64, "the add goes through the score text")
     assert !app.add_open
-    p.answer(mut app, "synth.edit_note", synth.fake.edited(two_part_score()))
+    let duet = app.pending_score.clone()
+    assert duet.contains("\"pluck\"")
     assert p.equals(p.asked("synth.load"), 2u64, "the score with the new part is loaded")
     p.answer(mut app, "synth.load", synth.fake.ready(12.0))
-    assert app.score == two_part_score() && app.meta.title == "Duet"
+    assert app.score == duet
     let after = app.song_instruments()
-    assert after.len() == 2u64 && after.contains(12u64)
-    assert app.unused_instruments().len() == 21u64
-    assert p.sees(testing.containing("Duet"))
+    assert after.len() == 7u64 && after.contains(12u64)
+    assert app.unused_instruments().len() == 16u64
     assert p.sees(testing.containing("Lute"))
     assert p.sees(testing.containing("Lute added"))
 }
@@ -1024,22 +1002,19 @@ test "the song view: a click or an add sounds the note through the note path, an
     // A click on a note (the view says "play"): the instrument's note is sounded and the score text is not edited.
     p.says(mut app, synth.fake.rolled("play", 0i64, 0.0, 0.0, 69i64, 0.55))
     assert p.equals(p.asked("synth.note"), 1u64, "a click sounds one note")
-    assert p.equals(p.asked("synth.edit_note"), 0u64, "a click changes nothing")
+    assert app.draft == sinew.starter_calm()
     // An added note is written into the score and sounds too.
     p.says(mut app, synth.fake.rolled("add", 0i64, 2.0, 0.25, 62i64, 0.8))
     assert p.equals(p.asked("synth.note"), 2u64, "an added note is heard")
-    assert p.equals(p.asked("synth.edit_note"), 1u64, "and written")
-    p.answer(mut app, "synth.edit_note", synth.fake.edited(good_score()))
-    assert app.draft == good_score()
+    let added = app.draft.clone()
+    assert sinew.roll_data(added, 0u64, 0u64).contains("2.0,0.25,62,0.8")
     // A group (delete two notes at once): one call, one answer, one step of undo.
     let steps = app.undo.len()
     p.says(mut app, synth.fake.rolled_many("delete", "[0,1]"))
-    assert p.equals(p.asked("synth.edit_many"), 1u64, "group edit calls")
     assert p.equals(app.undo.len(), steps + 1u64, "one step of undo for the group")
-    p.answer(mut app, "synth.edit_many", synth.fake.edited(sinew.starter_calm()))
-    assert app.draft == sinew.starter_calm() && p.sees(testing.containing("Notes deleted"))
+    assert app.draft != added && p.sees(testing.containing("Notes deleted"))
     p.key(mut app, "cmd+z")
-    assert app.draft == good_score() && app.editor_open
+    assert app.draft == added && app.editor_open
 }
 
 

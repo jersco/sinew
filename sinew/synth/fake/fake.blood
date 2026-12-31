@@ -26,9 +26,6 @@ pub fn sounds(json: str = "{\"sets\":[],\"sounds\":[]}") -> synth.Event { .Sound
 /// A sounds window was clicked in the browser.
 pub fn played(name: str = "sword_clash") -> synth.Event { .Played { name: name.clone() } }
 
-/// A recorded note was put into the score; answers with the new score text.
-pub fn recorded(score: str = "") -> synth.Event { .Recorded { score: score.clone() } }
-
 /// A card was clicked in the browser.
 pub fn picked(instrument: i64 = 0) -> synth.Event { .Picked { instrument } }
 

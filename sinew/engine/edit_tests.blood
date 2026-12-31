@@ -1,0 +1,38 @@
+namespace engine.edit_tests
+
+priv const SONG: str = "{\"title\": \"A\", \"scenes\": [{\"bars\": 2, \"beats_per_bar\": 4, \"parts\": [{\"instrument\": \"piano\", \"gain\": 0.80, \"notes\": [[2, 1, 60, 0.5], [0, 1, 64, 0.5]]}, {\"instrument\": \"captured\", \"body\": {\"root\": 61.25, \"tiny\": 1.25e-7, \"none\": []}, \"notes\": []}]}]}"
+
+fn at(inst: i64) -> engine.edit.Where { engine.edit.Where { instrument: inst } }
+
+test "a note is added in its place and everything else stays as it was written" {
+    let t = engine.edit.change(SONG, at(0), .Add([engine.edit.Played { beat: 1.0, beats: 0.25, midi: 62.0, velocity: 0.7 }]))?
+    assert t.contains("[\n      [\n       0,\n       1,\n       64,\n       0.5\n      ],\n      [\n       1,\n       0.25,\n       62,\n       0.7\n      ],")
+    assert t.contains("\"root\": 61.25") && t.contains("\"none\": []") && t.ends_with("}\n")
+    // Written again without a change it is the same text.
+    assert engine.edit.write(engine.edit.read(t)?) == t
+}
+
+test "notes are named by the order the song view shows, and one that is not there is refused" {
+    let t = engine.edit.change(SONG, at(0), .Delete([0]))?
+    assert !t.contains("64") && t.contains("60")
+    let r = try engine.edit.change(SONG, at(0), .Delete([9]))
+    assert r is .Err(_)
+    let none = try engine.edit.change(SONG, at(3), .Set([(0, engine.edit.Played {})]))
+    assert none is .Err(_)
+}
+
+test "an instrument the scene has not got gets a part with its controls held through the scene" {
+    let w = engine.edit.Where { instrument: 1, controls: .Some([0.25, 0.5, 2.0]) }
+    let t = engine.edit.change(SONG, w, .AddPart)?
+    let score = engine.edit.read(t)?
+    let part = engine.edit.items(engine.edit.get(engine.edit.items(engine.edit.get(score, "scenes"))[0], "parts"))[2]
+    assert engine.edit.word(engine.edit.get(part, "instrument")) == "strings"
+    assert t.contains("\"vibrato\": [\n       [\n        0,\n        1\n       ],\n       [\n        8,\n        1\n       ]\n      ]")
+}
+
+test "a learned part is counted through the whole score" {
+    let first = engine.instruments.COUNT.to_i64()
+    let t = engine.edit.change(SONG, at(first), .Add([engine.edit.Played { beat: 1.0, beats: 1.0, midi: 60.0, velocity: 0.5 }]))?
+    assert t.contains("\"tiny\": 1.25e-7") || t.contains("0.000000125")
+    assert (try engine.edit.change(SONG, at(first + 1), .AddPart)) is .Err(_)
+}

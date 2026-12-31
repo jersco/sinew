@@ -1,0 +1,324 @@
+/// Changes to the text of a score: notes played, moved and taken out, instruments added. The text comes back whole,
+/// one space deep, with every key where it was, so what the editor shows moves only where something changed.
+namespace engine.edit
+
+
+pub struct EditError { pub message: str }
+
+/// One note as the song view and the keys give it, in beats.
+@derive(Copy)
+pub struct Played {
+    pub beat: f64 = 0.0
+    pub beats: f64 = 0.0
+    pub midi: f64 = 0.0
+    pub velocity: f64 = 0.0
+}
+
+/// What becomes of the notes of a part.
+pub enum Change {
+    /// The part itself, empty, when the scene has none for this instrument.
+    AddPart
+    Add(Vec<Played>)
+    /// Each note by its place in the song view's order (beat, then pitch).
+    Set(Vec<(i64, Played)>)
+    Delete(Vec<i64>)
+}
+
+priv fn fail_with(message: str) -> EditError { EditError { message: message.clone() } }
+
+priv fn val(kind: engine.json.Kind) -> engine.json.JVal { engine.json.JVal { line: 0u32, col: 0u32, kind: kind.clone() } }
+
+pub fn num(x: f64) -> engine.json.JVal { val(.Num(x)) }
+pub fn text(s: str) -> engine.json.JVal { val(.Str(s.clone())) }
+pub fn list(items: Vec<engine.json.JVal>) -> engine.json.JVal { val(.Arr(items.clone())) }
+
+/// The place of `key` in an object, or nothing.
+priv fn place_of(v: engine.json.JVal, key: str) -> Option<u64> {
+    if v.kind is .Obj(members) {
+        for i in 0..members.len() { if members[i].key == key { return .Some(i) } }
+    }
+    .None
+}
+
+pub fn get(v: engine.json.JVal, key: str) -> Option<engine.json.JVal> {
+    if v.kind is .Obj(members) {
+        for m in members { if m.key == key { return .Some(m.value.clone()) } }
+    }
+    .None
+}
+
+/// Puts `value` under `key`: where the key is, or last.
+pub fn put(mut v: engine.json.JVal, key: str, value: engine.json.JVal) {
+    if v.kind is .Obj(members) {
+        let next = members.clone()
+        match place_of(v, key.clone()) {
+            .Some(i) => { next[i].value = value.clone() }
+            .None => next.push(engine.json.Member { key: key.clone(), line: 0u32, col: 0u32, value: value.clone() })
+        }
+        v.kind = .Obj(next)
+    }
+}
+
+pub fn object() -> engine.json.JVal { val(.Obj([])) }
+
+pub fn items(v: Option<engine.json.JVal>) -> Vec<engine.json.JVal> {
+    if v is .Some(x) { if x.kind is .Arr(a) { return a.clone() } }
+    []
+}
+
+pub fn number(v: Option<engine.json.JVal>, otherwise: f64) -> f64 {
+    if v is .Some(x) { if x.kind is .Num(n) { return n } }
+    otherwise
+}
+
+/// The numbers of a list; what is no number counts as zero.
+pub fn numbers(v: engine.json.JVal) -> Vec<f64> {
+    let out: Vec<f64> = []
+    if v.kind is .Arr(a) { for x in a { out.push(if x.kind is .Num(n) { n } else { 0.0 }) } }
+    out
+}
+
+pub fn word(v: Option<engine.json.JVal>) -> str {
+    if v is .Some(x) { if x.kind is .Str(s) { return s.clone() } }
+    ""
+}
+
+// ---- writing ----
+
+priv fn write_str(mut out: Vec<u8>, s: str) {
+    out.push('"')
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '"' || c == '\\' { out.push('\\'); out.push(c) }
+        else if c == '\n' { out.push('\\'); out.push('n') }
+        else if c == '\r' { out.push('\\'); out.push('r') }
+        else if c == '\t' { out.push('\\'); out.push('t') }
+        else if c == 8u8 { out.push('\\'); out.push('b') }
+        else if c == 12u8 { out.push('\\'); out.push('f') }
+        else if c < 32u8 {
+            let hex = "0123456789abcdef"
+            for b in std.bytes.of_str("\\u00") { out.push(b) }
+            out.push(hex.byte((c / 16u8).to_u64()))
+            out.push(hex.byte((c % 16u8).to_u64()))
+        } else { out.push(c) }
+    }
+    out.push('"')
+}
+
+/// A number as short as it can be read back.
+pub fn show_num(x: f64) -> str {
+    if x == x.floor() && x.abs() < 9.0e15 { return "${x.to_i64()}" }
+    "$x"
+}
+
+priv fn write_in(mut out: Vec<u8>, v: engine.json.JVal, depth: u64) {
+    match v.kind {
+        .Null => { for b in std.bytes.of_str("null") { out.push(b) } }
+        .Bool(on) => { for b in std.bytes.of_str(if on { "true" } else { "false" }) { out.push(b) } }
+        .Num(x) => { for b in std.bytes.of_str(show_num(x)) { out.push(b) } }
+        .Str(s) => write_str(mut out, s)
+        .Arr(a) => {
+            if a.len() == 0u64 { out.push('['); out.push(']'); return }
+            out.push('[')
+            for i in 0..a.len() {
+                if i > 0u64 { out.push(',') }
+                new_line(mut out, depth + 1u64)
+                write_in(mut out, a[i], depth + 1u64)
+            }
+            new_line(mut out, depth)
+            out.push(']')
+        }
+        .Obj(o) => {
+            if o.len() == 0u64 { out.push('{'); out.push('}'); return }
+            out.push('{')
+            for i in 0..o.len() {
+                if i > 0u64 { out.push(',') }
+                new_line(mut out, depth + 1u64)
+                write_str(mut out, o[i].key)
+                out.push(':')
+                out.push(' ')
+                write_in(mut out, o[i].value, depth + 1u64)
+            }
+            new_line(mut out, depth)
+            out.push('}')
+        }
+    }
+}
+
+priv fn new_line(mut out: Vec<u8>, depth: u64) {
+    out.push('\n')
+    for _ in 0..depth { out.push(' ') }
+}
+
+/// The whole text, one space deep, a line for every value, and a last line end.
+pub fn write(v: engine.json.JVal) -> str {
+    let out: Vec<u8> = []
+    write_in(mut out, v, 0u64)
+    out.push('\n')
+    out.to_str() catch { _ => "" }
+}
+
+// ---- notes ----
+
+priv fn at_step(x: f64, steps: f64) -> f64 { (x * steps + 0.5).floor() / steps }
+
+/// A note as the score holds it. What is not said (zero) takes the middle word: C4, velocity 0.8, `short` beats.
+priv fn note_of(p: Played, steps: f64, short: f64, least: f64) -> engine.json.JVal {
+    let beats = if p.beats == 0.0 { short } else { p.beats }
+    let midi = if p.midi == 0.0 { 60.0 } else { p.midi }
+    let velocity = if p.velocity == 0.0 { 0.8 } else { p.velocity }
+    list([
+        num(at_step(p.beat, steps)),
+        num(at_step(std.num.max<f64>(least, beats), steps)),
+        num((midi + 0.5).floor()),
+        num(at_step(std.num.clamp<f64>(velocity, 0.05, 1.0), steps)),
+    ])
+}
+
+priv fn part_of_note(n: engine.json.JVal, i: u64) -> f64 {
+    if n.kind is .Arr(a) { if i < a.len() { if a[i].kind is .Num(x) { return x } } }
+    0.0
+}
+
+priv fn before(a: engine.json.JVal, b: engine.json.JVal) -> bool {
+    let x = part_of_note(a, 0u64)
+    let y = part_of_note(b, 0u64)
+    x < y || x == y && part_of_note(a, 2u64) < part_of_note(b, 2u64)
+}
+
+/// By beat, then pitch; equal notes stay as they were.
+priv fn in_order(notes: Vec<engine.json.JVal>) -> Vec<engine.json.JVal> {
+    let out: Vec<engine.json.JVal> = []
+    for n in notes {
+        let at = out.len()
+        while at > 0u64 && before(n, out[at - 1u64]) { at -= 1u64 }
+        out.push(n.clone())
+        let k = out.len() - 1u64
+        while k > at { out[k] = out[k - 1u64].clone(); k -= 1u64 }
+        out[at] = n.clone()
+    }
+    out
+}
+
+/// A new empty part, its controls held at `controls` through the scene.
+priv fn new_part(scene: engine.json.JVal, inst: u64, controls: Option<[f64; 3]>) -> engine.json.JVal {
+    let lines = object()
+    if controls is .Some(values) {
+        let bars = number(get(scene, "bars"), 0.0)
+        let per = number(get(scene, "beats_per_bar"), 4.0)
+        let beats = bars * (if per == 0.0 { 4.0 } else { per })
+        for k in 0..engine.instruments.control_count(inst) {
+            let v = std.num.clamp<f64>(values[k], 0.0, 1.0)
+            put(mut lines, engine.instruments.control_name(inst, k), list([list([num(0.0), num(v)]), list([num(beats), num(v)])]))
+        }
+    }
+    let part = object()
+    put(mut part, "instrument", text(engine.instruments.name(inst)))
+    put(mut part, "gain", num(0.85))
+    put(mut part, "pan", num(0.0))
+    put(mut part, "controls", lines)
+    put(mut part, "notes", list([]))
+    part
+}
+
+pub fn read(score: str) -> engine.json.JVal fails { EditError } {
+    match try engine.json.parse(std.bytes.of_str(score)) {
+        .Ok(v) => v,
+        .Err(e) => fail fail_with("The score is not valid JSON: ${e.show()}"),
+    }
+}
+
+/// The scene and the place in it of the learned part `want` (counted through the whole score).
+pub fn learned_at(score: engine.json.JVal, want: u64) -> Option<(u64, u64)> {
+    let seen: u64 = 0
+    let scenes = items(get(score, "scenes"))
+    for s in 0..scenes.len() {
+        let parts = items(get(scenes[s], "parts"))
+        for p in 0..parts.len() {
+            if word(get(parts[p], "instrument")) == "captured" {
+                if seen == want { return .Some((s, p)) }
+                seen += 1u64
+            }
+        }
+    }
+    .None
+}
+
+/// Where the change goes and how fine it is written.
+@derive(Copy)
+pub struct Where {
+    pub scene: i64 = 0
+    /// The instrument's place in the table; from the table's end on, the learned parts of the score.
+    pub instrument: i64 = 0
+    /// The controls a part gets when it has to be made; without them it starts with none.
+    pub controls: Option<[f64; 3]> = .None
+    /// Steps in a beat: a note from the keys is kept to a thousandth, one from the song view to a millionth.
+    pub steps: f64 = 1000000.0
+    /// How long a note is that says nothing.
+    pub short: f64 = 0.5
+    pub least: f64 = 0.0
+}
+
+/// The whole score text with one change in it.
+pub fn change(score: str, at: Where, what: Change) -> str fails { EditError } {
+    let j = read(score)?
+    let scenes = items(get(j, "scenes"))
+    if at.scene < 0 || at.instrument < 0 || at.scene.to_u64() >= scenes.len() {
+        fail fail_with("That scene or instrument is not in the score.")
+    }
+    let s = at.scene.to_u64()
+    let inst = at.instrument.to_u64()
+    let learned = inst >= engine.instruments.COUNT
+    let place: Option<(u64, u64)> = .None
+    if learned {
+        place = learned_at(j, inst - engine.instruments.COUNT)
+        if place is .None { fail fail_with("That learned instrument is not in the score.") }
+    } else {
+        let parts = items(get(scenes[s], "parts"))
+        for p in 0..parts.len() {
+            if place is .None && word(get(parts[p], "instrument")) == engine.instruments.name(inst) { place = .Some((s, p)) }
+        }
+    }
+    let found = match place {
+        .Some(p) => p,
+        .None => {
+            if what is .Set(_) { fail fail_with("There is no note to change there.") }
+            if what is .Delete(_) { fail fail_with("There is no note to delete there.") }
+            let parts = items(get(scenes[s], "parts"))
+            parts.push(new_part(scenes[s], inst, at.controls))
+            put(mut scenes[s], "parts", list(parts))
+            (s, parts.len() - 1u64)
+        }
+    }
+    let parts = items(get(scenes[found.0], "parts"))
+    let notes = items(get(parts[found.1], "notes"))
+    match what {
+        .AddPart => {}
+        .Add(more) => {
+            for p in more { notes.push(note_of(p, at.steps, at.short, at.least)) }
+            put(mut parts[found.1], "notes", list(in_order(notes)))
+        }
+        .Set(some) => {
+            notes = in_order(notes)
+            for (i, p) in some {
+                if i >= 0 && i.to_u64() < notes.len() { notes[i.to_u64()] = note_of(p, at.steps, at.short, 0.03) }
+                else if some.len() == 1u64 { fail fail_with("There is no note to change there.") }
+            }
+            put(mut parts[found.1], "notes", list(in_order(notes)))
+        }
+        .Delete(some) => {
+            notes = in_order(notes)
+            let kept: Vec<engine.json.JVal> = []
+            for i in 0..notes.len() {
+                let gone = false
+                for d in some { if d == i.to_i64() { gone = true } }
+                if !gone { kept.push(notes[i].clone()) }
+            }
+            if some.len() == 1u64 && kept.len() == notes.len() { fail fail_with("There is no note to delete there.") }
+            put(mut parts[found.1], "notes", list(kept))
+        }
+    }
+    put(mut scenes[found.0], "parts", list(parts))
+    put(mut j, "scenes", list(scenes))
+    write(j)
+}

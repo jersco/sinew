@@ -929,7 +929,6 @@ pub fn App.heard_from(mut s: App, e: synth.Event, mut cmds: ui.Cmds<Msg>) {
         .Picked { instrument } => s.open_panel(instrument)
         .Scrubbed { seconds } => s.seek_to(seconds, mut cmds)
         .Sounds { json } => s.hear_sounds(json)
-        .Recorded { score } => s.heard_recorded(score.clone())
         .Edited { score } => s.heard_edited(score.clone(), mut cmds)
         .Chord { name } => {
             if name == "close" { s.update(Msg.EditorClose, mut cmds) }
@@ -1194,7 +1193,6 @@ pub fn App.toggle_record(mut s: App, mut cmds: ui.Cmds<Msg>) {
         return
     }
     if s.status != "ready" { s.notice = "The score is not ready to record yet"; return }
-    if s.local_refuse("Recording notes is not in the Mac app yet") { return }
     s.run = 0u8
     s.remember(0u8)
     s.draft = s.score.clone()
@@ -1209,10 +1207,9 @@ pub fn App.toggle_record(mut s: App, mut cmds: ui.Cmds<Msg>) {
 }
 
 /// A note played on the panel's keys while recording: put into the current scene in time with the music (on the grid),
-/// as a note in the score text. The synth edits the JSON and answers `Recorded` with the new text.
+/// as a note in the score text. The engine writes it (`edits.blood`).
 pub fn App.record_note(mut s: App, midi: i64, mut cmds: ui.Cmds<Msg>) {
     if !s.recording || s.panel < 0 || s.status != "ready" || s.meta.scenes.len() == 0u64 { return }
-    if s.local_refuse("Recording notes is not in the Mac app yet") { return }
     let scn = if s.loop_scene >= 0 && s.loop_scene.to_u64() < s.meta.scenes.len() { s.loop_scene.to_u64() } else { s.scene_index() }
     let sc = s.meta.scenes[scn].clone()
     let bpm = if sc.bpm > 1.0 { sc.bpm } else { 100.0 }
@@ -1243,7 +1240,7 @@ pub fn App.record_note(mut s: App, midi: i64, mut cmds: ui.Cmds<Msg>) {
     s.last_rec_scene = target_scene.to_i64()
     s.last_rec_beat = target_beat
     s.last_rec_dur = dur
-    let _ = native.send(mut cmds, synth.Call.Record { score: s.draft.clone(), scene: target_scene.to_i64(), instrument: s.panel, beat: target_beat, beats: dur, midi: midi.to_f64(), velocity: 0.8, a: s.controls[0].to_f64(), b: s.controls[1].to_f64(), c: s.controls[2].to_f64() })
+    s.write_played(target_scene, engine.edit.Played { beat: target_beat, beats: dur, midi: midi.to_f64(), velocity: 0.8 })
 }
 
 /// A note in the song view is heard through the instrument's note path, with the controls the song gives it in this
@@ -1269,29 +1266,27 @@ pub fn App.roll_play(mut s: App, midi: i64, velocity: f64, mut cmds: ui.Cmds<Msg
     let _ = native.send(mut cmds, synth.Call.Note { instrument: s.roll_inst.to_i64(), midi: midi.to_f64(), velocity, a: st.c0, b: st.c1, c: st.c2 })
 }
 
-/// The song view changed a note: the synth writes it into the score text and answers `Edited` with the new text.
+/// The song view changed a note: the engine writes it into the score text (`edits.blood`).
 /// Each gesture is one step of undo. Kind "play" only sounds a note (a click on it); "add" adds it and sounds it.
 pub fn App.roll_edit(mut s: App, kind: str, index: i64, beat: f64, beats: f64, midi: i64, velocity: f64, mut cmds: ui.Cmds<Msg>) {
     if !s.editor_open || s.meta.scenes.len() == 0u64 { return }
     if kind == "play" { s.roll_play(midi, velocity, mut cmds); return }
-    if s.local_refuse("Editing notes in the song view is not in the Mac app yet") { return }
     s.run = 0u8
     s.remember(0u8)
     s.roll_said = if kind == "add" { "Note added" } else if kind == "delete" { "Note deleted" } else { "Note changed" }
-    let _ = native.send(mut cmds, synth.Call.EditNote { score: s.draft.clone(), scene: s.roll_scene.to_i64(), instrument: s.roll_inst.to_i64(), action: kind.clone(), index, beat, beats, midi: midi.to_f64(), velocity, a: s.controls[0].to_f64(), b: s.controls[1].to_f64(), c: s.controls[2].to_f64() })
+    s.write_roll(roll_change(kind, index, engine.edit.Played { beat, beats, midi: midi.to_f64(), velocity }), .Some(s.panel_controls()), mut cmds)
     if kind == "add" { s.roll_play(midi, velocity, mut cmds) }
 }
 
 /// Several notes at once in the song view (a group moved, lengthened, made louder or quieter, deleted or pasted):
-/// one call to the synth, one answer, one step of undo.
+/// one change, one step of undo.
 pub fn App.roll_many(mut s: App, kind: str, data: str, mut cmds: ui.Cmds<Msg>) {
     if !s.editor_open || s.meta.scenes.len() == 0u64 { return }
-    if s.local_refuse("Editing notes in the song view is not in the Mac app yet") { return }
     s.run = 0u8
     s.remember(0u8)
     s.roll_said = if kind == "delete" { if s.editor_open { "" } else { "" } } else { "" }
     s.roll_said = if kind == "delete" { "Notes deleted" } else if kind == "add" { "Notes pasted" } else { "Notes changed" }
-    let _ = native.send(mut cmds, synth.Call.EditMany { score: s.draft.clone(), scene: s.roll_scene.to_i64(), instrument: s.roll_inst.to_i64(), action: kind.clone(), data: data.clone() })
+    s.write_roll(roll_changes(kind, data), .None, mut cmds)
 }
 
 /// The song view's edit (or an added instrument) came back as the whole new score text.
@@ -1333,7 +1328,6 @@ pub fn App.heard_edited(mut s: App, text: str, mut cmds: ui.Cmds<Msg>) {
 pub fn App.add_instrument(mut s: App, inst: i64, mut cmds: ui.Cmds<Msg>) {
     let u = inst.to_u64()
     if inst < 0 || u >= COUNT || s.applying { return }
-    if s.local_refuse("Adding an instrument is not in the Mac app yet") { return }
     s.add_open = false
     s.run = 0u8
     s.remember(0u8)
@@ -1341,10 +1335,10 @@ pub fn App.add_instrument(mut s: App, inst: i64, mut cmds: ui.Cmds<Msg>) {
     s.roll_said = "${inst_name(u)} added"
     let target = if s.editor_open { s.draft.clone() } else { s.score.clone() }
     let scn = if s.editor_open { s.roll_scene.to_i64() } else { s.scene_index().to_i64() }
-    let _ = native.send(mut cmds, synth.Call.EditNote { score: target, scene: scn, instrument: inst, action: "addpart".clone(), index: 0, beats: 0.0, beat: 0.0, midi: 60.0, velocity: 0.5, a: 0.5, b: 0.5, c: 0.5 })
+    s.write_part(target, scn, inst, mut cmds)
 }
 
-/// The synth put a played note into the score text: it becomes the editor's text, kept, until the take is saved.
+/// A played note was put into the score text: it becomes the editor's text, kept, until the take is saved.
 pub fn App.heard_recorded(mut s: App, text: str) {
     if !s.recording { return }
     s.draft = text.clone()

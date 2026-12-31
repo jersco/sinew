@@ -39,10 +39,6 @@ pub enum Call {
     /// this scene is rendered again with the control at `value` and cross-faded in where the old one is, no gap.
     @native.Calls(silent: true)
     Control { instrument: i64, k: i64, value: f64 }
-    /// Puts one played note into the score text: `score`'s scene `scene`, part of `instrument`, at `beat` for
-    /// `beats` beats, MIDI `midi`, `velocity`; `a`, `b`, `c` are the panel's controls if the part has to be made.
-    /// Answers `Recorded` with the whole score text, formatted.
-    Record { score: str, scene: i64, instrument: i64, beat: f64, beats: f64, midi: f64, velocity: f64, a: f64, b: f64, c: f64 }
     /// Exports `what`: "mix", "stems", "loop" or "loop_stems" (the last two for `scene`) as a download, and answers
     /// `Exported` with the file's name.
     Export { what: str, scene: i64 }
@@ -65,14 +61,6 @@ pub enum Call {
     ImportPack
     /// Forgets the imported pack and goes back to the sounds shipped with the build; answers `Sounds`.
     ForgetPack
-    /// Changes one note of the score text in a scene's part for an instrument: `action` is "add" (a new note, with
-    /// `a`, `b`, `c` the controls if the part has to be made), "set" (note `index` moved, lengthened or louder) or
-    /// "delete" (note `index` gone). Answers `Edited` with the whole new score text.
-    EditNote { score: str, scene: i64, instrument: i64, action: str, index: i64, beat: f64, beats: f64, midi: f64, velocity: f64, a: f64, b: f64, c: f64 }
-    /// The same for several notes at once (the song view's groups): `action` is "set" (data: [[index, beat, beats,
-    /// midi, velocity], ...]), "delete" (data: [index, ...]) or "add" (data: [[beat, beats, midi, velocity], ...],
-    /// for a paste). Answers `Edited` with the whole new score text.
-    EditMany { score: str, scene: i64, instrument: i64, action: str, data: str }
     /// Picks a sound file (wav, mp3 or ogg); the browser decodes it and answers `Take`.
     PickSound
     /// Starts recording from the microphone (only ever sent by the Record key); answered later with `Take` or `Failed`.
@@ -131,8 +119,6 @@ pub enum Event {
     Picked { instrument: i64 }
     /// The timeline's bar strip was clicked or dragged: go to this second.
     Scrubbed { seconds: f64 }
-    /// A played note was put into the score: the whole new score text.
-    Recorded { score: str }
     /// A note was added, changed or deleted in the score from the song view: the whole new score text.
     Edited { score: str }
     /// A key chord while typing in the editor's text field, sent here so the app's undo reaches it: "undo" or "redo".
@@ -140,7 +126,7 @@ pub enum Event {
     /// A gesture in the song view (the piano roll): add a note, set one (move, lengthen, velocity) or delete one;
     /// kind "play" only sounds the note (the note path, no change to the score).
     RollEdit { kind: str, index: i64, beat: f64, beats: f64, midi: i64, velocity: f64 }
-    /// A gesture on several notes at once: kind "set", "delete" or "add", with data as JSON (see EditMany).
+    /// A gesture on several notes at once: kind "set", "delete" or "add", with data as JSON (see `roll_changes` in the app).
     RollMany { kind: str, data: str }
     /// A sound file was chosen (or a microphone recording stopped) and is being read and decoded now.
     Reading

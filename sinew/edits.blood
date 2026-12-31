@@ -1,0 +1,71 @@
+/// Changes to the song, written into the score's text by the engine (`engine.edit`): a note from the keys, a gesture
+/// in the song view, an instrument added. Each comes back at once as the whole new text, in every build.
+namespace sinew
+
+/// A change that could not be made is no step of undo, and nothing about it is left pending.
+fn App.edit_refused(mut s: App, words: str) {
+    s.add_pending = false
+    s.pending_cap_panel = false
+    s.pending_notice = ""
+    s.opened_name = ""
+    let _snap = s.undo.pop() catch { NotFound {} => Snap {} }
+    s.notice = words.clone()
+}
+
+fn App.panel_controls(s: App) -> [f64; 3] { [s.controls[0].to_f64(), s.controls[1].to_f64(), s.controls[2].to_f64()] }
+
+/// One note from the keys, put into the draft while a take is recorded.
+pub fn App.write_played(mut s: App, scene: u64, note: engine.edit.Played) {
+    let at = engine.edit.Where { scene: scene.to_i64(), instrument: s.panel, controls: .Some(s.panel_controls()), steps: 1000.0, short: 1.0 }
+    match try engine.edit.change(s.draft, at, .Add([note])) {
+        .Ok(text) => s.heard_recorded(text)
+        .Err(e) => { s.notice = e.message.clone() }
+    }
+}
+
+/// A change to the notes the song view shows.
+pub fn App.write_roll(mut s: App, what: engine.edit.Change, controls: Option<[f64; 3]>, mut cmds: ui.Cmds<Msg>) {
+    let at = engine.edit.Where { scene: s.roll_scene.to_i64(), instrument: s.roll_inst.to_i64(), controls, least: if controls is .None { 0.03 } else { 0.0 } }
+    match try engine.edit.change(s.draft, at, what) {
+        .Ok(text) => s.heard_edited(text, mut cmds)
+        .Err(e) => s.edit_refused(e.message)
+    }
+}
+
+/// An instrument of the table added to a scene as an empty part, its controls at the middle.
+pub fn App.write_part(mut s: App, score: str, scene: i64, inst: i64, mut cmds: ui.Cmds<Msg>) {
+    let at = engine.edit.Where { scene, instrument: inst, controls: .Some([0.5, 0.5, 0.5]) }
+    match try engine.edit.change(score, at, .AddPart) {
+        .Ok(text) => s.heard_edited(text, mut cmds)
+        .Err(e) => s.edit_refused(e.message)
+    }
+}
+
+/// One gesture of the song view as a change: "add", "delete", or else the note set anew.
+pub fn roll_change(kind: str, index: i64, note: engine.edit.Played) -> engine.edit.Change {
+    if kind == "add" { .Add([note]) } else if kind == "delete" { .Delete([index]) } else { .Set([(index, note)]) }
+}
+
+/// A gesture on several notes: "set" has [[index, beat, beats, midi, velocity], ...], "delete" [index, ...] and "add"
+/// [[beat, beats, midi, velocity], ...].
+pub fn roll_changes(kind: str, data: str) -> engine.edit.Change {
+    let rows = match try engine.edit.read(data) { .Ok(v) => v, .Err(_) => engine.edit.list([]) }
+    if kind == "delete" {
+        let gone: Vec<i64> = []
+        for x in engine.edit.numbers(rows) { gone.push(x.to_i64()) }
+        return .Delete(gone)
+    }
+    let places: Vec<i64> = []
+    let notes: Vec<engine.edit.Played> = []
+    for row in engine.edit.items(.Some(rows)) {
+        let n = engine.edit.numbers(row)
+        let first: u64 = if kind == "add" { 0 } else { 1 }
+        if n.len() < first + 4u64 { continue }
+        places.push(n[0].to_i64())
+        notes.push(engine.edit.Played { beat: n[first], beats: n[first + 1u64], midi: n[first + 2u64], velocity: n[first + 3u64] })
+    }
+    if kind == "add" { return .Add(notes) }
+    let set: Vec<(i64, engine.edit.Played)> = []
+    for i in 0..notes.len() { set.push((places[i], notes[i])) }
+    .Set(set)
+}
