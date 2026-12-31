@@ -1,0 +1,165 @@
+/// `ears check fight [SOUND...]`: the foundry renders against the fight sketches'
+/// band means and t20, canonical + 8 variations each.
+namespace ears_cli
+
+/// One sketch sound from the `sketches` package, as a stereo pair. Kinds there are
+/// 0 (A), 1 (B) and 2 (C), as in the Python's dicts.
+fn sketch_sound(which: str, mut rng: numbers.Rng) -> ears.Sound {
+    let channels: Vec<Vec<f64>> = if which == "clashB" {
+        sketches.clash_hit(1i64, mut rng)
+    } else if which == "clashC" {
+        sketches.clash_hit(2i64, mut rng)
+    } else if which == "cutB" {
+        sketches.cut_hit(1i64, mut rng)
+    } else if which == "cutC" {
+        sketches.cut_hit(2i64, mut rng)
+    } else if which == "bow" {
+        sketches.bow_sound(mut rng)
+    } else if which == "fly" {
+        sketches.arrow_fly(mut rng)
+    } else if which == "wood" {
+        sketches.wood_hit(mut rng)
+    } else if which == "body" {
+        sketches.body_hit(mut rng)
+    } else {
+        sketches.volley_sound(mut rng)
+    }
+    let (left, right) = sketches.stereo_pair(channels.view_of())
+    ears.Sound { left, right }
+}
+
+/// `ears check fight [SOUND...]`.
+pub fn cmd_check_fight(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let table: Vec<(str, str, u64)> = [
+        ("sword_clash", "clashB", 100u64),
+        ("great_blow", "clashC", 100u64),
+        ("sword_flesh", "cutB", 200u64),
+        ("sword_flesh_heavy", "cutC", 200u64),
+        ("bow_shot", "bow", 300u64),
+        ("arrow_fly", "fly", 300u64),
+        ("arrow_hit", "wood", 300u64),
+        ("arrow_flesh", "body", 300u64),
+        ("arrow_volley", "volley", 300u64),
+    ]
+    let wanted: Vec<str> = []
+    for a in args.slice(2u64, args.len()).clone() {
+        wanted.push(a.clone())
+    }
+    if wanted.len() == 0u64 {
+        for row in table.clone() {
+            wanted.push(row.0.clone())
+        }
+    }
+    if !ensure_dir("progress/foundry/tmp") { return 1 }
+    let members = ears.json_obj()
+    let seeds = default_seeds()
+    for name in wanted.clone() {
+        let found_at: i64 = -1i64
+        for ti in 0..table.len() {
+            if table[ti].0 == name { found_at = ti.to_i64() }
+        }
+        let found_row: Option<(str, u64)> = if found_at >= 0i64 {
+            .Some((table[found_at.to_u64()].1.clone(), table[found_at.to_u64()].2))
+        } else {
+            .None
+        }
+        match found_row {
+            .None => {
+                err_line("ears: check fight: unknown sketch sound \"${name}\"")
+                return 1
+            }
+            .Some(sketch_row) => {
+                let (which, base_seed) = sketch_row
+                let band_sums: Vec<f64> = Vec.filled(6u64, 0.0)
+                let t20_sum: f64 = 0.0
+                for i in 0..6u64 {
+                    let rng = numbers.Rng.from_seed(base_seed + i)
+                    let y = sketch_sound(which, mut rng)
+                    let stats = ears.fight_stats(ears.mono_of(y.clone()))
+                    for b in 0..6u64 {
+                        band_sums[b] += stats.bands[b]
+                    }
+                    t20_sum += stats.t20
+                }
+                let tb_db: Vec<f64> = []
+                for b in 0..6u64 {
+                    tb_db.push(10.0 * (band_sums[b] / 6.0 + 0.000000000001).log10())
+                }
+                let tt = t20_sum / 6.0
+                let patch = "sinew/foundry/patches/${name}.json"
+                let loaded = load_patch(patch.clone())
+                match loaded {
+                    .None => return 1,
+                    .Some(p) => {
+                        let row_json: Vec<ears.Json> = []
+                        let tags: Vec<str> = ["c"]
+                        let seed_opts: Vec<Option<u64>> = [.None]
+                        for k in 0..8u64 {
+                            tags.push("v${k + 1u64}".clone())
+                            seed_opts.push(.Some(seeds[k]))
+                        }
+                        let band_diffs_rows: Vec<Vec<f64>> = []
+                        let ratios: Vec<f64> = []
+                        let cens: Vec<f64> = []
+                        let maxd: f64 = 0.0
+                        for r in 0..tags.len() {
+                            let vary: f32 = if r == 0u64 { 0.0 } else { 0.6 }
+                            let out_wav = "progress/foundry/tmp/chk_${name}_${tags[r]}.wav"
+                            let st = foundry.render_patch(p, seed_opts[r], vary)
+                            if !write_wav(out_wav.clone(), st.clone()) { return 1 }
+                            let sound = load_song_sound(out_wav.clone())
+                            match sound {
+                                .None => return 1,
+                                .Some(s) => {
+                                    let stats = ears.fight_stats(ears.mono_of(s.clone()))
+                                    let diffs: Vec<f64> = []
+                                    for b in 0..6u64 {
+                                        let d = 10.0 * (stats.bands[b] + 0.000000000001).log10() - tb_db[b]
+                                        diffs.push(d)
+                                        if d.abs() > maxd { maxd = d.abs() }
+                                    }
+                                    band_diffs_rows.push(diffs.clone())
+                                    let ratio = stats.t20 / tt
+                                    ratios.push(ratio)
+                                    cens.push(stats.centroid)
+                                    let energy_sum: f64 = 0.0
+                                    let energy_count: u64 = 0
+                                    for value in s.left.clone() {
+                                        energy_sum += value * value
+                                        energy_count += 1
+                                    }
+                                    for value in s.right.clone() {
+                                        energy_sum += value * value
+                                        energy_count += 1
+                                    }
+                                    let energy = energy_sum / energy_count.to_f64()
+                                    let diff_json: Vec<ears.Json> = []
+                                    for d in diffs.clone() {
+                                        diff_json.push(ears.Json.Float(d))
+                                    }
+                                    row_json.push(ears.Json.Arr([
+                                        ears.Json.Str(tags[r].clone()),
+                                        ears.Json.Arr(diff_json.clone()),
+                                        ears.Json.Float(ratio),
+                                        ears.Json.Float(stats.centroid),
+                                        ears.Json.Float(energy),
+                                    ]))
+                                }
+                            }
+                        }
+                        let cen_mean = numbers.mean(cens.clone())
+                        let spread = 100.0 * (numbers.maximum(cens.clone()) - numbers.minimum(cens.clone())) / cen_mean
+                        out_line("${ears.pad_right(name.clone(), 18u64)} max|band diff| ${ears.fixed(maxd, 2u64)} dB  t20 ratio ${ears.fixed(numbers.minimum(ratios.clone()), 2u64)}..${ears.fixed(numbers.maximum(ratios.clone()), 2u64)}  centroid spread ${ears.fixed(spread, 1u64)}%  band dB diffs canonical ${ears.py_list_float_rounded(band_diffs_rows[0].clone(), 2)}")
+                        members.push((name.clone(), ears.Json.Arr(row_json.clone())))
+                    }
+                }
+            }
+        }
+    }
+    let text = ears.json_dumps(ears.Json.Obj(members.clone()))
+    std.sys.Fs.write("progress/foundry/fight_check.json", std.bytes.of_str(text.clone())) catch { e => {
+        err_line("ears: cannot write progress/foundry/fight_check.json: ${e}")
+        return 1
+    } }
+    0
+}

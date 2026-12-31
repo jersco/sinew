@@ -1,0 +1,439 @@
+/// `ears pairdiff`, `ears place_check` and `ears eval_places`: variation distances and
+/// the place beds against the real ambience and their own baseline.
+namespace ears_cli
+
+fn default_seeds() -> Vec<u64> {
+    [1137u64, 1274u64, 1411u64, 1548u64, 1685u64, 1822u64, 2096u64, 2370u64]
+}
+
+/// RMS level in dB of the first `seconds` (or the whole sound), over every sample.
+pub fn rms_db_segment(sound: ears.Sound, seconds: Option<f64>) -> f64 {
+    let frames = sound.left.len()
+    match seconds {
+        .Some(s) => {
+            let wanted = ears.trunc_u64(s * ears.RATE)
+            if wanted < frames { frames = wanted }
+        }
+        .None => {}
+    }
+    let sum: f64 = 0.0
+    let count: u64 = 0
+    for i in 0..frames {
+        sum += sound.left[i] * sound.left[i]
+        count += 1
+        if i < sound.right.len() {
+            sum += sound.right[i] * sound.right[i]
+            count += 1
+        }
+    }
+    if count == 0u64 { return 20.0 * (0.0f64).log10() }
+    20.0 * ((sum / count.to_f64()).sqrt() + 0.000000000001).log10()
+}
+
+/// `ears pairdiff [SOUND...]`: band differences among a sound's renders.
+pub fn cmd_pairdiff(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let names: Vec<str> = if args.len() > 1u64 {
+        args.slice(1u64, args.len()).clone()
+    } else {
+        ["sword_clash", "sword_flesh", "arrow_hit", "arrow_flesh", "build_place_small"]
+    }
+    let pack = read_json_file("sinew/foundry/pack.json")
+    match pack {
+        .None => return 1,
+        .Some(pack_root) => {
+            let pack_sounds = j_sounds(pack_root.clone())
+            if !ensure_dir("progress/foundry/tmp/pair") { return 1 }
+            for name in names.clone() {
+                let entry = sound_named(pack_sounds, name)
+                let seeds = default_seeds()
+                let vary: f32 = 0.6
+                match entry {
+                    .Some(ent) => {
+                        match jfield(ent.clone(), "seeds") {
+                            .Some(sv) => {
+                                if sv.kind == 4u8 {
+                                    let found_seeds: Vec<u64> = []
+                                    for item in sv.arr.clone() {
+                                        found_seeds.push(item.num.to_u64())
+                                    }
+                                    seeds = found_seeds
+                                }
+                            }
+                            .None => {}
+                        }
+                        vary = jnum(ent.clone(), "vary", 0.6).to_f32()
+                    }
+                    .None => {}
+                }
+                let patch_path = "sinew/foundry/patches/${name}.json"
+                let canon = "progress/foundry/tmp/pair/${name}_c.wav"
+                if !render_patch_file(patch_path, canon) { return 1 }
+                let paths: Vec<str> = [canon]
+                for k in 0..seeds.len() {
+                    let out = "progress/foundry/tmp/pair/${name}_v${k + 1u64}.wav"
+                    if !render_patch_file_seeded(patch_path, out, .Some(seeds[k]), vary) { return 1 }
+                    paths.push(out)
+                }
+                let specs: Vec<Vec<f64>> = []
+                let sounds: Vec<ears.Sound> = []
+                for path in paths.clone() {
+                    match load_song_sound(path.clone()) {
+                        .Some(s) => {
+                            sounds.push(s.clone())
+                            specs.push(ears.bands24_first_db(ears.mono_of(s.clone()), 0.3))
+                        }
+                        .None => return 1,
+                    }
+                }
+                let n = paths.len()
+                let matrix: Vec<Vec<f64>> = []
+                for _ in 0..n {
+                    matrix.push(Vec.filled(n, 0.0))
+                }
+                let diffs: Vec<f64> = []
+                for i in 0..n {
+                    for j in i + 1u64..n {
+                        let total: f64 = 0.0
+                        for b in 0..24u64 {
+                            total += (specs[i][b] - specs[j][b]).abs()
+                        }
+                        let mean = total / 24.0
+                        matrix[i][j] = mean
+                        matrix[j][i] = mean
+                        diffs.push(mean)
+                    }
+                }
+                if diffs.len() == 0u64 {
+                    err_line("ears: pairdiff: ${name}: no pairs to compare")
+                    return 1
+                }
+                let below2: u64 = 0
+                let above5: u64 = 0
+                for d in diffs.clone() {
+                    if d < 2.0 { below2 += 1 }
+                    if d > 5.0 { above5 += 1 }
+                }
+                out_line("${ears.pad_right(name.clone(), 18u64)} n=${n} pairs=${diffs.len()} min ${ears.fixed(numbers.minimum(diffs.clone()), 2u64)} median ${ears.fixed(numbers.median(diffs.clone()), 2u64)} max ${ears.fixed(numbers.maximum(diffs.clone()), 2u64)}  below2 ${below2} above5 ${above5}")
+                print_matrix(matrix.clone(), "   ")
+                let rms03: Vec<f64> = []
+                let rms_all: Vec<f64> = []
+                for s in sounds.clone() {
+                    rms03.push(rms_db_segment(s.clone(), .Some(0.3)))
+                    rms_all.push(rms_db_segment(s.clone(), .None))
+                }
+                out_line("   rms0.3 spread ${ears.fixed(numbers.maximum(rms03.clone()) - numbers.minimum(rms03.clone()), 2u64)} dB, rms whole spread ${ears.fixed(numbers.maximum(rms_all.clone()) - numbers.minimum(rms_all.clone()), 2u64)} dB")
+            }
+            0
+        }
+    }
+}
+
+fn real_place_named(name: str) -> Vec<str> {
+    if name == "fire" { return ["fire-heavy-crackle"] }
+    if name == "river" { return ["river-gentle", "stream-gurgling"] }
+    if name == "rain" { return ["rain-kitchen-roof"] }
+    if name == "wind_hill" { return ["wind-cold-spooky"] }
+    if name == "storm" { return ["thunder-rolling"] }
+    []
+}
+
+fn all_places() -> Vec<str> {
+    ["fire", "river", "rain", "wind_hill", "storm", "forest_day", "forest_night", "swamp", "city_day", "city_night", "horde"]
+}
+
+/// `ears place_check [PLACE...]`: render the beds and measure them against the real ones.
+pub fn cmd_place_check(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let names: Vec<str> = if args.len() > 1u64 {
+        args.slice(1u64, args.len()).clone()
+    } else {
+        all_places()
+    }
+    if !ensure_dir("progress/foundry/tmp/places") { return 1 }
+    let res: Vec<(str, ears.PlaceMeasure)> = []
+    let real_cache: Vec<(str, ears.PlaceMeasure)> = []
+    for name in names.clone() {
+        let out_path = "progress/foundry/tmp/places/${name}.wav"
+        if !render_patch_file("sinew/foundry/patches/${name}.json".clone(), out_path.clone()) { return 1 }
+        let mono = load_song_mono(out_path.clone())
+        match mono {
+            .None => return 1,
+            .Some(m) => {
+                let pm = ears.place_measure(m.clone())
+                res.push((name.clone(), pm.clone()))
+                out_line("${ears.pad_right(name.clone(), 13u64)} bands ${ears.py_list_int(pm.bands.clone())} loud ${ears.py_list_int(pm.loud.clone())} events ${ears.py_list_float(pm.events.clone())} move ${ears.py_list_int(pm.movement.clone())} tone ${ears.py_float(pm.tone)}")
+                for rn in real_place_named(name.clone()).clone() {
+                    let real_pm: Option<ears.PlaceMeasure> = .None
+                    for cached in real_cache.clone() {
+                        if cached.0 == rn { real_pm = .Some(cached.1.clone()) }
+                    }
+                    match real_pm.clone() {
+                        .Some(found_pm) => real_pm = .Some(found_pm),
+                        .None => {
+                            let real_mono = load_song_mono("reference/real/ambience/${rn}.wav".clone())
+                            match real_mono {
+                                .Some(rm) => {
+                                    let computed = ears.place_measure(rm.clone())
+                                    real_cache.push((rn.clone(), computed.clone()))
+                                    real_pm = .Some(computed)
+                                }
+                                .None => return 1,
+                            }
+                        }
+                    }
+                    match real_pm {
+                        .Some(rpm) => {
+                            let diffs: Vec<i64> = []
+                            let worst: i64 = 0
+                            for i in 0..6u64 {
+                                let d = pm.loud[i] - rpm.loud[i]
+                                diffs.push(d)
+                                if d.abs() > worst { worst = d.abs() }
+                            }
+                            out_line("    vs ${ears.pad_right(rn.clone(), 20u64)} loud diff ${ears.py_list_int(diffs.clone())} max|d| ${worst}")
+                        }
+                        .None => {}
+                    }
+                }
+                let ev_bands: Vec<i64> = []
+                let mv_bands: Vec<i64> = []
+                for i in 0..6u64 {
+                    if pm.events[i] >= 0.5 && pm.events[i] <= 4.0 { ev_bands.push(i.to_i64()) }
+                    if pm.movement[i] >= 8i64 { mv_bands.push(i.to_i64()) }
+                }
+                out_line("    event bands 0.5..4: ${ears.py_list_int(ev_bands.clone())}  move>=8 bands: ${ears.py_list_int(mv_bands.clone())}")
+            }
+        }
+    }
+    let have: Vec<str> = []
+    for asked in all_places().clone() {
+        for gi in 0..res.len() {
+            if res[gi].0 == asked {
+                have.push(asked.clone())
+            }
+        }
+    }
+    for i in 0..have.len() {
+        for j in i + 1u64..have.len() {
+            let a_at: i64 = -1i64
+            let b_at: i64 = -1i64
+            for gi in 0..res.len() {
+                if res[gi].0 == have[i] { a_at = gi.to_i64() }
+                if res[gi].0 == have[j] { b_at = gi.to_i64() }
+            }
+            let a_pm: Option<ears.PlaceMeasure> = if a_at >= 0i64 { .Some(res[a_at.to_u64()].1.clone()) } else { .None }
+            let b_pm: Option<ears.PlaceMeasure> = if b_at >= 0i64 { .Some(res[b_at.to_u64()].1.clone()) } else { .None }
+            match (a_pm.clone(), b_pm.clone()) {
+                (.Some(a), .Some(b)) => {
+                    let md: i64 = 0
+                    for t in 0..6u64 {
+                        let d = (a.loud[t] - b.loud[t]).abs()
+                        if d > md { md = d }
+                    }
+                    if md <= 8i64 {
+                        out_line("    CLASH ${have[i]} vs ${have[j]}: max loud diff ${md}")
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let members = ears.json_obj()
+    for gi in 0..res.len() {
+        members.push((res[gi].0.clone(), place_json(res[gi].1)))
+    }
+    let text = ears.json_dumps(ears.Json.Obj(members.clone()))
+    std.sys.Fs.write("progress/foundry/tmp/places_measure.json", std.bytes.of_str(text.clone())) catch { e => {
+        err_line("ears: cannot write progress/foundry/tmp/places_measure.json: ${e}")
+        return 1
+    } }
+    0
+}
+
+struct EvalRow {
+    pm: ears.PlaceMeasure
+    ev50: f64
+    seam: f64
+    seconds: f64
+    viol: Vec<str>
+    crest: f64
+    head: f64
+    lufs: f64
+}
+
+fn eval_row_json(row: EvalRow) -> ears.Json {
+    let members = ears.json_obj()
+    let base = place_json(row.pm.clone())
+    match base {
+        .Obj(pairs) => {
+            for pair in pairs.clone() {
+                members.push(pair.clone())
+            }
+        }
+        _ => {}
+    }
+    members.push(("ev50", ears.Json.Float(row.ev50)))
+    members.push(("seam", ears.Json.Float(row.seam)))
+    members.push(("seconds", ears.Json.Float(row.seconds)))
+    let viol: Vec<ears.Json> = []
+    for v in row.viol.clone() {
+        viol.push(ears.Json.Str(v.clone()))
+    }
+    members.push(("viol", ears.Json.Arr(viol.clone())))
+    members.push(("crest", ears.Json.Float(row.crest)))
+    members.push(("head", ears.Json.Float(row.head)))
+    members.push(("lufs", ears.Json.Float(row.lufs)))
+    ears.Json.Obj(members.clone())
+}
+
+fn lim_move(name: str) -> i64 {
+    if name == "storm" { 26 } else { 20 }
+}
+
+fn lim_ev(name: str) -> f64 {
+    if name == "storm" { 16.0 } else { 10.0 }
+}
+
+/// `ears eval_places [--save-baseline] [--no-render] [PLACE...]`.
+pub fn cmd_eval_places(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let names: Vec<str> = []
+    let save = false
+    let no_render = false
+    for a in args.slice(1u64, args.len()).clone() {
+        if a == "--save-baseline" {
+            save = true
+        } else if a == "--no-render" {
+            no_render = true
+        } else if a.starts_with("-") {
+        } else {
+            names.push(a.clone())
+        }
+    }
+    if names.len() == 0u64 { names = all_places() }
+    let base_path = "progress/foundry/tmp/places_baseline.json"
+    if !ensure_dir("progress/foundry/tmp/places") { return 1 }
+    let rows: Vec<(str, EvalRow)> = []
+    for name in names.clone() {
+        let out_path = "progress/foundry/tmp/places/${name}.wav"
+        if !no_render {
+            if !render_patch_file("sinew/foundry/patches/${name}.json".clone(), out_path.clone()) {
+                out_line("${name} ")
+                continue
+            }
+        }
+        let mono = load_song_mono(out_path.clone())
+        match mono {
+            .None => return 1,
+            .Some(m) => {
+                let pm = ears.place_measure(m.clone())
+                let ev50 = ears.rounded(ears.event50(m.clone()), 1)
+                let seam_value = if m.len() > 0u64 { ears.rounded((m[0] - m[m.len() - 1u64]).abs(), 5) } else { 0.0 }
+                let rep = rep_patch("sinew/foundry/patches/${name}.json".clone(), .None, 0.0)
+                match rep {
+                    .Some(r) => {
+                        rows.push((name.clone(), EvalRow {
+                            pm: pm.clone(),
+                            ev50,
+                            seam: seam_value,
+                            seconds: m.len().to_f64() / ears.RATE,
+                            viol: r.violations.clone(),
+                            crest: ears.f32_as_py(r.report.crest150),
+                            head: ears.f32_as_py(r.report.head_db),
+                            lufs: ears.f32_as_py(r.report.lufs),
+                        }))
+                    }
+                    .None => return 1,
+                }
+            }
+        }
+    }
+    let result_members = ears.json_obj()
+    for got in rows.clone() {
+        result_members.push((got.0.clone(), eval_row_json(got.1.clone())))
+    }
+    if save {
+        let text = ears.json_dumps_indent1(ears.Json.Obj(result_members.clone()))
+        std.sys.Fs.write(base_path.clone(), std.bytes.of_str(text.clone())) catch { e => {
+            err_line("ears: cannot write ${base_path}: ${e}")
+            return 1
+        } }
+        out_line("saved baseline ${abs_path(base_path.clone())}")
+        return 0
+    }
+    let base_rows: Vec<(str, foundry.JVal)> = []
+    let base_exists = std.sys.Fs.exists(base_path.clone()) catch { std.sys.IoError { kind, path } => false }
+    if base_exists {
+        match read_json_file(base_path.clone()) {
+            .Some(root) => {
+                if root.kind == 5u8 {
+                    for member in root.obj.clone() {
+                        base_rows.push((member.key.clone(), member.val.clone()))
+                    }
+                }
+            }
+            .None => return 1,
+        }
+    }
+    let allok = true
+    for got in rows.clone() {
+        let (name, row) = got
+        let max_move: i64 = 0
+        for v in row.pm.movement.clone() {
+            if v > max_move { max_move = v }
+        }
+        let okm = max_move <= lim_move(name.clone())
+        let oke = row.ev50 <= lim_ev(name.clone())
+        let okv = row.viol.len() == 0u64
+        let base_events: Option<Vec<f64>> = .None
+        let base_list_text = "None"
+        let found_base = false
+        for brow in base_rows.clone() {
+            if brow.0 == name {
+                found_base = true
+                match jfield(brow.1.clone(), "events") {
+                    .Some(ev) => {
+                        if ev.kind == 4u8 {
+                            let vals: Vec<f64> = []
+                            for item in ev.arr.clone() {
+                                vals.push(item.num)
+                            }
+                            base_events = .Some(vals.clone())
+                            base_list_text = ears.py_list_float(vals.clone())
+                        }
+                    }
+                    .None => {}
+                }
+            }
+        }
+        let okev = true
+        if found_base {
+            match base_events.clone() {
+                .Some(vals) => {
+                    okev = vals.len() > 0u64
+                    for i in 0..6u64 {
+                        let expected = if i < vals.len() { vals[i] } else { 0.0 }
+                        if !(row.pm.events[i] >= expected - 0.05) { okev = false }
+                    }
+                }
+                .None => {
+                    for i in 0..6u64 {
+                        if !(row.pm.events[i] >= -0.05) { okev = false }
+                    }
+                }
+            }
+        }
+        allok = allok && okm && oke && okv && okev
+        let ev_text = if okev { "(ev>=base OK)" } else { "(ev<base ${base_list_text})".clone() }
+        let viol_head: Vec<str> = []
+        for i in 0..std.num.min<u64>(2u64, row.viol.len()) {
+            viol_head.push(row.viol[i].clone())
+        }
+        out_line("${ears.pad_right(name.clone(), 13u64)} move ${ears.py_list_int(row.pm.movement.clone())} ${if okm { "OK" } else { "HIGH" }} ev50 ${ears.fixed_width(row.ev50, 1u64, 4u64)} ${if oke { "OK" } else { "HIGH" }} bands ${ears.py_list_int(row.pm.bands.clone())} loud ${ears.py_list_int(row.pm.loud.clone())} tone ${ears.py_float(row.pm.tone)} events ${ears.py_list_float(row.pm.events.clone())} ${ev_text} seam ${ears.py_float(row.seam)} viol ${row.viol.len()} ${ears.py_list_str(viol_head.clone())}")
+    }
+    out_line(if allok { "ALL OK" } else { "NOT ALL OK" })
+    let text = ears.json_dumps_indent1(ears.Json.Obj(result_members.clone()))
+    std.sys.Fs.write("progress/foundry/tmp/places_eval.json", std.bytes.of_str(text.clone())) catch { e => {
+        err_line("ears: cannot write progress/foundry/tmp/places_eval.json: ${e}")
+        return 1
+    } }
+    0
+}

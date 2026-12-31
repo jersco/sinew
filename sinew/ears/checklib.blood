@@ -1,0 +1,484 @@
+/// The shared measures behind the `check` commands: the variation metrics of
+/// `sound_metrics.py` (24-band pair distances, 100 ms level curves and their correlation,
+/// BS.1770 loudness by hand-rolled biquads), the hit shape's envelope, the loop seam and
+/// loudest-50 ms measures, and the wolf pitch path. Each check command holds its own
+/// tables of names and limits and prints its own lines over these.
+namespace ears
+
+/// Pairwise RMS band distance between two sounds' 24 log bands (first 0.6 s).
+pub fn pair_distance(first: Sound, second: Sound) -> f64 {
+    let a = bands_db_of(first, 0.6, 65536u64)
+    let b = bands_db_of(second, 0.6, 65536u64)
+    let total: f64 = 0.0
+    for i in 0..24u64 {
+        let drift = a[i] - b[i]
+        total += drift * drift
+    }
+    (total / 24.0).sqrt()
+}
+
+/// The full distance matrix of a set of sounds at the given duration.
+pub fn pair_matrix(sounds: Vec<Sound>, dur: f64) -> Vec<Vec<f64>> {
+    let specs: Vec<Vec<f64>> = []
+    for sound in sounds.clone() {
+        specs.push(bands_db_of(sound.clone(), dur, 65536u64))
+    }
+    let n = specs.len()
+    let matrix: Vec<Vec<f64>> = []
+    for row in specs.clone() {
+        matrix.push(Vec.filled(n, 0.0))
+    }
+    for i in 0..n {
+        for j in i + 1u64..n {
+            let total: f64 = 0.0
+            for k in 0..24u64 {
+                let drift = specs[i][k] - specs[j][k]
+                total += drift * drift
+            }
+            let distance = (total / 24.0).sqrt()
+            matrix[i][j] = distance
+            matrix[j][i] = distance
+        }
+    }
+    matrix
+}
+
+/// Summary of the upper-triangle pair distances of a set.
+pub struct PairSummary {
+    pub min: f64
+    pub med: f64
+    pub max: f64
+    pub below2: u64
+    pub above5: u64
+    pub matrix: Vec<Vec<f64>>
+    pub all: Vec<f64>
+}
+
+/// The pair summary of a set of sounds (needs at least two; empties read as zeros).
+pub fn pair_summary(sounds: Vec<Sound>, dur: f64) -> PairSummary {
+    let matrix = pair_matrix(sounds.clone(), dur)
+    let all: Vec<f64> = []
+    for i in 0..matrix.len() {
+        for j in i + 1u64..matrix.len() {
+            all.push(matrix[i][j])
+        }
+    }
+    if all.len() == 0u64 {
+        return PairSummary { min: 0.0, med: 0.0, max: 0.0, below2: 0u64, above5: 0u64, matrix, all }
+    }
+    let below2: u64 = 0
+    let above5: u64 = 0
+    for value in all.clone() {
+        if value < 2.0 { below2 += 1 }
+        if value > 5.0 { above5 += 1 }
+    }
+    PairSummary {
+        min: numbers.minimum(all.clone()),
+        med: numbers.median(all.clone()),
+        max: numbers.maximum(all.clone()),
+        below2,
+        above5,
+        matrix,
+        all,
+    }
+}
+
+/// Level curve in dB: RMS in windows of `win` seconds, floored at `floor`, optionally cut
+/// to the first `dur` seconds (`sound_metrics.level_curve`).
+pub fn level_curve(sound: Sound, win: f64, floor: f64, dur: Option<f64>) -> Vec<f64> {
+    let mono = mono_of(sound.clone())
+    match dur {
+        .Some(d) => mono = segment(mono, 0u64, trunc_u64(d * RATE)),
+        .None => {}
+    }
+    let step = trunc_u64(win * RATE)
+    if step == 0u64 { step = 1 }
+    let windows = mono.len() / step
+    if windows == 0u64 { return [floor] }
+    let out: Vec<f64> = Vec.with_capacity(windows)
+    for i in 0..windows {
+        let frame = segment(mono, i * step, i * step + step)
+        let rms = (mean_square(frame) + 0.000000000000000000000000000001).sqrt()
+        let level = 20.0 * (rms + 0.000000000000000000000000000001).log10()
+        out.push(std.num.max<f64>(level, floor))
+    }
+    out
+}
+
+/// Correlation of two sounds' 100 ms level curves, padded with the floor to the longer
+/// curve or cut to the shorter (`sound_metrics.curve_corr`).
+pub fn curve_corr(first: Sound, second: Sound, pad: bool) -> f64 {
+    let a = level_curve(first, 0.1, -60.0, .None)
+    let b = level_curve(second, 0.1, -60.0, .None)
+    if pad {
+        let n = std.num.max<u64>(a.len(), b.len())
+        while a.len() < n {
+            a.push(-60.0)
+        }
+        while b.len() < n {
+            b.push(-60.0)
+        }
+    } else {
+        let n = std.num.min<u64>(a.len(), b.len())
+        a = a.slice(0u64, n)
+        b = b.slice(0u64, n)
+    }
+    if numbers.standard_deviation(a.clone()) < 0.000000001 || numbers.standard_deviation(b.clone()) < 0.000000001 {
+        return 0.0
+    }
+    numbers.corrcoef(a.clone(), b.clone())
+}
+
+/// Min/median/max of the level-curve correlations over every pair of a set.
+@derive(Copy)
+pub struct CurveSummary {
+    pub min: f64
+    pub med: f64
+    pub max: f64
+}
+
+/// The curve-correlation summary of a set of sounds.
+pub fn curve_corr_summary(sounds: Vec<Sound>, pad: bool) -> CurveSummary {
+    let values: Vec<f64> = []
+    for i in 0..sounds.len() {
+        for j in i + 1u64..sounds.len() {
+            values.push(curve_corr(sounds[i], sounds[j], pad))
+        }
+    }
+    if values.len() == 0u64 {
+        return CurveSummary { min: 0.0, med: 0.0, max: 0.0 }
+    }
+    CurveSummary {
+        min: numbers.minimum(values.clone()),
+        med: numbers.median(values.clone()),
+        max: numbers.maximum(values.clone()),
+    }
+}
+
+fn biquad_pass(b: [f64], a: [f64], x: [f64]) -> Vec<f64> {
+    let out: Vec<f64> = Vec.with_capacity(x.len())
+    let x1: f64 = 0.0
+    let x2: f64 = 0.0
+    let y1: f64 = 0.0
+    let y2: f64 = 0.0
+    for value in x {
+        let y = b[0] * value + b[1] * x1 + b[2] * x2 - a[1] * y1 - a[2] * y2
+        x2 = x1
+        x1 = value
+        y2 = y1
+        y1 = y
+        out.push(y)
+    }
+    out
+}
+
+/// BS.1770 integrated loudness in f64, the way `sound_metrics.lufs_est` counts it
+/// (400 ms blocks at 75% overlap, -70 and relative -10 gates; silence reads -70).
+pub fn lufs_estimate(sound: Sound) -> f64 {
+    let shelf_b: Vec<f64> = [1.53512485958697, -2.69169618940638, 1.19839281085285]
+    let shelf_a: Vec<f64> = [1.0, -1.69065929318241, 0.73248077421585]
+    let hp_b: Vec<f64> = [1.0, -2.0, 1.0]
+    let hp_a: Vec<f64> = [1.0, -1.99004745483398, 0.99007225036621]
+    let zl = biquad_pass(hp_b.clone(), hp_a.clone(), biquad_pass(shelf_b.clone(), shelf_a.clone(), sound.left.clone()))
+    let zr = biquad_pass(hp_b.clone(), hp_a.clone(), biquad_pass(shelf_b.clone(), shelf_a.clone(), sound.right.clone()))
+    let blk: u64 = 19200
+    let hop: u64 = 4800
+    let powers: Vec<f64> = []
+    let levels: Vec<f64> = []
+    if zl.len() >= blk {
+        let start: u64 = 0
+        while start + blk <= zl.len() {
+            let sum_l: f64 = 0.0
+            let sum_r: f64 = 0.0
+            for i in start..start + blk {
+                sum_l += zl[i] * zl[i]
+                sum_r += zr[i] * zr[i]
+            }
+            let power = sum_l / blk.to_f64() + sum_r / blk.to_f64()
+            powers.push(power)
+            levels.push(-0.691 + 10.0 * (power + 0.00000000000000000001).log10())
+            start += hop
+        }
+    }
+    let gated_sum: f64 = 0.0
+    let gated_count: u64 = 0
+    for i in 0..powers.len() {
+        if levels[i] > -70.0 {
+            gated_sum += powers[i]
+            gated_count += 1
+        }
+    }
+    if gated_count == 0u64 { return -70.0 }
+    let relative = -0.691 + 10.0 * (gated_sum / gated_count.to_f64()).log10() - 10.0
+    let final_sum: f64 = 0.0
+    let final_count: u64 = 0
+    for i in 0..powers.len() {
+        if levels[i] > -70.0 && levels[i] > relative {
+            final_sum += powers[i]
+            final_count += 1
+        }
+    }
+    if final_count == 0u64 { return -70.0 }
+    -0.691 + 10.0 * (final_sum / final_count.to_f64()).log10()
+}
+
+/// Spread of the estimated loudnesses of a set, and the values themselves.
+pub fn loudness_spread(sounds: Vec<Sound>) -> (f64, Vec<f64>) {
+    let values: Vec<f64> = []
+    for sound in sounds.clone() {
+        values.push(lufs_estimate(sound.clone()))
+    }
+    if values.len() == 0u64 { return (0.0, values) }
+    (numbers.maximum(values.clone()) - numbers.minimum(values.clone()), values)
+}
+
+/// Loudest 0.4 s RMS in dBFS over both channels, windows hopped by 480 samples, short
+/// sounds padded with silence to one window (`check_calm.rms4`, `check_last5`).
+pub fn rms4_db(sound: Sound) -> f64 {
+    let win: u64 = 19200
+    let n = std.num.max<u64>(sound.left.len(), win)
+    let best: f64 = 0.0
+    let start: u64 = 0
+    while start + win <= n {
+        let sum: f64 = 0.0
+        for i in start..start + win {
+            if i < sound.left.len() {
+                sum += sound.left[i] * sound.left[i]
+            }
+            if i < sound.right.len() {
+                sum += sound.right[i] * sound.right[i]
+            }
+        }
+        let rms = (sum / (2.0 * win.to_f64())).sqrt()
+        if rms > best { best = rms }
+        start += 480u64
+        if start + win > n && n > win { break }
+        if start >= n { break }
+    }
+    20.0 * (best + 0.000000000001).log10()
+}
+
+/// Share of energy between 2 and 6 kHz against 40 Hz..16 kHz, whole mono signal.
+pub fn share_2_to_6k(mono: [f64]) -> f64 {
+    let size = numbers.next_power_of_two(mono.len())
+    let power = power_padded(mono, size, false)
+    let total = band_sum_half_open(power, size, 40.0, 16000.0)
+    100.0 * band_sum_half_open(power, size, 2000.0, 6000.0) / (total + 0.000000000000000000000000000001)
+}
+
+/// Share of energy at and above `lo` Hz against 40 Hz..16 kHz, whole mono signal.
+pub fn share_above(mono: [f64], lo: f64) -> f64 {
+    let size = numbers.next_power_of_two(mono.len())
+    let power = power_padded(mono, size, false)
+    let total = band_sum_half_open(power, size, 40.0, 16000.0)
+    100.0 * band_sum(power, size, lo, RATE, false, false) / (total + 0.000000000000000000000000000001)
+}
+
+/// How long a mono signal stays audible: the end of the last 10 ms window (hopped by 5 ms)
+/// within `thr_db` of the loudest window.
+pub fn heard_len(mono: [f64], thr_db: f64) -> f64 {
+    let win: u64 = 480
+    if mono.len() < win { return mono.len().to_f64() / RATE }
+    let levels: Vec<f64> = []
+    let start: u64 = 0
+    while start + win <= mono.len() {
+        let frame = segment(mono, start, start + win)
+        levels.push(rms_of(frame))
+        start += win / 2u64
+    }
+    let peak = max_of(levels.clone())
+    if peak <= 0.0 { return 0.0 }
+    let threshold = peak * std.f64.pow(10.0, -thr_db / 20.0)
+    let last: u64 = 0
+    for i in 0..levels.len() {
+        if levels[i] > threshold { last = i }
+    }
+    (last * (win / 2u64) + win).to_f64() / RATE
+}
+
+/// Click count and first click time for a mono signal (10 ms blocks over the second
+/// difference with two leading zeros, peak over 14x the block RMS).
+pub fn calm_clicks(mono: [f64]) -> (u64, Option<f64>) {
+    let seconds = second_diff_abs(mono)
+    let diffs: Vec<f64> = Vec.with_capacity(mono.len())
+    for i in 0..mono.len() {
+        diffs.push(if i < 2u64 { 0.0 } else { seconds[i - 2u64] })
+    }
+    let blocks = click_blocks(diffs.clone(), 480u64)
+    let first: Option<f64> = if blocks.len() > 0u64 { .Some(blocks[0].to_f64() * 0.01) } else { .None }
+    (blocks.len(), first)
+}
+
+/// Loop seam of one channel: the wrap step and the 99th percentile of the adjacent steps.
+pub fn seam_of(x: [f64]) -> (f64, f64) {
+    if x.len() < 2u64 { return (0.0, 0.0) }
+    let steps: Vec<f64> = Vec.with_capacity(x.len() - 1u64)
+    for i in 1..x.len() {
+        steps.push((x[i] - x[i - 1u64]).abs())
+    }
+    ((x[0] - x[x.len() - 1u64]).abs(), numbers.percentile(steps.clone(), 99.0))
+}
+
+/// The loudest 50 ms level over the median 50 ms level of a mono bed, plus the over-2.5 kHz
+/// share and overall RMS level (`gen_calm.measure_loop`).
+@derive(Copy)
+pub struct LoopMeasure {
+    pub loudest_over_median: f64
+    pub med_db: f64
+    pub max_db: f64
+    pub over2500: f64
+    pub rms_db: f64
+}
+
+/// The loop measure of a sound.
+pub fn loop_measure(sound: Sound) -> LoopMeasure {
+    let mono = mono_of(sound.clone())
+    let step: u64 = 2400
+    let windows = mono.len() / step
+    let levels: Vec<f64> = Vec.with_capacity(windows)
+    for i in 0..windows {
+        let frame = segment(mono, i * step, i * step + step)
+        levels.push(20.0 * (rms_of(frame) + 0.000000000001).log10())
+    }
+    let med = if levels.len() > 0u64 { numbers.median(levels.clone()) } else { 0.0 }
+    let mx = max_of(levels.clone())
+    let size = numbers.next_power_of_two(mono.len())
+    let power = power_padded(mono, size, false)
+    let total = band_sum_half_open(power, size, 40.0, 16000.0)
+    let over = band_sum(power, size, 2500.0, RATE, false, false) / (total + 0.000000000000000000000000000001) * 100.0
+    let sum: f64 = 0.0
+    let count: u64 = 0
+    for value in sound.left.clone() {
+        sum += value * value
+        count += 1
+    }
+    for value in sound.right.clone() {
+        sum += value * value
+        count += 1
+    }
+    let rms_db = 20.0 * ((sum / count.to_f64()).sqrt() + 0.000000000001).log10()
+    LoopMeasure { loudest_over_median: mx - med, med_db: med, max_db: mx, over2500: over, rms_db }
+}
+
+/// The 50 ms event measure: loudest 50 ms RMS level minus the median one, in dB
+/// (`eval_places.event50`).
+pub fn event50(mono: [f64]) -> f64 {
+    let win: u64 = 2400
+    if mono.len() < win { return 0.0 }
+    let levels: Vec<f64> = []
+    let start: u64 = 0
+    while start + win <= mono.len() {
+        let frame = segment(mono, start, start + win)
+        let level = (mean_square(frame) + 0.000000000000000001).sqrt()
+        levels.push(20.0 * (level + 0.000000000001).log10())
+        start += 1200u64
+    }
+    max_of(levels.clone()) - numbers.median(levels.clone())
+}
+
+/// The hit shape of a mono signal: 20 ms envelope, peak position, band shares in three
+/// zones from two blocks before the peak, and the envelope from the peak block onward.
+pub struct HitShape {
+    pub bands: Vec<Vec<f64>>
+    pub envelope: Vec<f64>
+    pub lead_envelope: Vec<f64>
+    pub peak_block: u64
+}
+
+/// The hit shape of a mono signal (normalised to its peak first).
+pub fn hit_shape(mono: [f64]) -> HitShape {
+    let peak: f64 = 0.0
+    for value in mono {
+        if value.abs() > peak { peak = value.abs() }
+    }
+    let scaled: Vec<f64> = Vec.with_capacity(mono.len())
+    for value in mono {
+        scaled.push(value / peak)
+    }
+    let block: u64 = 960
+    let frames = scaled.len() / block
+    let envelope: Vec<f64> = Vec.with_capacity(frames)
+    for i in 0..frames {
+        let frame = segment(scaled, i * block, i * block + block)
+        envelope.push(20.0 * (rms_of(frame) + 0.00001).log10())
+    }
+    let p = argmax_of(envelope.clone())
+    let a = if p >= 2u64 { (p - 2u64) * block } else { 0u64 }
+    let zones: Vec<(f64, f64)> = [(0.0, 0.06), (0.06, 0.16), (0.16, 0.36)]
+    let bands: Vec<Vec<f64>> = []
+    for zone in zones {
+        let from = a + trunc_u64(zone.0 * RATE)
+        let to = a + trunc_u64(zone.1 * RATE)
+        if to <= scaled.len() {
+            bands.push(hit_band_percents(segment(scaled, from, to).clone()))
+        }
+    }
+    let lead_from = if p >= 2u64 { p - 2u64 } else { 0u64 }
+    let lead_to = lead_from + 15u64
+    if lead_to > envelope.len() { lead_to = envelope.len() }
+    let lead = segment(envelope, lead_from, lead_to)
+    HitShape { bands, envelope, lead_envelope: lead, peak_block: p }
+}
+
+/// Pitch path of a howl: per 4096 frame (hopped 1024) the strongest partial in 180..900 Hz,
+/// summarised over the loud frames (2nd percentile, max, median) with a sampled path.
+pub struct PitchPath {
+    pub lo: f64
+    pub hi: f64
+    pub med: f64
+    pub path: Vec<f64>
+}
+
+/// The pitch path of a mono signal.
+pub fn pitch_path(mono: [f64]) -> PitchPath {
+    let frames = magnitude_frames(mono, 4096u64, 1024u64, 4096u64, true)
+    if frames.len() == 0u64 {
+        return PitchPath { lo: 0.0, hi: 0.0, med: 0.0, path: [] }
+    }
+    let i0: u64 = 0
+    for k in 0..frames[0].len() {
+        if bin_hz(k, 4096u64) >= 180.0 {
+            i0 = k
+            break
+        }
+    }
+    let i1: u64 = i0
+    for k in 0..frames[0].len() {
+        if bin_hz(k, 4096u64) <= 900.0 { i1 = k }
+    }
+    let rms_levels: Vec<f64> = Vec.with_capacity(frames.len())
+    for start in frame_starts(mono.len(), 4096u64, 1024u64).clone() {
+        let frame = window_at(mono, start, 4096u64, numbers.hanning(4096u64))
+        rms_levels.push(rms_of(frame))
+    }
+    let loudest = max_of(rms_levels.clone())
+    let freqs: Vec<f64> = Vec.with_capacity(frames.len())
+    let loud_freqs: Vec<f64> = []
+    for i in 0..frames.len() {
+        let best = i0
+        for k in i0..i1 + 1u64 {
+            if k < frames[i].len() && frames[i][k] > frames[i][best] { best = k }
+        }
+        let f = bin_hz(best, 4096u64)
+        freqs.push(f)
+        if i < rms_levels.len() && rms_levels[i] > loudest * 0.18 {
+            loud_freqs.push(f)
+        }
+    }
+    let step = std.num.max<u64>(1u64, freqs.len() / 8u64)
+    let path: Vec<f64> = []
+    let at: u64 = 0
+    while at < freqs.len() {
+        path.push(freqs[at])
+        at += step
+    }
+    if loud_freqs.len() == 0u64 {
+        return PitchPath { lo: 0.0, hi: 0.0, med: 0.0, path }
+    }
+    PitchPath {
+        lo: numbers.percentile(loud_freqs.clone(), 2.0),
+        hi: max_of(loud_freqs.clone()),
+        med: numbers.median(loud_freqs.clone()),
+        path,
+    }
+}

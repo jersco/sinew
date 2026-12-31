@@ -196,7 +196,7 @@ are the spell's own body as it was before.
 
 - Loudness within ±1 LU of the target; sample peak ≤ 0.8915 (−1 dBFS); no clicks (per 10 ms block, the
   largest second difference of the mono mean against 14× the block RMS, the same test as
-  `ears/measure.py`, aligned to the same samples); end below −60 dBFS (not for loops); DC ≤ 0.01.
+  `ears measure`, aligned to the same samples); end below −60 dBFS (not for loops); DC ≤ 0.01.
 - Lost through a 200 Hz high-pass: at most 12 dB (15 dB for `blast` and `great_blow`).
 - Fight, not heavy (not `arrow_volley`, not `class: pass`): ≤ 0.8 s; peak time ≤ 0.05 s (cuts `sword_flesh`, `sword_flesh_heavy` ≤ 0.16 s, `arrow_fly` ≤ 0.28 s); under 60 Hz ≤ 8 % (sub weight is for great blows, blasts and building).
 - `arrow_volley`: 2.5..4 s, under 60 Hz ≤ 8 %.
@@ -255,7 +255,7 @@ clean 0.389; cuts B 0.171 / C 0.343, clean 0.333; bow 0.043; wood 0.114 clean 0.
 84 Hz earth thump) over 3.6 s. `arrow_hit` and `arrow_flesh` carry tiny clean high ticks (`skip_dirt`)
 for the 5–10 kHz share.
 
-Measured against the sketch mean over 6 seeds (`progress/foundry/tools/check_fight.py`, bands 20–120,
+Measured against the sketch mean over 6 seeds (`ears check fight`, bands 20–120,
 120–350, 350–1k, 1–2.5k, 2.5–5k, 5–10k):
 
 | patch | sketch | max abs band diff over canon + 8 var | t20 / sketch | canon centroid (Hz) | pitch spread (centroid) | peak dBFS / LUFS |
@@ -280,7 +280,7 @@ canonical `[+1.06,+1.47,+0.66,-3.21,-2.41,+3.27]` dB.
 `wolf` is now three pure howl voices (`thump` with Hz curves) — a main F4→A4→B♭4 howl swelling in over
 0.38 s, a second sharp voice and a low shadow — holding with slow waver (AM 2.7–4.3 Hz) and falling at the
 end; no throat formants, no low sub, no dirt; room 0.16 with T60 1.6 s. Real `wolf-howls.wav` vs ours
-(`place.py`): bands `[0,0,99,1,0,0]` vs `[0,1,99,0,0,0]`, loud `[0,0,97,3,0,0]` vs `[0,0,100,0,0,0]`,
+(`ears place`): bands `[0,0,99,1,0,0]` vs `[0,1,99,0,0,0]`, loud `[0,0,97,3,0,0]` vs `[0,0,100,0,0,0]`,
 tone 1.0 vs 1.0. It is exempt from the crest/head rules (a pure swell has no clicky attack); 6 renders
 (canon + 5 variations) pass, 3.8 s, −20 LUFS, peak 0.24.
 
@@ -315,8 +315,8 @@ profiles are `city_night`/`horde` (max diff 9) and `city_day`/`city_night` and `
 `sinew/foundry/pack.json` now lists 56 sounds (adds `sword_flesh_heavy`, `bow_shot`, `arrow_fly`,
 `arrow_flesh`; the 10 fight sounds have 8 variation seeds each, 9 renders each). `blood test foundry`:
 39 tests pass. `foundry_cli pack`: 56 sounds, 321 WAVs + 321 OGGs + `manifest.json` (380 MB);
-`sinew/patchwork` holds the generators, `progress/foundry/tools/` the checkers (`patchwork fight`, `patchwork wolf`,
-`sinew/patchwork/layers.blood`, `patchwork places`, `patchwork anchor-places`, `check_fight.py`, `place_check.py`).
+`sinew/patchwork` holds the generators, `ears check` the checks (`patchwork fight`, `patchwork wolf`,
+`sinew/patchwork/layers.blood`, `patchwork places`, `patchwork anchor-places`, `ears check fight`, `ears place_check`).
 Not yet heard by a person: the new fights, wolf and places are verified by the numbers above only.
 
 
@@ -329,7 +329,7 @@ Each bed is now a **full, steady floor** (two slow-breathing band-noise layers p
 (`make_poppers`: home-band whooshes for wind/storm, band thuds for city/horde, band noise drips for
 rain/river/forest/swamp; each rendered at the band's peak, calibrated and trimmed by patchwork rebalance-places).
 The old thin floors are gone. Base event schedules still come from `patchwork places`; the measure is
-`reference/place.py` plus a 50 ms RMS reading (`eval_places.py`). All 11 pass every report rule (0 clicks,
+`ears place` plus a 50 ms RMS reading (`ears eval_places`). All 11 pass every report rule (0 clicks,
 0 violations, −30 LUFS, 28 s / storm 30 s), the loop seams are 0.00004–0.00233, and **move every band ≤ 13**
 (limit 20; storm 13, limit 26), **loudest 50 ms level vs median ≤ 8.2 dB** (limit 10; storm 8.2, limit 16).
 Event rates per band stay at or above the old ones in every bed (poppers supplied the deficit; band 5 of storm
@@ -388,7 +388,7 @@ second-contact length (rub/ring duration, crack tau/tau2, pops count/duration, c
 bone-click and ring gains, landing gap, grit densities) and weight (low thump levels/decay, membrane
 weight, low treble trim). Every variant passes `report`; loudness between the 9 renders spreads 0.00–0.10 dB
 (≤ 2). Measure: 24 log bands 40 Hz–16 kHz, first 0.3 s, loudness matched (band energies normalised to
-the same sum), mean |ΔdB| over pairs (`pairdiff.py`, `check_hit_var.py`).
+the same sum), mean |ΔdB| over pairs (`ears pairdiff`, `ears check hit_var`).
 
 | sound | before: pairs min / median / max (pairs < 2) | after: pairs min / median / max | pairs < 2 / > 5 | loudness spread |
 |---|---|---|---|---|
@@ -404,7 +404,7 @@ under 2); the other 35 pairs are 2.07–4.98. Four of its variants use parameter
 [−1, 1] design box (weight/place up to 1.25, 1.5) to reach 2 dB from the canonical plop; centroids run
 170–336 Hz (canonical 250-ish), still the same plop and all pass building rules.
 
-### New sounds (`patchwork new-sounds`, `check_new_sounds.py`; 8 pack seeds each, vary 0.6)
+### New sounds (`patchwork new-sounds`, `ears check new_sounds`; 8 pack seeds each, vary 0.6)
 
 All 13 patches are in `patches/`; 8 variations each (seeds 1137 1274 1411 1548 1685 1822 2096 2370) so
 9 renders/sound, **117 renders, all pass `report`** (0 clicks, crest ≥ 9, head 0.0). Heavy/dirty/short,
@@ -466,7 +466,7 @@ rules; exit 0; `.pack-cache.tsv` updated).
   build_tick) the side now tapers smoothly to zero over the last 0.15 s as well as rising from zero over
   the first 0.05–0.15 s, so both ends are side-free and meet continuously (first 50 ms still mono; the
   magic/building side rules still pass). The audio otherwise is unchanged: all 11 beds keep the same
-  `place.py` bands, loud (A), tone, move, ev50 and event rates.
+  `ears place` bands, loud (A), tone, move, ev50 and event rates.
 - **Rule (implemented in `foundry.rules.seam_check` and `foundry_cli pack`):** for every loop, per
   channel, `|x[0]-x[n-1]| <= p99(|x[i]-x[i-1]|)` (99th percentile by linear interpolation, numpy
   default). `pack` always re-renders loops (never cache-hits them) and adds a violation → exit 1 if
@@ -500,7 +500,7 @@ rules; exit 0; `.pack-cache.tsv` updated).
   (fire, city_night and wind_hill seams were already under their p99; their numbers moved only because
   the side is no longer zeroed in the first 50 ms. Decoded OGG before the fix: horde L 3.52 / R 2.72.)
 
-### Siege sounds (jobs 1–4; `patchwork siege-sounds`, `check_siege.py`; jobs 5–8 not started)
+### Siege sounds (jobs 1–4; `patchwork siege-sounds`, `ears check siege`; jobs 5–8 not started)
 
 All seven new patches are in `patches/` and in `pack.json` (set `fight`, `heavy: true`). Six have 8 seed
 variations (9 renders each, all pass `report`); `tower_roll` is a 7.0 s loop (1 render, `loop` +
@@ -663,7 +663,7 @@ current manifest.
   here; a second run with nothing changed takes 0.03 s. `sinew/assets/sounds/` now holds 52 sounds, 267
   WAVs, 267 OGGs, `manifest.json` and `.pack-cache.tsv` (344 MB); the old M2 riff-era `build_place*.wav`
   files were removed. Sets in the manifest: fight, magic, creatures, building, city, nature.
-- `progress/foundry/` still holds the working renders of every sound (269 WAVs, 0 issues in `ears/measure.py`,
+- `progress/foundry/` still holds the working renders of every sound (269 WAVs, 0 issues in `ears measure`,
   no true peak over −1 dBFS), plus `build_wall_row.wav`, `spell_medley.wav`/`.json` (from the Milestone 3
   turn) and the `v2/` backup.
 - `progress/foundry/build_wall_row.wav` (3.23 s): nine `build_place_small` variations 0.26 s apart
@@ -695,7 +695,7 @@ current manifest.
 
 ## Known weak spots (Milestone 4: plops, set (d), pack)
 
-- Nobody has heard these: every judgement is a number (`foundry_cli report`, `ears/measure.py`). Whether
+- Nobody has heard these: every judgement is a number (`foundry_cli report`, `ears measure`). Whether
   the plops sound like dirt, whether the dark spells still read as their old characters, and whether
   `riders` sounds like horses is unverified.
 - `spell_fire` misses its old −22 LUFS target on purpose: at −22 the 150 ms crest factor is clamped at
@@ -736,11 +736,11 @@ current manifest.
   `--report` command yet (only `pack`, `report`, `render`, `check`), and Music is not started.
 - Master details from M2 still hold: limiter-bound sounds end 0.3–0.7 dB under −1 dBFS sample peak
   because of the true-peak guard; rendering is about 5–15× real time for long sounds on a loaded
-  machine; `ears/measure.py` and `report` agree on clicks, bands and loudness.
+  machine; `ears measure` and `report` agree on clicks, bands and loudness.
 
 ## Siege variations fixed, and wet gore rebuilt from the sketches (job 0, then job G)
 
-### Job 0 — the siege variations are no longer alike (`patchwork siege-variants`, `check_siege_var.py`, `sound_metrics.py`)
+### Job 0 — the siege variations are no longer alike (`patchwork siege-variants`, `ears check siege_var`, `sinew/ears/checklib.blood`)
 
 Canonical siege patches are untouched. Each of the six one-shot siege sounds now has **four variant patches**
 (`patches/NAME_v1..v4.json`, listed under `pack.json` `variants` with the patch's own seed and `vary: 0`), so
@@ -862,7 +862,7 @@ Vorbis beside them). Jobs 5–8 are not started; the next list is `house_fall`, 
 `horse_gallop` (loop), `battle_far` (loop) and `body_water` (renamed `water_fall`).
 
 Still not heard by a person: the new siege variants, the rebuilt wet gore, and the squelched flesh hits
-are verified by these numbers only (`hit_shape`, `report`, `place.py`, band/time measurements).
+are verified by these numbers only (`hit_shape`, `report`, `ears place`, band/time measurements).
 
 ## The calm set (S1 soft blows, S2 touches, S3 battle_calm)
 
@@ -949,9 +949,9 @@ air −13.02 dB (energy fractions 0.564 / 0.222 / 0.141 / 0.045 / 0.028 vs the s
 | measure | target | `battle_calm` |
 |---|---|---|
 | length / level | 24 s, −30 LUFS | 24.000 s, **−30.00 LUFS**, peak 0.155, 0 violations, 0 clicks |
-| bands 20–120 / 120–350 / 350–1000 / 1000–2500 / 2500–5000 / 5000–10000 Hz (`place.py`) | sketch 10 / 54 / 32 / 3 / 0 / 0, each within 6 | **8 / 55 / 33 / 4 / 0 / 0** (diffs −2 / +1 / +1 / +1 / 0 / 0) |
+| bands 20–120 / 120–350 / 350–1000 / 1000–2500 / 2500–5000 / 5000–10000 Hz (`ears place`) | sketch 10 / 54 / 32 / 3 / 0 / 0, each within 6 | **8 / 55 / 33 / 4 / 0 / 0** (diffs −2 / +1 / +1 / +1 / 0 / 0) |
 | loud bands (A) | sketch 1 / 17 / 66 / 13 / 2 / 1 | 0 / 16 / 65 / 18 / 0 / 0 |
-| `events` per band (`place.py`) | below 1.6 in every band | **1.4 / 0.3 / 0.0 / 0.1 / 0.8 / 0.6** |
+| `events` per band (`ears place`) | below 1.6 in every band | **1.4 / 0.3 / 0.0 / 0.1 / 0.8 / 0.6** |
 | `move` per band | — | 12 / 9 / 6 / 9 / 13 / 13 dB |
 | loudest 50 ms over median 50 ms | ≤ 8 dB | **5.01 dB** |
 | energy over 2.5 kHz | ≤ 5 % | **0.051 %** |
@@ -992,7 +992,7 @@ partial cluster); 6–9 boards/planks after the breaks (`modes` bar wood + noise
 noise bands, `grit`, and a faint air noise. After the `hit_shape` comparison the thumps were halved and the groove,
 beam and board layers lifted into 150–1000 Hz so the energy sits in timber, not sub-bass. Lowpass 2600.
 
-**Measured on the packed files** (`check_last5.py`, `house_fall` rows):
+**Measured on the packed files** (`ears check last5`, `house_fall` rows):
 
 | sound | lengths (s) | loudest 0.4 s RMS | peak dBFS | >2.5 kHz | variant pairs min / med / max |
 | --- | --- | --- | --- | --- | --- |
@@ -1000,7 +1000,7 @@ beam and board layers lifted into 150–1000 Hz so the energy sits in timber, no
 
 Every patch passes `foundry_cli report` with no violations and 0 clicks; crest150 11.7–13.7, head −3.8..0.0 dB.
 
-**Real comparison** (`reference/hit_shape.py`): against the three CC0 collapse recordings in
+**Real comparison** (`ears hit_shape`): against the three CC0 collapse recordings in
 `reference/real/collapse/` (SSE Library DESTRUCTION, CC0 1.0, measuring only). Zone 1/2/3 six-band shares
 (40–150, 150–400, 400–1k, 1–2.5k, 2.5–6k, 6–16k Hz):
 
@@ -1054,7 +1054,7 @@ Paths in `found` are relative to `pack.json`; the k-th path becomes `NAME.wav`, 
   must be 4.000 s (192000 frames) and the decoded OGG is held to the same count and to the per-channel seam rule by
   `ensure_ogg_loop_st` (the last sample is nudged in an OGG-only re-encode if Vorbis drifts; the WAV is not touched).
 
-**Measured on the packed files** (`progress/foundry/tools/check_found.py`; all 20 WAVs byte-identical and
+**Measured on the packed files** (`ears check found`; all 20 WAVs byte-identical and
 sample-identical to their `found/` source):
 
 | sound | WAV frames main, v1..v4 | decoded OGG frames | length | manifest loudness / peak |

@@ -1,0 +1,11 @@
+Package {
+    name: "ears_cli"
+    entry: "ears_cli.main"
+    deps: [
+        Dep { name: "ears", source: .Path { path: "../ears" }, caps: [] },
+        Dep { name: "numbers", source: .Path { path: "../numbers" }, caps: [] },
+        Dep { name: "foundry", source: .Path { path: "../foundry" }, caps: [] },
+        Dep { name: "sketches", source: .Path { path: "../sketches" }, caps: [] },
+    ]
+    caps: [.Fs, .Stdio, .Env, .Process]
+}

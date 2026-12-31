@@ -1,0 +1,217 @@
+/// `ears held_compare INSTRUMENT [--ours F] [--notes notes.json] [--midis ..] [--json]`:
+/// our synthesized single notes beside the University of Iowa recordings.
+namespace ears_cli
+
+fn held_doc_lines() -> Vec<str> {
+    [
+        "held_compare.py INSTRUMENT [--ours OUR_SINGLES.wav] [--notes notes.json] [--json]",
+        "",
+        "For held notes (strings, clarinet, flute): compares our synthesized single notes with the University",
+        "of Iowa recordings in reference/iowa-winds-strings/ (measuring only; never shipped).",
+        "",
+        "INSTRUMENT: strings | clarinet | flute.  Reference files for that family are cut into notes by silence.",
+        "",
+        "For every note (real and ours) it prints:",
+        "  midi dyn   the note's MIDI pitch and dynamic (pp/mf/ff for the recordings; vel 0.3/0.9 for ours)",
+        "  atk_ms     attack time to -3 dB: from the envelope first reaching -40 dB of the steady level",
+        "             until it reaches -3 dB of it",
+        "  rel_ms     release time: from the last moment at -3 dB of steady until the envelope is 20 dB down",
+        "  strong     which harmonic is strongest in the steady part",
+        "  partials   harmonics 1..12 in dB against the strongest one (steady part, middle of the note)",
+        "  noise_db   inter-harmonic energy (spectral bins not on a harmonic, 1.5*f0..16 kHz) against the",
+        "             total harmonic energy",
+        "  vib_rate   vibrato rate in Hz (3..9 Hz peak of the amplitude and pitch modulations)",
+        "  vib_amp    peak-to-peak loudness modulation in dB at that rate",
+        "  vib_cents  peak-to-peak pitch modulation in cents at that rate",
+        "  cen_hz     spectral centroid of the steady part;  rms  its level in dBFS",
+        "",
+        "notes.json (optional): [[seconds, seconds long, midi, velocity], ...] for our notes in OUR_SINGLES.wav.",
+        "Without --notes, OUR_SINGLES.wav is taken as 4 s slots, three MIDI pitches at velocity 0.3 then 0.9, with",
+        "the pitches given by --midis (default 48, 60, 72).",
+    ]
+}
+
+fn held_metrics_json(m: ears.HeldMetrics) -> Vec<(str, ears.Json)> {
+    let members = ears.json_obj()
+    members.push(("atk_ms", ears.Json.Float(m.atk_ms)))
+    members.push(("rel_ms", ears.Json.Float(m.rel_ms)))
+    members.push(("strong", ears.Json.Int(m.strong)))
+    let parts: Vec<ears.Json> = []
+    for value in m.partials.clone() {
+        parts.push(ears.Json.Float(value))
+    }
+    members.push(("partials", ears.Json.Arr(parts.clone())))
+    members.push(("noise_db", ears.Json.Float(m.noise_db)))
+    members.push(("vib_hz", ears.Json.Float(m.vib_hz)))
+    members.push(("vib_amp_db", ears.Json.Float(m.vib_amp_db)))
+    members.push(("vib_cents", ears.Json.Float(m.vib_cents)))
+    members.push(("cen_hz", ears.Json.Int(m.cen_hz)))
+    members.push(("rms", ears.Json.Float(m.rms)))
+    members
+}
+
+/// `ears held_compare INSTRUMENT [--ours F] [--notes F] [--midis ..] [--json]`.
+pub fn cmd_held_compare(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    if args.len() < 2u64 {
+        for line in held_doc_lines().clone() {
+            out_line(line.clone())
+        }
+        out_line("")
+        return 2
+    }
+    let inst = args[1].clone()
+    let ours_path: Option<str> = .None
+    let notes_path: Option<str> = .None
+    let midis: Vec<f64> = [48.0, 60.0, 72.0]
+    let as_json = false
+    let i: u64 = 2
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "--ours" && i + 1u64 < args.len() {
+            ours_path = .Some(args[i + 1u64].clone())
+            i += 2u64
+        } else if a == "--notes" && i + 1u64 < args.len() {
+            notes_path = .Some(args[i + 1u64].clone())
+            i += 2u64
+        } else if a == "--midis" && i + 1u64 < args.len() {
+            let parsed: Vec<f64> = []
+            for part in args[i + 1u64].clone().split(",") {
+                match (try std.num.parse_f64(part.clone())).ok() {
+                    .Some(v) => parsed.push(v.trunc()),
+                    .None => {}
+                }
+            }
+            midis = parsed
+            i += 2u64
+        } else if a == "--json" {
+            as_json = true
+            i += 1u64
+        } else {
+            i += 1u64
+        }
+    }
+    let prefixes: Vec<str> = if inst == "strings" {
+        ["viola-", "violin-", "cello-"]
+    } else if inst == "clarinet" {
+        ["bassclarinet-"]
+    } else if inst == "flute" {
+        ["flute-"]
+    } else {
+        ["${inst}-".clone()]
+    }
+    let real_rows: Vec<ears.Json> = []
+    let ours_rows: Vec<ears.Json> = []
+    let refdir = "reference/iowa-winds-strings"
+    for fn_name in sorted_entries(refdir.clone(), "", ".aiff").clone() {
+        if !fn_name.ends_with(".aiff") { continue }
+        let matches = false
+        for pi in 0..prefixes.len() {
+            if fn_name.starts_with(prefixes[pi]) {
+                matches = true
+            }
+        }
+        if !matches { continue }
+        let full = "${refdir}/${fn_name}"
+        let x = load_ffmpeg_mono(full.clone())
+        match x {
+            .Some(samples) => {
+                for note in ears.find_notes(samples, fn_name) {
+                    let seg = ears.segment(samples, ears.trunc_u64(note.start * ears.RATE), ears.trunc_u64(note.end * ears.RATE))
+                    let metrics = ears.note_metrics(seg.clone(), 0.0, seg.len().to_f64() / ears.RATE, note.f0, .None, false)
+                    match metrics {
+                        .Some(m) => {
+                            if !as_json {
+                                out_line("${ears.held_fmt("real", "${note.midi}".clone(), note.dyn.clone(), m.clone(), 12u64)} | ${fn_name}")
+                            }
+                            let members = ears.json_obj()
+                            members.push(("file", ears.Json.Str(fn_name.clone())))
+                            members.push(("midi", ears.Json.Int(note.midi)))
+                            members.push(("dyn", ears.Json.Str(note.dyn.clone())))
+                            members.push(("sec", ears.Json.Float(ears.rounded(note.end - note.start, 2))))
+                            for pair in held_metrics_json(m.clone()).clone() {
+                                members.push(pair.clone())
+                            }
+                            real_rows.push(ears.Json.Obj(members.clone()))
+                        }
+                        .None => {}
+                    }
+                }
+            }
+            .None => {
+                err_line("ears: held_compare: ffmpeg cannot decode ${full}")
+                return 1
+            }
+        }
+    }
+    match ours_path.clone() {
+        .Some(path) => {
+            let x = load_ffmpeg_mono(path.clone())
+            match x {
+                .Some(samples) => {
+                    let slots: Vec<(f64, f64, f64, f64, ears.Json, ears.Json, ears.Json)> = []
+                    match notes_path.clone() {
+                        .Some(npath) => {
+                            match parse_notes_file(npath.clone()) {
+                                .Some(notes) => {
+                                    for note in notes.clone() {
+                                        slots.push((note.start, note.start + note.len, note.midi, note.vel, note.midi_json.clone(), note.vel_json.clone(), note.start_json.clone()))
+                                    }
+                                }
+                                .None => return 1,
+                            }
+                        }
+                        .None => {
+                            let k: u64 = 0
+                            for midi in midis.clone() {
+                                for vel in [0.3f64, 0.9f64] {
+                                    slots.push((k.to_f64() * 4.0, (k.to_f64() + 1.0) * 4.0, midi, vel, ears.Json.Int(midi.to_i64()), ears.Json.Float(vel), ears.Json.Float(k.to_f64() * 4.0)))
+                                    k += 1
+                                }
+                            }
+                        }
+                    }
+                    for slot in slots.clone() {
+                        let (t0, t1, midi, vel, midi_json, vel_json, _start_json) = slot
+                        let seg = ears.segment(samples, ears.trunc_u64(t0 * ears.RATE), ears.trunc_u64(t1 * ears.RATE))
+                        if seg.len() < 24000u64 { continue }
+                        let f0 = 440.0 * std.f64.pow(2.0, (midi - 69.0) / 12.0)
+                        let metrics = ears.note_metrics(seg.clone(), 0.0, seg.len().to_f64() / ears.RATE, f0, .Some(midi), true)
+                        match metrics {
+                            .Some(m) => {
+                                if !as_json {
+                                    let midi_text = match midi_json.clone() {
+                                        .Int(v) => "${v}",
+                                        .Float(v) => ears.py_float(v),
+                                        _ => ears.py_float(midi),
+                                    }
+                                    let dyn_text = ears.fixed(vel, 1u64)
+                                    out_line(ears.held_fmt("ours", midi_text.clone(), dyn_text.clone(), m.clone(), 12u64))
+                                }
+                                let members = ears.json_obj()
+                                members.push(("midi", midi_json.clone()))
+                                members.push(("vel", vel_json.clone()))
+                                for pair in held_metrics_json(m.clone()).clone() {
+                                    members.push(pair.clone())
+                                }
+                                ours_rows.push(ears.Json.Obj(members.clone()))
+                            }
+                            .None => {}
+                        }
+                    }
+                }
+                .None => {
+                    err_line("ears: held_compare: ffmpeg cannot decode ${path}")
+                    return 1
+                }
+            }
+        }
+        .None => {}
+    }
+    if as_json {
+        let root = ears.json_obj()
+        root.push(("real", ears.Json.Arr(real_rows.clone())))
+        root.push(("ours", ears.Json.Arr(ours_rows.clone())))
+        out_line(ears.json_dumps(ears.Json.Obj(root.clone())))
+    }
+    0
+}

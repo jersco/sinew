@@ -163,7 +163,7 @@ priv fn held_rms_db(x: [f32], t0: f64, t1: f64) -> f64 {
 }
 
 /// Number of 10 ms blocks whose largest second difference jumps well above the block's own RMS
-/// (the same shape as ears/measure.py's click check).
+/// (the same shape as ears measure's click check).
 priv fn held_click_blocks(x: [f32]) -> u64 {
     let n = x.len()
     let w = 480u64

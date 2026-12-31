@@ -1,0 +1,271 @@
+/// The `check` commands share one shape: render (or read) a set of sounds, measure them
+/// with the ears library, and hold the numbers against each script's own limits. The
+/// rendering and reporting go through the `foundry` package directly, as
+/// `sinew/foundry_cli` drives it; each command below keeps its script's tables of names
+/// and limits and prints its script's own lines.
+namespace ears_cli
+
+/// A patch with its rendered report and rule violations.
+pub struct PatchRep {
+    pub patch: foundry.Patch
+    pub report: foundry.Report
+    pub violations: Vec<str>
+}
+
+/// Loads a patch file; prints the reason and returns none when it cannot be read.
+pub fn load_patch(path: str) -> Option<foundry.Patch> needs { std.sys.Fs, std.sys.Stdio } {
+    let bytes = std.sys.Fs.read(path.clone()) catch { e => {
+        err_line("ears: cannot read ${path}: ${e}")
+        return .None
+    } }
+    let patch = foundry.read_patch(bytes.clone()) catch { e => {
+        err_line("${path}:${e.line}:${e.col}: ${e.message}")
+        return .None
+    } }
+    .Some(patch)
+}
+
+/// Renders a patch (canonical or a seeded variation) and makes its report in memory.
+pub fn rep_patch(path: str, seed: Option<u64>, vary: f32) -> Option<PatchRep> needs { std.sys.Fs, std.sys.Stdio } {
+    match load_patch(path.clone()) {
+        .Some(patch) => {
+            let st = foundry.render_patch(patch.clone(), seed, vary)
+            let report = foundry.make_report(patch.clone(), st.clone())
+            let violations = foundry.report_violations(patch.clone(), report.clone(), false)
+            .Some(PatchRep { patch, report, violations })
+        }
+        .None => .None,
+    }
+}
+
+/// Writes a rendered stereo buffer as a WAV file, making parent folders as needed.
+pub fn write_wav(path: str, st: foundry.Stereo) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    let parent = parent_dir(path.clone())
+    if parent.len() > 0u64 {
+        std.sys.Fs.make_dir_all(parent.clone()) catch { e => {
+            err_line("ears: cannot make ${parent}: ${e}")
+            return false
+        } }
+    }
+    std.sys.Fs.write(path.clone(), foundry.wav_bytes(st.clone())) catch { e => {
+        err_line("ears: cannot write ${path}: ${e}")
+        return false
+    } }
+    true
+}
+
+/// The folder part of a path (empty when there is none).
+pub fn parent_dir(path: str) -> str {
+    let last: i64 = -1i64
+    for i in 0..path.len() {
+        if path.byte(i) == 47u8 { last = i.to_i64() }
+    }
+    if last < 0i64 { return "" }
+    if last == 0i64 { return "/" }
+    path[0..last.to_u64()].clone()
+}
+
+/// Renders a patch file to a WAV file (through the file, as the Python subprocess did),
+/// so later measures read the same quantized samples. False on any failure.
+pub fn render_patch_file(path: str, out_path: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    match load_patch(path.clone()) {
+        .Some(patch) => {
+            let st = foundry.render_patch(patch.clone(), .None, 0.0)
+            write_wav(out_path.clone(), st.clone())
+        }
+        .None => false,
+    }
+}
+
+/// Renders a patch file with a seed/variation to a WAV file.
+pub fn render_patch_file_seeded(path: str, out_path: str, seed: Option<u64>, vary: f32) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    match load_patch(path.clone()) {
+        .Some(patch) => {
+            let st = foundry.render_patch(patch.clone(), seed, vary)
+            write_wav(out_path.clone(), st.clone())
+        }
+        .None => false,
+    }
+}
+
+/// The report bands as Python read them back from JSON (f32 shortest, then f64),
+/// rounded to integers.
+pub fn rep_bands_ints(rep: PatchRep) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for i in 0..5u64 {
+        out.push(ears.round_int(ears.f32_as_py(rep.report.bands[i])))
+    }
+    out
+}
+
+/// The report bands as floats, for rounding at print time.
+pub fn rep_bands_floats(rep: PatchRep) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..5u64 {
+        out.push(ears.f32_as_py(rep.report.bands[i]))
+    }
+    out
+}
+
+/// Creates a scratch folder for rendered wavs.
+pub fn ensure_dir(path: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    std.sys.Fs.make_dir_all(path.clone()) catch { e => {
+        err_line("ears: cannot make ${path}: ${e}")
+        return false
+    } }
+    true
+}
+
+/// Reads and parses a JSON file (manifest, pack, baseline).
+pub fn read_json_file(path: str) -> Option<foundry.JVal> needs { std.sys.Fs, std.sys.Stdio } {
+    let bytes = std.sys.Fs.read(path.clone()) catch { e => {
+        err_line("ears: cannot read ${path}: ${e}")
+        return .None
+    } }
+    let value = foundry.json_parse(bytes.clone()) catch { e => {
+        err_line("${path}:${e.line}:${e.col}: ${e.message}")
+        return .None
+    } }
+    .Some(value)
+}
+
+/// A string field of a JSON object, or the fallback.
+pub fn jstr(v: foundry.JVal, key: str, fallback: str) -> str {
+    match jfield(v.clone(), key.clone()) {
+        .Some(x) => if x.kind == 3u8 { x.text.clone() } else { fallback.clone() },
+        .None => fallback.clone(),
+    }
+}
+
+/// A number field of a JSON object, or the fallback.
+pub fn jnum(v: foundry.JVal, key: str, fallback: f64) -> f64 {
+    match jfield(v.clone(), key.clone()) {
+        .Some(x) => if x.kind == 2u8 { x.num } else { fallback },
+        .None => fallback,
+    }
+}
+
+/// A boolean field of a JSON object (missing reads false, as Python's `.get` by default).
+pub fn jbool(v: foundry.JVal, key: str) -> bool {
+    match jfield(v.clone(), key.clone()) {
+        .Some(x) => x.kind == 1u8 && x.num > 0.5,
+        .None => false,
+    }
+}
+
+/// Whether a JSON object holds a key at all.
+pub fn jhas(v: foundry.JVal, key: str) -> bool {
+    jfield(v.clone(), key.clone()).is_some()
+}
+
+/// The sounds list of a manifest or pack document.
+pub fn j_sounds(root: foundry.JVal) -> Vec<foundry.JVal> {
+    match jfield(root.clone(), "sounds") {
+        .Some(x) => if x.kind == 4u8 { x.arr.clone() } else { [] },
+        .None => [],
+    }
+}
+
+/// The entry with the given name in a sounds list.
+pub fn sound_named(sounds: Vec<foundry.JVal>, name: str) -> Option<foundry.JVal> {
+    for entry in sounds.clone() {
+        if jstr(entry.clone(), "name", "") == name {
+            return .Some(entry.clone())
+        }
+    }
+    .None
+}
+
+/// The file names of a manifest entry.
+pub fn entry_files(entry: foundry.JVal) -> Vec<str> {
+    let out: Vec<str> = []
+    match jfield(entry.clone(), "files") {
+        .Some(x) => {
+            if x.kind == 4u8 {
+                for item in x.arr.clone() {
+                    if item.kind == 3u8 {
+                        out.push(item.text.clone())
+                    }
+                }
+            }
+        }
+        .None => {}
+    }
+    out
+}
+
+/// `20 log10(peak + 1e-12)` in dBFS.
+pub fn peak_db_of(sound: ears.Sound) -> f64 {
+    20.0 * (ears.peak_of(sound) + 0.000000000001).log10()
+}
+
+/// Prints a distance matrix the way the checks do: rows of right-aligned one-decimal values.
+pub fn print_matrix(matrix: Vec<Vec<f64>>, prefix: str) needs { std.sys.Stdio } {
+    for row in matrix.clone() {
+        let parts: Vec<str> = []
+        for value in row.clone() {
+            parts.push(ears.pad_left(ears.fixed(value, 1u64), 4u64))
+        }
+        out_line("${prefix}${std.text.join(parts, " ")}")
+    }
+}
+
+/// The absolute form of a path under the current folder (for the one line that prints one).
+pub fn abs_path(rel: str) -> str needs { std.sys.Env } {
+    match std.sys.Env.var("PWD") {
+        .Some(pwd) => {
+            if pwd.len() > 0u64 { return "${pwd}/${rel}" }
+            rel.clone()
+        }
+        .None => rel.clone(),
+    }
+}
+
+/// The place measure as a JSON object in the Python's key order.
+pub fn place_json(pm: ears.PlaceMeasure) -> ears.Json {
+    let members = ears.json_obj()
+    let bands: Vec<ears.Json> = []
+    for v in pm.bands.clone() {
+        bands.push(ears.Json.Int(v))
+    }
+    members.push(("bands", ears.Json.Arr(bands.clone())))
+    let loud: Vec<ears.Json> = []
+    for v in pm.loud.clone() {
+        loud.push(ears.Json.Int(v))
+    }
+    members.push(("loud", ears.Json.Arr(loud.clone())))
+    let events: Vec<ears.Json> = []
+    for v in pm.events.clone() {
+        events.push(ears.Json.Float(v))
+    }
+    members.push(("events", ears.Json.Arr(events.clone())))
+    let movement: Vec<ears.Json> = []
+    for v in pm.movement.clone() {
+        movement.push(ears.Json.Int(v))
+    }
+    members.push(("move", ears.Json.Arr(movement.clone())))
+    members.push(("tone", ears.Json.Float(pm.tone)))
+    ears.Json.Obj(members.clone())
+}
+
+/// Dispatches `ears check <name> ...`.
+pub fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process } {
+    if args.len() < 2u64 {
+        err_line("usage: ears check calm|fight|found|gore|hit_var|last5|new_sounds|siege|siege_var|wolf|loop [arguments]")
+        return 2
+    }
+    let sub = args[1].clone()
+    if sub == "calm" { return cmd_check_calm(args.clone()) }
+    if sub == "fight" { return cmd_check_fight(args.clone()) }
+    if sub == "found" { return cmd_check_found(args.clone()) }
+    if sub == "gore" { return cmd_check_gore(args.clone()) }
+    if sub == "hit_var" { return cmd_check_hit_var(args.clone()) }
+    if sub == "last5" { return cmd_check_last5(args.clone()) }
+    if sub == "new_sounds" { return cmd_check_new_sounds(args.clone()) }
+    if sub == "siege" { return cmd_check_siege(args.clone()) }
+    if sub == "siege_var" { return cmd_check_siege_var(args.clone()) }
+    if sub == "wolf" { return cmd_check_wolf(args.clone()) }
+    if sub == "loop" { return cmd_check_loop(args.clone()) }
+    err_line("ears: unknown check \"${sub}\"")
+    2
+}

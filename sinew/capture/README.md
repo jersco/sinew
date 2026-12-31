@@ -482,7 +482,7 @@ strike place). Defaults `c0 = c1 = 0.5` are neutral to the learned recording.
   the harpsichord quill click out: first-10-ms >6 kHz vs <6 kHz is -32.1 dB at mallet 0 and -21.8 dB
   at 0.5 (then -2.2 dB at mallet 1). First-2-ms RMS at control 0 / 0.5 / 1: dulcimer -55.0 / -42.8 /
   -20.6 dB, lute -48.9 / -38.7 / -28.8 dB.
-* Hurdy-gurdy and shawm use a fresh 60 ms attack after a rest (joined notes carry on); like.py rise
+* Hurdy-gurdy and shawm use a fresh 60 ms attack after a rest (joined notes carry on); ears like rise
   after a rest is 49 ms (hurdy-gurdy) and 32 ms (shawm).
 * Greatbell is the VCSL Hand Chimes C3 bell transposed to four bodies (MIDI 38, 45, 54, 62), so its
   hum tone is the written note; it rings freely: at D3 the RMS is -24.7 dB early, -36.6 dB at 6 s,
@@ -502,14 +502,14 @@ Bodies and sources (all CC0, in `reference/real/SOURCES.json`):
 | 21 | greatbell | 38, 45, 54, 62 | VCSL Hand Chimes C3 transposed down to D2, A2, F#3, D4 |
 | 22 | growl | 36.97 | VCSL Didgeridoo Sus2 (the growl film body) |
 
-Measured with CLI `stock`; `like.py far` against each real recording; octave-band differences between
+Measured with CLI `stock`; `ears like far` against each real recording; octave-band differences between
 control values 0 / 0.5 / 1 on a middle note:
 
 * **Tuning / level / clicks**: max pitch error lute 1c, recorder 0c, dulcimer 3c, hurdy-gurdy 4c,
   shawm 2c, bells 0c, cello 6c (default light vibrato; 0c still), greatbell 1c, growl 3c.
   Level spread across five pitches: lute 0.98 dB, recorder 1.32, dulcimer 0.41, hurdy-gurdy 0.95,
   shawm 0.32, bells 2.19, cello 0.75, greatbell 0.30, growl 0.45. No clicks, no DC.
-* **`like.py far`** (real vs stock): lute 5.2, 5.4, 3.2, 4.6; recorder 3.8, 3.5, 4.0, 2.5;
+* **`ears like far`** (real vs stock): lute 5.2, 5.4, 3.2, 4.6; recorder 3.8, 3.5, 4.0, 2.5;
   dulcimer 3.2, 3.5, 3.1, 3.7; hurdy-gurdy 4.8, 4.5, 5.1, 4.9; shawm 3.2, 4.0, 2.2, 3.0;
   bells 3.0, 2.9, 2.6, 4.2; cello 5.0, 5.1, 4.4, 5.0; greatbell at the source pitch 60.12 vs
   Hand Chimes C3 2.7; growl at 36.97 4.5 — all under 6.

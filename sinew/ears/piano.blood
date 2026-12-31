@@ -1,0 +1,282 @@
+/// The two piano comparisons: `piano_attack.py` (band levels in six early windows of each
+/// note against the whole note's loudest 100 ms, energy between partials, partial fall
+/// rates, peak and crest) and `piano_compare.py` (envelope steps after the attack,
+/// partials 1..8 against the first, centroid and level of each note).
+namespace ears
+
+/// `piano_attack.spec`: a window's power spectrum, zero padded to at least 8192 bins-of-time,
+/// divided by the window's squared sum. Returns (transform size, power per bin).
+pub fn piano_spec(y: [f64], a: f64, b: f64) -> (u64, Vec<f64>) {
+    let s = segment(y, trunc_u64(a * RATE), trunc_u64(b * RATE))
+    let size = std.num.max<u64>(8192u64, s.len())
+    let hann = numbers.hanning(s.len())
+    let windowed: Vec<f64> = Vec.with_capacity(s.len())
+    let norm: f64 = 0.0
+    for i in 0..s.len() {
+        windowed.push(s[i] * hann[i])
+        norm += hann[i] * hann[i]
+    }
+    let plan = numbers.FftPlan.new(size)
+    let spectrum = plan.rfft(windowed.clone())
+    let power: Vec<f64> = Vec.with_capacity(spectrum.len())
+    for bin in spectrum.clone() {
+        power.push((bin.re * bin.re + bin.im * bin.im) / norm)
+    }
+    (size, power)
+}
+
+/// The eight piano band cuts, in Hz.
+pub fn piano_cuts() -> Vec<(f64, f64)> {
+    [(20.0, 100.0), (100.0, 250.0), (250.0, 500.0), (500.0, 1000.0), (1000.0, 2000.0), (2000.0, 4000.0), (4000.0, 8000.0), (8000.0, 16000.0)]
+}
+
+/// The six attack windows (start, end in seconds).
+pub fn piano_attack_windows() -> Vec<(f64, f64)> {
+    [(0.0, 0.01), (0.01, 0.03), (0.03, 0.08), (0.08, 0.2), (0.2, 0.5), (0.5, 1.2)]
+}
+
+/// Inharmonic partial frequencies of a piano string: f0*k*sqrt(1 + 0.0004 k^2).
+pub fn piano_partial(f0: f64, k: u64) -> f64 {
+    f0 * k.to_f64() * (1.0 + 0.0004 * k.to_f64() * k.to_f64()).sqrt()
+}
+
+fn piano_attack_cut(y_in: [f64]) -> Vec<f64> {
+    let peak = peak_abs_of(y_in)
+    let on: u64 = 0
+    for i in 0..y_in.len() {
+        if y_in[i].abs() > peak * 0.03 {
+            on = i
+            break
+        }
+    }
+    let from = if on >= 24u64 { on - 24u64 } else { 0u64 }
+    let seg = segment(y_in, from, y_in.len())
+    let out: Vec<f64> = Vec.with_capacity(96000u64)
+    for i in 0..96000u64 {
+        out.push(if i < seg.len() { seg[i] } else { 0.0 })
+    }
+    out
+}
+
+/// What `piano_attack.look` returns for one note.
+pub struct PianoAttack {
+    pub windows: Vec<Vec<i64>>
+    pub centroid: Vec<i64>
+    pub between_db: f64
+    pub fall: Vec<i64>
+    pub peak_ms: i64
+    pub ten_ms: f64
+    pub crest: f64
+}
+
+/// The attack look at one mono note of the given MIDI pitch.
+pub fn piano_attack_look(mono_in: [f64], midi: f64) -> PianoAttack {
+    let y = piano_attack_cut(mono_in)
+    let f0 = 440.0 * std.f64.pow(2.0, (midi - 69.0) / 12.0)
+    let (hz_size, head_power) = piano_spec(y.clone(), 0.0, 0.1)
+    let ref_sum: f64 = 0.0
+    for k in 0..head_power.len() {
+        let f = bin_hz(k, hz_size)
+        if f > 20.0 && f < 16000.0 {
+            ref_sum += head_power[k]
+        }
+    }
+    let reference = ref_sum / head_power.len().to_f64()
+    let windows: Vec<Vec<i64>> = []
+    let centroid: Vec<i64> = []
+    for window in piano_attack_windows().clone() {
+        let (size, power) = piano_spec(y, window.0, window.1)
+        let bins = power.len().to_f64()
+        let row: Vec<i64> = []
+        for cut in piano_cuts().clone() {
+            let part: f64 = 0.0
+            for k in 0..power.len() {
+                let f = bin_hz(k, size)
+                if f >= cut.0 && f < cut.1 {
+                    part += power[k] / bins
+                }
+            }
+            row.push(round_int(10.0 * (part / reference + 0.000000000001).log10()))
+        }
+        windows.push(row)
+        let weighted: f64 = 0.0
+        let plain: f64 = 0.0
+        for k in 0..power.len() {
+            weighted += bin_hz(k, size) * power[k]
+            plain += power[k]
+        }
+        centroid.push((weighted / plain).to_i64())
+    }
+    let (bsize, bpower) = piano_spec(y.clone(), 0.0, 0.25)
+    let near: Vec<bool> = Vec.filled(bpower.len(), false)
+    for k in 1..60u64 {
+        let f = piano_partial(f0, k)
+        let width = std.num.max<f64>(14.0, f * 0.012)
+        for bin in 0..bpower.len() {
+            if (bin_hz(bin, bsize) - f).abs() < width {
+                near[bin] = true
+            }
+        }
+    }
+    let between_sum: f64 = 0.0
+    let all_sum: f64 = 0.0
+    for bin in 0..bpower.len() {
+        let f = bin_hz(bin, bsize)
+        if f > 40.0 && f < 9000.0 {
+            all_sum += bpower[bin]
+            if !near[bin] {
+                between_sum += bpower[bin]
+            }
+        }
+    }
+    let between_db = rounded(10.0 * (between_sum / all_sum + 0.000000000001).log10(), 1)
+    let fall: Vec<i64> = []
+    for k in 1..9u64 {
+        let f = piano_partial(f0, k)
+        let width = std.num.max<f64>(10.0, f * 0.02)
+        let levels_t: Vec<f64> = []
+        let fall_times: Vec<f64> = [0.1, 0.6]
+        for t in fall_times {
+            let (size, power) = piano_spec(y, t, t + 0.15)
+            let best: f64 = 0.0
+            let any = false
+            for bin in 0..power.len() {
+                if (bin_hz(bin, size) - f).abs() < width {
+                    if !any || power[bin] > best {
+                        best = power[bin]
+                    }
+                    any = true
+                }
+            }
+            levels_t.push(10.0 * (best + 0.00000000000000000001).log10())
+        }
+        fall.push(round_int((levels_t[1] - levels_t[0]) / 0.5))
+    }
+    let envelope = smooth_rms(y.clone(), 96u64)
+    let head = std.num.min<u64>(envelope.len(), 14400u64)
+    let env_head_peak: f64 = 0.0
+    let env_peak_at: u64 = 0
+    for i in 0..head {
+        if envelope[i] > env_head_peak {
+            env_head_peak = envelope[i]
+            env_peak_at = i
+        }
+    }
+    let peak_ms = round_int(env_peak_at.to_f64() / 48.0)
+    let ten_found = first_above(segment(envelope, 0u64, head), env_head_peak * 0.7)
+    let ten_at = if ten_found < head { ten_found } else { 0u64 }
+    let ten_ms = rounded(ten_at.to_f64() / 48.0, 1)
+    let first_fifth = segment(y, 0u64, 9600u64)
+    let crest = rounded(peak_abs_of(first_fifth.clone()) / rms_of(first_fifth.clone()), 1)
+    PianoAttack {
+        windows,
+        centroid,
+        between_db,
+        fall,
+        peak_ms,
+        ten_ms,
+        crest,
+    }
+}
+
+/// What `piano_compare.look` returns for one note.
+pub struct PianoCompare {
+    pub env: Vec<i64>
+    pub part: Vec<i64>
+    pub cen: i64
+    pub lev: i64
+}
+
+fn piano_compare_cut(y_in: [f64]) -> Vec<f64> {
+    let peak = peak_abs_of(y_in)
+    let on: u64 = 0
+    for i in 0..y_in.len() {
+        if y_in[i].abs() > peak * 0.05 {
+            on = i
+            break
+        }
+    }
+    let from = if on >= 48u64 { on - 48u64 } else { 0u64 }
+    let seg = segment(y_in, from, y_in.len())
+    let target: u64 = 201600
+    if seg.len() >= target { return seg }
+    let out: Vec<f64> = Vec.with_capacity(target)
+    for value in seg.clone() {
+        out.push(value)
+    }
+    while out.len() < target {
+        out.push(0.0)
+    }
+    out
+}
+
+fn piano_env_db(y: [f64], a: f64, b: f64) -> f64 {
+    let seg = segment(y, trunc_u64(a * RATE), trunc_u64(b * RATE))
+    20.0 * (rms_of(seg.clone()) + 0.000000001).log10()
+}
+
+/// The compare look at one mono note of the given MIDI pitch.
+pub fn piano_compare_look(mono_in: [f64], midi: f64) -> PianoCompare {
+    let y = piano_compare_cut(mono_in)
+    let f0 = 440.0 * std.f64.pow(2.0, (midi - 69.0) / 12.0)
+    let size: u64 = 262144
+    let first_second = segment(y, 0u64, 48000u64)
+    let hann = numbers.hanning(first_second.len())
+    let windowed: Vec<f64> = Vec.with_capacity(first_second.len())
+    for i in 0..first_second.len() {
+        windowed.push(first_second[i] * hann[i])
+    }
+    let plan = numbers.FftPlan.new(size)
+    let spectrum = plan.rfft(windowed.clone())
+    let magnitudes: Vec<f64> = Vec.with_capacity(spectrum.len())
+    for bin in spectrum.clone() {
+        magnitudes.push((bin.re * bin.re + bin.im * bin.im).sqrt())
+    }
+    let partials: Vec<f64> = []
+    for k in 1..9u64 {
+        let w = piano_partial(f0, k)
+        if w < 18000.0 {
+            let lo = trunc_u64(w * 0.98 * size.to_f64() / RATE)
+            let hi = trunc_u64(w * 1.02 * size.to_f64() / RATE)
+            let best: f64 = 0.0
+            for bin in lo..hi + 2u64 {
+                if bin < magnitudes.len() && magnitudes[bin] > best {
+                    best = magnitudes[bin]
+                }
+            }
+            partials.push(20.0 * (best + 0.000000001).log10())
+        } else {
+            partials.push(-120.0)
+        }
+    }
+    let z = piano_env_db(y.clone(), 0.02, 0.12)
+    let env_steps: Vec<f64> = [0.25, 0.5, 1.0, 2.0, 3.0]
+    let env: Vec<i64> = []
+    for t in env_steps {
+        env.push(round_int(piano_env_db(y, t, t + 0.1) - z))
+    }
+    let part: Vec<i64> = []
+    for value in partials.clone() {
+        part.push(round_int(value - partials[0]))
+    }
+    let fifth = segment(y, 0u64, 9600u64)
+    let fifth_hann = numbers.hanning(fifth.len())
+    let fifth_windowed: Vec<f64> = Vec.with_capacity(fifth.len())
+    for i in 0..fifth.len() {
+        fifth_windowed.push(fifth[i] * fifth_hann[i])
+    }
+    let fifth_power = power_padded(fifth_windowed.clone(), fifth.len(), false)
+    let fsize = fifth.len()
+    let weighted: f64 = 0.0
+    let plain: f64 = 0.0
+    for k in 0..fifth_power.len() {
+        weighted += bin_hz(k, fsize) * fifth_power[k]
+        plain += fifth_power[k]
+    }
+    PianoCompare {
+        env,
+        part,
+        cen: (weighted / plain).to_i64(),
+        lev: round_int(z),
+    }
+}

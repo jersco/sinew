@@ -1,0 +1,179 @@
+/// JSON values written exactly as Python's `json.dumps` wrote them (default separators
+/// `, ` and `: `, or `indent=1`), so the files and lines this package prints match the
+/// Python tools byte for byte. Floats use `numbers.json_number`, ints stay ints,
+/// non-ASCII text is escaped as `\uXXXX` with surrogate pairs past the BMP.
+namespace ears
+
+/// One JSON value. Object members keep their order, as a Python dict does.
+pub enum Json {
+    Null
+    Bool(bool)
+    Int(i64)
+    Float(f64)
+    Str(str)
+    Arr(Vec<Json>)
+    Obj(Vec<(str, Json)>)
+}
+
+/// An empty object builder's first step: no members yet.
+pub fn json_obj() -> Vec<(str, Json)> {
+    []
+}
+
+fn push_utf8(mut bytes: std.bytes.Bytes, cp: u32) {
+    if cp < 0x80u32 {
+        bytes.push_byte(cp.to_u8())
+    } else if cp < 0x800u32 {
+        bytes.push_byte((0xc0u32 | (cp >> 6)).to_u8())
+        bytes.push_byte((0x80u32 | (cp & 0x3fu32)).to_u8())
+    } else if cp < 0x10000u32 {
+        bytes.push_byte((0xe0u32 | (cp >> 12)).to_u8())
+        bytes.push_byte((0x80u32 | ((cp >> 6) & 0x3fu32)).to_u8())
+        bytes.push_byte((0x80u32 | (cp & 0x3fu32)).to_u8())
+    } else {
+        bytes.push_byte((0xf0u32 | (cp >> 18)).to_u8())
+        bytes.push_byte((0x80u32 | ((cp >> 12) & 0x3fu32)).to_u8())
+        bytes.push_byte((0x80u32 | ((cp >> 6) & 0x3fu32)).to_u8())
+        bytes.push_byte((0x80u32 | (cp & 0x3fu32)).to_u8())
+    }
+}
+
+fn hex4(mut bytes: std.bytes.Bytes, cp: u32) {
+    let digits = "0123456789abcdef"
+    for shift in [12u32, 8u32, 4u32, 0u32] {
+        let nibble = ((cp >> shift) & 15u32).to_u64()
+        bytes.push_byte(digits.byte(nibble))
+    }
+}
+
+/// The JSON spelling of a string, as `json.dumps` with `ensure_ascii` on.
+pub fn json_string(text: str) -> str {
+    let bytes = std.bytes.Bytes.with_capacity(text.len() + 2u64)
+    bytes.push_byte(34u8)
+    for ch in text.chars() {
+        let cp: u32 = ch
+        if cp == 34u32 {
+            bytes.push_str("\\\"")
+        } else if cp == 92u32 {
+            bytes.push_str("\\\\")
+        } else if cp == 10u32 {
+            bytes.push_str("\\n")
+        } else if cp == 13u32 {
+            bytes.push_str("\\r")
+        } else if cp == 9u32 {
+            bytes.push_str("\\t")
+        } else if cp == 8u32 {
+            bytes.push_str("\\b")
+        } else if cp == 12u32 {
+            bytes.push_str("\\f")
+        } else if cp < 32u32 {
+            bytes.push_str("\\u")
+            hex4(mut bytes, cp)
+        } else if cp < 127u32 {
+            push_utf8(mut bytes, cp)
+        } else if cp < 65536u32 {
+            bytes.push_str("\\u")
+            hex4(mut bytes, cp)
+        } else {
+            let rest = cp - 65536u32
+            bytes.push_str("\\u")
+            hex4(mut bytes, 55296u32 + (rest >> 10))
+            bytes.push_str("\\u")
+            hex4(mut bytes, 56320u32 + (rest & 1023u32))
+        }
+    }
+    bytes.push_byte(34u8)
+    bytes.to_str() ?? "\"\""
+}
+
+fn write_default(mut bytes: std.bytes.Bytes, value: Json) {
+    match value {
+        .Null => bytes.push_str("null"),
+        .Bool(b) => bytes.push_str(if b { "true" } else { "false" }),
+        .Int(i) => bytes.push_i64(i),
+        .Float(f) => bytes.push_str(numbers.json_number(f)),
+        .Str(s) => bytes.push_str(json_string(s.clone())),
+        .Arr(items) => {
+            bytes.push_byte(91u8)
+            let first = true
+            for item in items.clone() {
+                if !first { bytes.push_str(", ") }
+                first = false
+                write_default(mut bytes, item)
+            }
+            bytes.push_byte(93u8)
+        }
+        .Obj(members) => {
+            bytes.push_byte(123u8)
+            let first = true
+            for member in members.clone() {
+                if !first { bytes.push_str(", ") }
+                first = false
+                bytes.push_str(json_string(member.0.clone()))
+                bytes.push_str(": ")
+                write_default(mut bytes, member.1.clone())
+            }
+            bytes.push_byte(125u8)
+        }
+    }
+}
+
+/// `json.dumps(value)` in Python's default spelling.
+pub fn json_dumps(value: Json) -> str {
+    let bytes = std.bytes.Bytes.with_capacity(128u64)
+    write_default(mut bytes, value.clone())
+    bytes.to_str() ?? ""
+}
+
+fn write_indent(mut bytes: std.bytes.Bytes, value: Json, level: u64) {
+    match value {
+        .Arr(items) => {
+            if items.len() == 0 {
+                bytes.push_str("[]")
+            } else {
+                bytes.push_str("[\n")
+                let first = true
+                for item in items.clone() {
+                    if !first { bytes.push_str(",\n") }
+                    first = false
+                    bytes.push_str(" ".repeat(level + 1u64))
+                    write_indent(mut bytes, item, level + 1u64)
+                }
+                bytes.push_str("\n")
+                bytes.push_str(" ".repeat(level))
+                bytes.push_byte(93u8)
+            }
+        }
+        .Obj(members) => {
+            if members.len() == 0 {
+                bytes.push_str("{}")
+            } else {
+                bytes.push_str("{\n")
+                let first = true
+                for member in members.clone() {
+                    if !first { bytes.push_str(",\n") }
+                    first = false
+                    bytes.push_str(" ".repeat(level + 1u64))
+                    bytes.push_str(json_string(member.0.clone()))
+                    bytes.push_str(": ")
+                    write_indent(mut bytes, member.1.clone(), level + 1u64)
+                }
+                bytes.push_str("\n")
+                bytes.push_str(" ".repeat(level))
+                bytes.push_byte(125u8)
+            }
+        }
+        .Null => bytes.push_str("null"),
+        .Bool(b) => bytes.push_str(if b { "true" } else { "false" }),
+        .Int(i) => bytes.push_i64(i),
+        .Float(f) => bytes.push_str(numbers.json_number(f)),
+        .Str(s) => bytes.push_str(json_string(s.clone())),
+    }
+}
+
+/// `json.dumps(value, indent=1)` in Python's spelling: one extra space per nesting level.
+pub fn json_dumps_indent1(value: Json) -> str {
+    let bytes = std.bytes.Bytes.with_capacity(128u64)
+    write_indent(mut bytes, value.clone(), 0u64)
+    bytes.to_str() ?? ""
+}

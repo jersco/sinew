@@ -1,0 +1,405 @@
+/// `ears check calm` and `ears check found`: the calm set against its limits, and the
+/// found stage of the pack against its sources.
+namespace ears_cli
+
+fn min_max(values: Vec<f64>) -> (f64, f64) {
+    if values.len() == 0u64 { return (0.0, 0.0) }
+    (numbers.minimum(values.clone()), numbers.maximum(values.clone()))
+}
+
+/// `ears check calm`: soft blows, touches, and battle_calm against the manifest.
+pub fn cmd_check_calm(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    let snd = "sinew/assets/sounds"
+    let manifest = read_json_file("${snd}/manifest.json".clone())
+    match manifest {
+        .None => return 1,
+        .Some(root) => {
+            let sounds = j_sounds(root.clone())
+            let calm_count: u64 = 0
+            let calm_names: Vec<str> = []
+            for entry in sounds.clone() {
+                let calm_value = jfield(entry.clone(), "calm")
+                let is_calm = match calm_value {
+                    .Some(v) => v.kind == 1u8 && v.num > 0.5,
+                    .None => false,
+                }
+                if is_calm {
+                    calm_count += 1
+                    calm_names.push(jstr(entry.clone(), "name", ""))
+                }
+            }
+            out_line("manifest sounds ${sounds.len()} calm entries ${calm_count}")
+            out_line("== S1 soft blows (soft transform = soft_sketch: attack/cut/length/width/level -27 dBFS, 0.4 s RMS) ==")
+            let soft_names: Vec<str> = ["sword_clash_soft", "shield_block_soft", "armor_hit_soft", "sword_flesh_soft", "bone_break_soft", "bow_shot_soft", "arrow_hit_soft", "body_fall_soft"]
+            let ok_all = true
+            for name in soft_names {
+                let entry = sound_named(sounds, name)
+                match entry {
+                    .None => {
+                        err_line("ears: check calm: ${name} is not in the manifest")
+                        return 1
+                    }
+                    .Some(ent) => {
+                        let files = entry_files(ent.clone())
+                        let ys: Vec<ears.Sound> = []
+                        let wavs: Vec<str> = []
+                        for f in files.clone() {
+                            let path = "${snd}/${f}"
+                            wavs.push(path.clone())
+                            match load_song_sound(path.clone()) {
+                                .Some(s) => ys.push(s.clone()),
+                                .None => return 1,
+                            }
+                        }
+                        let r4: Vec<f64> = []
+                        let s26: Vec<f64> = []
+                        let pks: Vec<f64> = []
+                        let hl: Vec<f64> = []
+                        let cl: Vec<u64> = []
+                        let startmax: Vec<f64> = []
+                        let endmax: Vec<f64> = []
+                        for y in ys.clone() {
+                            r4.push(ears.rms4_db(y.clone()))
+                            let mono = ears.mono_of(y.clone())
+                            s26.push(ears.share_2_to_6k(mono.clone()))
+                            pks.push(peak_db_of(y.clone()))
+                            hl.push(ears.heard_len(mono.clone(), 40.0))
+                            cl.push(ears.calm_clicks(mono.clone()).0)
+                            let sm: f64 = 0.0
+                            if y.left.len() > 0u64 { sm = std.num.max<f64>(sm, y.left[0].abs()) }
+                            if y.right.len() > 0u64 { sm = std.num.max<f64>(sm, y.right[0].abs()) }
+                            startmax.push(sm)
+                            let em: f64 = 0.0
+                            if y.left.len() > 0u64 { em = std.num.max<f64>(em, y.left[y.left.len() - 1u64].abs()) }
+                            if y.right.len() > 0u64 { em = std.num.max<f64>(em, y.right[y.right.len() - 1u64].abs()) }
+                            endmax.push(em)
+                        }
+                        let summary = ears.pair_summary(ys.clone(), 0.6)
+                        let mn = summary.min
+                        let md = summary.med
+                        let mx = summary.max
+                        let lim_len = if name == "body_fall_soft" { 0.6 } else { 0.45 }
+                        let fail: Vec<str> = []
+                        for i in 0..ys.len() {
+                            if (r4[i] + 27.0).abs() > 0.5 { fail.push("f${i + 1u64} rms4 ${ears.fixed(r4[i], 2u64)}") }
+                            if s26[i] > 8.0 { fail.push("f${i + 1u64} 2-6k ${ears.fixed(s26[i], 1u64)}%") }
+                            if pks[i] > -8.0 { fail.push("f${i + 1u64} peak ${ears.fixed(pks[i], 1u64)}") }
+                            if hl[i] > lim_len { fail.push("f${i + 1u64} heard ${ears.fixed(hl[i], 2u64)}s") }
+                            if cl[i] > 0u64 { fail.push("f${i + 1u64} clicks ${cl[i]}") }
+                            if startmax[i] > 0.001 || endmax[i] > 0.001 {
+                                fail.push("f${i + 1u64} edge ${ears.fixed(startmax[i], 4u64)}/${ears.fixed(endmax[i], 4u64)}")
+                            }
+                        }
+                        if mn < 1.5 { fail.push("pairs min ${ears.fixed(mn, 2u64)}<1.5") }
+                        ok_all = ok_all && fail.len() == 0u64
+                        let (r4lo, r4hi) = min_max(r4.clone())
+                        let (pklo, pkhi) = min_max(pks.clone())
+                        let (slo, shi) = min_max(s26.clone())
+                        let (hlo, hhi) = min_max(hl.clone())
+                        let clicks_total: u64 = 0
+                        for c in cl.clone() {
+                            clicks_total += c
+                        }
+                        let suffix = if fail.len() > 0u64 {
+                            "  FAIL ${ears.py_list_str(fail.clone())}"
+                        } else {
+                            "  OK"
+                        }
+                        out_line("${ears.pad_right(name.clone(), 18u64)} len ${ears.fixed(jnum(ent.clone(), "length", 0.0), 3u64)}s soft-param []")
+                        out_line("   rms4 ${ears.fixed(r4lo, 2u64)}..${ears.fixed(r4hi, 2u64)} peak ${ears.fixed(pklo, 1u64)}..${ears.fixed(pkhi, 1u64)} dBFS  2-6k ${ears.fixed(slo, 1u64)}..${ears.fixed(shi, 1u64)}%  heard ${ears.fixed(hlo, 2u64)}..${ears.fixed(hhi, 2u64)}s  clicks ${clicks_total}  pair min/med/max ${ears.fixed(mn, 2u64)}/${ears.fixed(md, 2u64)}/${ears.fixed(mx, 2u64)}${suffix}")
+                    }
+                }
+            }
+            out_line("== S2 touches ==")
+            let touch_names: Vec<str> = ["touch_wood", "touch_stone", "touch_cloth", "touch_iron"]
+            for name in touch_names {
+                let entry = sound_named(sounds, name)
+                match entry {
+                    .None => {
+                        err_line("ears: check calm: ${name} is not in the manifest")
+                        return 1
+                    }
+                    .Some(ent) => {
+                        let files = entry_files(ent.clone())
+                        let ys: Vec<ears.Sound> = []
+                        let wavs: Vec<str> = []
+                        for f in files.clone() {
+                            let path = "${snd}/${f}"
+                            wavs.push(path.clone())
+                            match load_song_sound(path.clone()) {
+                                .Some(s) => ys.push(s.clone()),
+                                .None => return 1,
+                            }
+                        }
+                        let r4: Vec<f64> = []
+                        let s26v: Vec<f64> = []
+                        let pks: Vec<f64> = []
+                        let hl: Vec<f64> = []
+                        let hl20: Vec<f64> = []
+                        let cl: Vec<u64> = []
+                        let lens: Vec<f64> = []
+                        for y in ys.clone() {
+                            r4.push(ears.rms4_db(y.clone()))
+                            let mono = ears.mono_of(y.clone())
+                            s26v.push(ears.share_2_to_6k(mono.clone()))
+                            pks.push(peak_db_of(y.clone()))
+                            hl.push(ears.heard_len(mono.clone(), 40.0))
+                            hl20.push(ears.heard_len(mono.clone(), 20.0))
+                            cl.push(ears.calm_clicks(mono.clone()).0)
+                            lens.push(y.left.len().to_f64() / ears.RATE)
+                        }
+                        let summary = ears.pair_summary(ys.clone(), 0.6)
+                        let fail: Vec<str> = []
+                        for i in 0..ys.len() {
+                            // The Python counted the path string's length here, never the
+                            // file's, so this never fires; kept as written there.
+                            if wavs[i].len().to_f64() / ears.RATE > 0.25 { fail.push("f${i + 1u64} len") }
+                            if (r4[i] + 33.0).abs() > 0.5 { fail.push("f${i + 1u64} rms4 ${ears.fixed(r4[i], 2u64)}") }
+                            if s26v[i] > 8.0 { fail.push("f${i + 1u64} 2-6k ${ears.fixed(s26v[i], 1u64)}%") }
+                            if cl[i] > 0u64 { fail.push("f${i + 1u64} clicks ${cl[i]}") }
+                        }
+                        let (r4lo, r4hi) = min_max(r4.clone())
+                        let (pklo, pkhi) = min_max(pks.clone())
+                        let (slo, shi) = min_max(s26v.clone())
+                        let (_, hlmax) = min_max(hl.clone())
+                        let (_, hl20max) = min_max(hl20.clone())
+                        let (lenlo, _) = min_max(lens.clone())
+                        let clicks_total: u64 = 0
+                        for c in cl.clone() {
+                            clicks_total += c
+                        }
+                        let suffix = if fail.len() > 0u64 {
+                            "  FAIL ${ears.py_list_str(fail.clone())}"
+                        } else {
+                            "  OK"
+                        }
+                        out_line("${ears.pad_right(name.clone(), 12u64)} len ${ears.fixed(lenlo, 3u64)}s rms4 ${ears.fixed(r4lo, 2u64)}..${ears.fixed(r4hi, 2u64)} dBFS peak ${ears.fixed(pklo, 1u64)}..${ears.fixed(pkhi, 1u64)} dBFS 2-6k ${ears.fixed(slo, 1u64)}..${ears.fixed(shi, 1u64)}% heard40 ${ears.fixed(hlmax, 2u64)}s (-20dB ${ears.fixed(hl20max, 2u64)}s) clicks ${clicks_total} pair min/med/max ${ears.fixed(summary.min, 2u64)}/${ears.fixed(summary.med, 2u64)}/${ears.fixed(summary.max, 2u64)}${suffix}")
+                    }
+                }
+            }
+            out_line("== S3 battle_calm ==")
+            let wav_path = "${snd}/battle_calm.wav"
+            match load_song_sound(wav_path.clone()) {
+                .None => return 1,
+                .Some(y) => {
+                    let ml = ears.loop_measure(y.clone())
+                    let mono = ears.mono_of(y.clone())
+                    let over25 = ears.share_above(mono.clone(), 2500.0)
+                    let (sl0, spl0) = ears.seam_of(y.left.clone())
+                    let (sr0, spr0) = ears.seam_of(y.right.clone())
+                    let ogg = load_ffmpeg_stereo("${snd}/battle_calm.ogg".clone())
+                    match ogg {
+                        .None => {
+                            err_line("ears: check calm: ffmpeg cannot decode battle_calm.ogg")
+                            return 1
+                        }
+                        .Some(o) => {
+                            let (ol0, opl0) = ears.seam_of(o.left.clone())
+                            let (or0, opr0) = ears.seam_of(o.right.clone())
+                            let rep = rep_patch("sinew/foundry/patches/battle_calm.json", .None, 0.0)
+                            match rep {
+                                .None => return 1,
+                                .Some(r) => {
+                                    let peak_py = ears.f32_as_py(r.report.peak)
+                                    out_line("battle_calm len ${ears.fixed(y.left.len().to_f64() / ears.RATE, 3u64)}s ${ears.fixed(ears.f32_as_py(r.report.lufs), 2u64)} LUFS peak ${ears.fixed(peak_py, 3u64)} (${ears.fixed(20.0 * peak_py.log10(), 1u64)} dBFS) loudest50/median ${ears.fixed(ml.loudest_over_median, 2u64)} dB over2.5k ${ears.fixed(over25, 2u64)}% bands ${ears.py_list_float_rounded(rep_bands_floats(r.clone()), 2)} clicks ${r.report.clicks} viol ${ears.py_list_str(r.violations.clone())}")
+                                    out_line("   seam WAV L ${ears.fixed(sl0, 5u64)}/${ears.fixed(spl0, 5u64)}=${ears.fixed(sl0 / spl0, 2u64)} R ${ears.fixed(sr0, 5u64)}/${ears.fixed(spr0, 5u64)}=${ears.fixed(sr0 / spr0, 2u64)}; OGG L ${ears.fixed(ol0, 5u64)}/${ears.fixed(opl0, 5u64)}=${ears.fixed(ol0 / opl0, 2u64)} R ${ears.fixed(or0, 5u64)}/${ears.fixed(opr0, 5u64)}=${ears.fixed(or0 / opr0, 2u64)} frames ${o.left.len()} vs ${y.left.len()}")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let _ = ok_all
+            out_line("calm fields: ${ears.py_list_str(calm_names.clone())}")
+            0
+        }
+    }
+}
+
+struct WavParts {
+    fmt_rate: u64
+    data: Vec<u8>
+}
+
+fn wav_parts(bytes: [u8]) -> WavParts {
+    let parts = WavParts { fmt_rate: 0u64, data: [] }
+    let pos: u64 = 12
+    while pos + 8u64 <= bytes.len() {
+        let size = bytes[pos + 4u64].to_u64() | (bytes[pos + 5u64].to_u64() << 8) | (bytes[pos + 6u64].to_u64() << 16) | (bytes[pos + 7u64].to_u64() << 24)
+        let body = pos + 8u64
+        let is_fmt = bytes[pos] == 102u8 && bytes[pos + 1u64] == 109u8 && bytes[pos + 2u64] == 116u8 && bytes[pos + 3u64] == 32u8
+        let is_data = bytes[pos] == 100u8 && bytes[pos + 1u64] == 97u8 && bytes[pos + 2u64] == 116u8 && bytes[pos + 3u64] == 97u8
+        if is_fmt && body + 16u64 <= bytes.len() {
+            parts.fmt_rate = bytes[body + 4u64].to_u64() | (bytes[body + 5u64].to_u64() << 8) | (bytes[body + 6u64].to_u64() << 16) | (bytes[body + 7u64].to_u64() << 24)
+        }
+        if is_data {
+            let stop = std.num.min<u64>(body + size, bytes.len())
+            let data: Vec<u8> = []
+            for i in body..stop {
+                data.push(bytes[i])
+            }
+            parts.data = data
+        }
+        pos = body + size + (size & 1u64)
+        if size > bytes.len() { break }
+    }
+    parts
+}
+
+fn int16_channel(data: [u8], channel: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let frames = data.len() / 4u64
+    for i in 0..frames {
+        let at = i * 4u64 + channel * 2u64
+        let raw = data[at].to_u32() | (data[at + 1u64].to_u32() << 8)
+        let value: f64 = if raw >= 32768u32 { raw.to_f64() - 65536.0 } else { raw.to_f64() }
+        out.push(value)
+    }
+    out
+}
+
+fn py_bool_text(b: bool) -> str {
+    if b { "True" } else { "False" }
+}
+
+fn jvalue_text(v: foundry.JVal) -> str {
+    if v.kind == 3u8 { return v.text.clone() }
+    if v.kind == 2u8 { return ears.py_float(v.num) }
+    if v.kind == 1u8 { return py_bool_text(v.num > 0.5) }
+    "None"
+}
+
+/// `ears check found`: packed WAVs against their sources, manifest, and loop seams.
+pub fn cmd_check_found(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    let pack = read_json_file("sinew/foundry/pack.json")
+    match pack {
+        .None => return 1,
+        .Some(pack_root) => {
+            match read_json_file("sinew/assets/sounds/manifest.json") {
+                .None => return 1,
+                .Some(man_root) => {
+                    let by = j_sounds(man_root.clone())
+                    let allok = true
+                    let ns: u64 = 0
+                    let ni: u64 = 0
+                    for entry in j_sounds(pack_root.clone()).clone() {
+                        let found_value = jfield(entry.clone(), "found")
+                        let found_list: Vec<str> = []
+                        match found_value {
+                            .Some(fv) => {
+                                if fv.kind == 4u8 {
+                                    for item in fv.arr.clone() {
+                                        if item.kind == 3u8 {
+                                            found_list.push(item.text.clone())
+                                        }
+                                    }
+                                }
+                            }
+                            .None => {}
+                        }
+                        if found_list.len() == 0u64 { continue }
+                        ns += 1
+                        let name = jstr(entry.clone(), "name", "")
+                        let m_entry = sound_named(by, name)
+                        match m_entry {
+                            .None => {
+                                err_line("ears: check found: ${name} is not in the manifest")
+                                return 1
+                            }
+                            .Some(m) => {
+                                let is_loop = jbool(entry.clone(), "loop")
+                                let ok = jstr(m.clone(), "source", "") == jstr(entry.clone(), "source", "")
+                                    && jstr(m.clone(), "licence", "") == jstr(entry.clone(), "licence", "")
+                                    && jbool(m.clone(), "calm")
+                                    && jhas(m.clone(), "length")
+                                    && jhas(m.clone(), "loudness")
+                                    && jhas(m.clone(), "peak")
+                                if is_loop {
+                                    let lp = jfield(m.clone(), "loop_points")
+                                    let lp_ok = match lp {
+                                        .Some(v) => v.kind == 5u8 && jnum(v.clone(), "start", -1.0) == 0.0 && jnum(v.clone(), "end", -1.0) == 4.0,
+                                        .None => false,
+                                    }
+                                    ok = ok && lp_ok
+                                } else {
+                                    ok = ok && !jhas(m.clone(), "loop_points")
+                                }
+                                let rows: Vec<str> = []
+                                for k in 0..found_list.len() {
+                                    let out_name = if k == 0u64 { "${name}.wav".clone() } else { "${name}-${k}.wav".clone() }
+                                    let src_path = "sinew/foundry/${found_list[k]}"
+                                    let out_path = "sinew/assets/sounds/${out_name}"
+                                    let sb = std.sys.Fs.read(src_path.clone()) catch { e => {
+                                        err_line("ears: check found: cannot read ${src_path}: ${e}")
+                                        return 1
+                                    } }
+                                    let ob = std.sys.Fs.read(out_path.clone()) catch { e => {
+                                        err_line("ears: check found: cannot read ${out_path}: ${e}")
+                                        return 1
+                                    } }
+                                    let sparts = wav_parts(sb.clone())
+                                    let oparts = wav_parts(ob.clone())
+                                    let ident = sb.clone() == ob.clone()
+                                    let same_samples = sparts.data.clone() == oparts.data.clone()
+                                    let wav_frames = oparts.data.len() / 4u64
+                                    let ogg = load_ffmpeg_stereo(out_path.clone().replace(".wav", ".ogg"))
+                                    let ogg_frames: u64 = match ogg.clone() {
+                                        .Some(o) => o.left.len(),
+                                        .None => 0u64,
+                                    }
+                                    let ogg_len_ok = if is_loop { ogg_frames == wav_frames } else { true }
+                                    let ogg_ok = ogg.is_some()
+                                    let good = ident && same_samples && ogg_len_ok && ogg_ok
+                                    let note = ""
+                                    if is_loop {
+                                        match ogg.clone() {
+                                            .Some(o) => {
+                                                let wl = int16_channel(oparts.data.clone(), 0u64)
+                                                let wr = int16_channel(oparts.data.clone(), 1u64)
+                                                let (sl, pl) = ears.seam_of(wl.clone())
+                                                let (srw, prw) = ears.seam_of(wr.clone())
+                                                let (ol, opl) = ears.seam_of(o.left.clone())
+                                                let (orr, opr) = ears.seam_of(o.right.clone())
+                                                let lok = sl <= pl && srw <= prw && ol <= opl + 0.000001 && orr <= opr + 0.000001 && wav_frames == 192000u64 && ogg_frames == 192000u64
+                                                good = good && lok
+                                                note = "  seam WAV L/R ${ears.fixed(sl, 5u64)}/${ears.fixed(srw, 5u64)} vs p99 ${ears.fixed(pl, 5u64)}/${ears.fixed(prw, 5u64)}; OGG L/R ${ears.fixed(ol, 5u64)}/${ears.fixed(orr, 5u64)} vs p99 ${ears.fixed(opl, 5u64)}/${ears.fixed(opr, 5u64)}".clone()
+                                            }
+                                            .None => {}
+                                        }
+                                    }
+                                    ok = ok && good
+                                    if !good { allok = false }
+                                    ni += 1
+                                    rows.push("    ${out_name}: byte-identical ${py_bool_text(ident)} samples-equal ${py_bool_text(same_samples)} frames WAV ${wav_frames} OGG ${ogg_frames} (${ears.fixed(wav_frames.to_f64() / ears.RATE, 3u64)} s)${note}")
+                                }
+                                let calm_text = match jfield(m.clone(), "calm") {
+                                    .Some(v) => jvalue_text(v.clone()),
+                                    .None => "None",
+                                }
+                                let length_text = match jfield(m.clone(), "length") {
+                                    .Some(v) => jvalue_text(v.clone()),
+                                    .None => "None",
+                                }
+                                let loudness_text = match jfield(m.clone(), "loudness") {
+                                    .Some(v) => jvalue_text(v.clone()),
+                                    .None => "None",
+                                }
+                                let peak_text = match jfield(m.clone(), "peak") {
+                                    .Some(v) => jvalue_text(v.clone()),
+                                    .None => "None",
+                                }
+                                let loop_text = if is_loop { "loop 4.0" } else { "" }
+                                out_line("${name}: manifest length ${length_text} loudness ${loudness_text} peak ${peak_text} source '${jstr(m.clone(), "source", "")}' licence '${jstr(m.clone(), "licence", "")}' calm ${calm_text} ${loop_text} -> ${if ok { "ok" } else { "BAD" }}")
+                                for row in rows.clone() {
+                                    out_line(row.clone())
+                                }
+                            }
+                        }
+                    }
+                    out_line("found sounds ${ns}, files ${ni}, all byte-identical; loop OGG frame-equal and seam ok: ${py_bool_text(allok)}")
+                    if allok { 0 } else { 1 }
+                }
+            }
+        }
+    }
+}

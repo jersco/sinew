@@ -1,0 +1,410 @@
+/// ears: what can be counted in a sound, measured the way the Python tools measured it.
+///   ears measure CLIP... [--notes notes.json]        (the JSON line per clip)
+///   ears like REAL.wav [OURS.wav] [--midi N]        like --pitches
+///   ears place FILE...   ears hit_shape FILE...
+///   ears piano_attack OUR_SINGLES.wav   ears piano_compare [OUR_SINGLES.wav]
+///   ears held_compare INSTRUMENT [--ours F] [--notes F] [--midis ..] [--json]
+///   ears pairdiff [SOUND...]   ears place_check [PLACE...]
+///   ears eval_places [--save-baseline] [--no-render] [PLACE...]
+///   ears check calm|fight|found|gore|hit_var|last5|new_sounds|siege|siege_var|wolf|loop [...]
+/// Sounds are read two ways, as the Python read them: through ffmpeg at 48 kHz stereo
+/// for the measure-family tools, and as plain WAV samples for the song-load tools.
+namespace ears_cli
+
+/// Every command this program knows.
+pub fn usage() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("usage: ears <command> [arguments]")
+    std.sys.Stdio.eprintln("  measure CLIP... [--notes notes.json]")
+    std.sys.Stdio.eprintln("  like REAL.wav [OURS.wav] [--midi N] | like --pitches")
+    std.sys.Stdio.eprintln("  place FILE...")
+    std.sys.Stdio.eprintln("  hit_shape FILE...")
+    std.sys.Stdio.eprintln("  piano_attack OUR_SINGLES.wav")
+    std.sys.Stdio.eprintln("  piano_compare [OUR_SINGLES.wav]")
+    std.sys.Stdio.eprintln("  held_compare INSTRUMENT [--ours FILE] [--notes FILE] [--midis 48,60,72] [--json]")
+    std.sys.Stdio.eprintln("  pairdiff [SOUND...]")
+    std.sys.Stdio.eprintln("  place_check [PLACE...]")
+    std.sys.Stdio.eprintln("  eval_places [--save-baseline] [--no-render] [PLACE...]")
+    std.sys.Stdio.eprintln("  check calm|fight|found|gore|hit_var|last5|new_sounds|siege|siege_var|wolf|loop [arguments]")
+}
+
+/// One line of stdout.
+pub fn out_line(text: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(text.clone()) catch { std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("ears: cannot write output") }
+    std.sys.Stdio.write_out("\n") catch { std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("ears: cannot write output") }
+}
+
+/// One line of stderr.
+pub fn err_line(text: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(text.clone())
+}
+
+/// The last path element, as Python's `os.path.basename` writes it for a file path.
+pub fn base_name(path: str) -> str {
+    let last: i64 = -1i64
+    for i in 0..path.len() {
+        if path.byte(i) == 47u8 { last = i.to_i64() }
+    }
+    if last < 0i64 { return path.clone() }
+    path[(last.to_u64() + 1u64)..path.len()].clone()
+}
+
+/// The first `count` characters of a string (Python's `s[:count]`).
+pub fn take_chars(text: str, count: u64) -> str {
+    let bytes = std.bytes.Bytes.with_capacity(text.len())
+    let taken: u64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c < 128u8 || (c & 0xc0u8) != 0x80u8 {
+            if taken >= count { break }
+            taken += 1
+        }
+        bytes.push_byte(c)
+    }
+    bytes.to_str() ?? ""
+}
+
+/// Sorted names in a folder with the given prefix and suffix (a missing folder reads
+/// as empty, as the held and gore listings need).
+pub fn sorted_entries(dir: str, prefix: str, suffix: str) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    let entries = std.sys.Fs.list(dir.clone()) catch { std.sys.IoError { kind, path } => return names }
+    for entry in entries.clone() {
+        if entry.name.starts_with(prefix) && entry.name.ends_with(suffix) {
+            names.push(entry.name.clone())
+        }
+    }
+    names.sort()
+    names
+}
+
+/// Runs ffmpeg and captures its exact stdout bytes, as the Python `subprocess.run` did.
+pub fn run_ffmpeg(args: Vec<str>) -> Option<std.sys.BytesOutput> needs { std.sys.Process } {
+    let cmd = std.sys.command("ffmpeg")
+    for a in args.clone() {
+        std.sys.arg(mut cmd, a.clone())
+    }
+    let got = std.sys.run_bytes(cmd, std.sys.MAX_CAPTURE_BYTES) catch { std.sys.IoError { kind, path } => return .None }
+    .Some(got)
+}
+
+/// Decodes a sound file to stereo f32 samples at 48 kHz through ffmpeg
+/// (`measure.load`); none when ffmpeg cannot read the file.
+pub fn load_ffmpeg_stereo(path: str) -> Option<ears.Sound> needs { std.sys.Process } {
+    let args: Vec<str> = ["-v", "error", "-i", path.clone(), "-f", "f32le", "-ac", "2", "-ar", "48000", "-"]
+    let got = run_ffmpeg(args)
+    match got {
+        .Some(out) => {
+            if !(out.status is .Code(0)) { return .None }
+            let samples = numbers.f32_samples_from_bytes(out.stdout.clone())
+            let frames = samples.len() / 2u64
+            let left: Vec<f64> = Vec.with_capacity(frames)
+            let right: Vec<f64> = Vec.with_capacity(frames)
+            for i in 0..frames {
+                left.push(samples[2u64 * i])
+                right.push(samples[2u64 * i + 1u64])
+            }
+            .Some(ears.Sound { left, right })
+        }
+        .None => .None,
+    }
+}
+
+/// Decodes a sound file to mono f64 samples at 48 kHz through ffmpeg
+/// (`held_compare.load_mono`).
+pub fn load_ffmpeg_mono(path: str) -> Option<Vec<f64>> needs { std.sys.Process } {
+    let args: Vec<str> = ["-v", "error", "-i", path.clone(), "-f", "f32le", "-ac", "1", "-ar", "48000", "-"]
+    let got = run_ffmpeg(args)
+    match got {
+        .Some(out) => {
+            if !(out.status is .Code(0)) { return .None }
+            .Some(numbers.f32_samples_from_bytes(out.stdout.clone()))
+        }
+        .None => .None,
+    }
+}
+
+/// Reads a WAV file the way `compose/song.load` did: PCM samples scaled, rate ignored.
+/// Prints the reason and returns none when the file cannot be read that way.
+pub fn load_song_sound(path: str) -> Option<ears.Sound> needs { std.sys.Fs, std.sys.Stdio } {
+    let bytes = std.sys.Fs.read(path.clone()) catch { e => {
+        err_line("ears: cannot read ${path}: ${e}")
+        return .None
+    } }
+    let channels = numbers.wav_load(bytes.clone()) catch { numbers.WavError.Fail { text } => {
+        err_line("ears: ${path}: ${text}")
+        return .None
+    } }
+    .Some(ears.sound_of_channels(channels.clone()))
+}
+
+/// The mono mean of a WAV file read the song way.
+pub fn load_song_mono(path: str) -> Option<Vec<f64>> needs { std.sys.Fs, std.sys.Stdio } {
+    match load_song_sound(path.clone()) {
+        .Some(sound) => .Some(ears.mono_of(sound.clone())),
+        .None => .None,
+    }
+}
+
+fn find_from(text: str, needle: str, from: u64) -> Option<u64> {
+    if needle.len() == 0u64 { return .Some(from) }
+    var_at(text, needle, from)
+}
+
+fn var_at(text: str, needle: str, from: u64) -> Option<u64> {
+    let start: u64 = from
+    while start + needle.len() <= text.len() {
+        let ok = true
+        for j in 0..needle.len() {
+            if text.byte(start + j) != needle.byte(j) { ok = false }
+        }
+        if ok { return .Some(start) }
+        start += 1
+    }
+    .None
+}
+
+fn parse_summary_value(summary: str, key: str) -> Option<f64> {
+    let needle = "${key}:"
+    let at = find_from(summary.clone(), needle.clone(), 0u64)
+    match at {
+        .None => .None,
+        .Some(pos) => {
+            let i = pos + needle.len()
+            while i < summary.len() {
+                let c = summary.byte(i)
+                if c == 32u8 || c == 9u8 { i += 1 } else { break }
+            }
+            let begin = i
+            while i < summary.len() {
+                let c = summary.byte(i)
+                if (c >= 48u8 && c <= 57u8) || c == 45u8 || c == 46u8 { i += 1 } else { break }
+            }
+            if i <= begin { return .None }
+            (try std.num.parse_f64(summary[begin..i].clone())).ok()
+        }
+    }
+}
+
+/// Integrated loudness, loudness range and true peak from ffmpeg's ebur128 summary
+/// (`measure.loudness`); missing values read as none (JSON null).
+pub fn ebu_loudness(path: str) -> ears.EbuLoudness needs { std.sys.Process } {
+    let empty = ears.EbuLoudness { i_lufs: .None, range_lu: .None, true_peak_db: .None }
+    let cmd = std.sys.command("ffmpeg")
+    let args: Vec<str> = ["-hide_banner", "-nostats", "-i", path.clone(), "-af", "ebur128=peak=true", "-f", "null", "-"]
+    for a in args {
+        std.sys.arg(mut cmd, a.clone())
+    }
+    let got = (try std.sys.Process.run_status(cmd)).ok()
+    match got {
+        .None => empty,
+        .Some(out) => {
+            let parts = out.stderr.split("Summary:")
+            if parts.len() == 0u64 { return empty }
+            let summary = parts[parts.len() - 1u64].clone()
+            ears.EbuLoudness {
+                i_lufs: parse_summary_value(summary.clone(), "I"),
+                range_lu: parse_summary_value(summary.clone(), "LRA"),
+                true_peak_db: parse_summary_value(summary.clone(), "Peak"),
+            }
+        }
+    }
+}
+
+struct NoteToken {
+    value: f64
+    json: ears.Json
+}
+
+fn token_json(text: str, value: f64) -> ears.Json {
+    let is_int = !text.contains(".") && !text.contains("e") && !text.contains("E")
+    if is_int {
+        match (try std.num.parse_i64(text.clone())).ok() {
+            .Some(v) => ears.Json.Int(v),
+            .None => ears.Json.Int(value.to_i64()),
+        }
+    } else {
+        ears.Json.Float(value)
+    }
+}
+
+/// Parses a notes file (rows of four numbers) keeping how Python's JSON spelled each
+/// number, so the measure line's off-pitch list prints ints as ints.
+pub fn parse_notes_file(path: str) -> Option<Vec<ears.NoteIn>> needs { std.sys.Fs, std.sys.Stdio } {
+    let bytes = std.sys.Fs.read(path.clone()) catch { e => {
+        err_line("ears: cannot read ${path}: ${e}")
+        return .None
+    } }
+    let text = str.from_utf8(bytes.clone()) catch { std.Malformed { at } => {
+        err_line("ears: ${path}: notes file is not text")
+        return .None
+    } }
+    let tokens: Vec<NoteToken> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        let starts_number = (c >= 48u8 && c <= 57u8) || (c == 45u8 && i + 1u64 < text.len() && text.byte(i + 1u64) >= 48u8 && text.byte(i + 1u64) <= 57u8)
+        if starts_number {
+            let begin = i
+            while i < text.len() {
+                let d = text.byte(i)
+                let part = (d >= 48u8 && d <= 57u8) || d == 46u8 || d == 101u8 || d == 69u8 || d == 43u8 || d == 45u8
+                if part { i += 1 } else { break }
+            }
+            let token = text[begin..i].clone()
+            let value = (try std.num.parse_f64(token.clone())).ok()
+            match value {
+                .Some(v) => tokens.push(NoteToken { value: v, json: token_json(token.clone(), v) }),
+                .None => {
+                    err_line("ears: ${path}: bad number in notes file")
+                    return .None
+                }
+            }
+        } else {
+            i += 1
+        }
+    }
+    if tokens.len() % 4u64 != 0u64 {
+        err_line("ears: ${path}: notes must come in fours (start, length, midi, velocity)")
+        return .None
+    }
+    let out: Vec<ears.NoteIn> = []
+    let at: u64 = 0
+    while at < tokens.len() {
+        out.push(ears.NoteIn {
+            start: tokens[at].value,
+            len: tokens[at + 1u64].value,
+            midi: tokens[at + 2u64].value,
+            vel: tokens[at + 3u64].value,
+            start_json: tokens[at].json.clone(),
+            midi_json: tokens[at + 2u64].json.clone(),
+            vel_json: tokens[at + 3u64].json.clone(),
+        })
+        at += 4u64
+    }
+    .Some(out)
+}
+
+/// `ears measure CLIP... [--notes notes.json]`: one JSON line per clip.
+pub fn cmd_measure(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process } {
+    let files: Vec<str> = []
+    let notes: Vec<ears.NoteIn> = []
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "--notes" {
+            if i + 1u64 >= args.len() {
+                err_line("ears: measure: --notes needs a file")
+                return 2
+            }
+            match parse_notes_file(args[i + 1u64].clone()) {
+                .Some(found) => notes = found,
+                .None => return 1,
+            }
+            i += 2u64
+        } else if a.starts_with("--") {
+            i += 1u64
+        } else {
+            files.push(a.clone())
+            i += 1u64
+        }
+    }
+    for file in files.clone() {
+        let sound = load_ffmpeg_stereo(file.clone())
+        match sound {
+            .Some(s) => {
+                let loud = ebu_loudness(file.clone())
+                out_line(ears.measure_line(file.clone(), s.clone(), loud, notes.clone()))
+            }
+            .None => {
+                err_line("ears: measure: ffmpeg cannot decode ${file}")
+                return 1
+            }
+        }
+    }
+    0
+}
+
+fn place_dict_text(pm: ears.PlaceMeasure) -> str {
+    "{'bands': ${ears.py_list_int(pm.bands.clone())}, 'loud': ${ears.py_list_int(pm.loud.clone())}, 'events': ${ears.py_list_float(pm.events.clone())}, 'move': ${ears.py_list_int(pm.movement.clone())}, 'tone': ${ears.py_float(pm.tone)}}"
+}
+
+/// `ears place FILE...`: what each bed of sound is made of.
+pub fn cmd_place(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let cuts = ears.place_cuts()
+    let cut_parts: Vec<str> = []
+    for cut in cuts.clone() {
+        cut_parts.push("(${cut.0.to_i64()}, ${cut.1.to_i64()})")
+    }
+    out_line("bands Hz [${std.text.join(cut_parts, ", ")}]")
+    for file in args.slice(1u64, args.len()).clone() {
+        let mono = load_song_mono(file.clone())
+        match mono {
+            .Some(m) => {
+                let pm = ears.place_measure(m.clone())
+                out_line("${ears.pad_right(base_name(file.clone()), 26u64)} ${place_dict_text(pm.clone())}")
+            }
+            .None => return 1,
+        }
+    }
+    0
+}
+
+/// `ears hit_shape FILE...`: envelope, bands per time zone, peak time.
+pub fn cmd_hit_shape(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    for file in args.slice(1u64, args.len()).clone() {
+        let mono = load_song_mono(file.clone())
+        match mono {
+            .Some(m) => {
+                let shape = ears.hit_shape(m.clone())
+                let name = take_chars(base_name(file.clone()), 40u64)
+                out_line("${name} ${ears.fixed(m.len().to_f64() / ears.RATE, 2u64)}s peak ${shape.peak_block * 20u64}ms")
+                let from = if shape.peak_block >= 3u64 { shape.peak_block - 3u64 } else { 0u64 }
+                let to = shape.peak_block + 27u64
+                if to > shape.envelope.len() { to = shape.envelope.len() }
+                let env_parts: Vec<str> = []
+                for i in from..to {
+                    env_parts.push(ears.fixed(shape.envelope[i], 0u64))
+                }
+                out_line("  env ${std.text.join(env_parts, " ")}")
+                let band_rows: Vec<str> = []
+                for row in shape.bands.clone() {
+                    let ints: Vec<i64> = []
+                    for value in row.clone() {
+                        ints.push(ears.round_int(value))
+                    }
+                    band_rows.push(ears.py_list_int(ints.clone()))
+                }
+                out_line("  bands [${std.text.join(band_rows, ", ")}]")
+            }
+            .None => return 1,
+        }
+    }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process } {
+    let args = std.os.args()
+    if args.len() == 0u64 {
+        usage()
+        return 2
+    }
+    let command = args[0].clone()
+    if command == "help" || command == "--help" || command == "-h" {
+        usage()
+        return 0
+    }
+    if command == "measure" { return cmd_measure(args.clone()) }
+    if command == "place" { return cmd_place(args.clone()) }
+    if command == "hit_shape" { return cmd_hit_shape(args.clone()) }
+    if command == "like" { return cmd_like(args.clone()) }
+    if command == "piano_attack" { return cmd_piano_attack(args.clone()) }
+    if command == "piano_compare" { return cmd_piano_compare(args.clone()) }
+    if command == "held_compare" { return cmd_held_compare(args.clone()) }
+    if command == "pairdiff" { return cmd_pairdiff(args.clone()) }
+    if command == "place_check" { return cmd_place_check(args.clone()) }
+    if command == "eval_places" { return cmd_eval_places(args.clone()) }
+    if command == "check" { return cmd_check(args.clone()) }
+    err_line("ears: unknown command \"${command}\"")
+    usage()
+    2
+}

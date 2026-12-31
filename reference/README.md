@@ -12,7 +12,7 @@ Sinew ships no samples. These recordings teach the numbers and are never copied 
 - Not found under a free licence: waterphone, hurdy-gurdy, shawm, lute, taiko. Nearest kin: wine glasses, bowed psaltery, bowed
   vibraphone and ocean drum; bassoon and reeds of the organ; strumstick, harpsichord and folk harp; concert bass drum and tom.
 
-`python3 reference/like.py REAL.wav OURS.wav [--midi N]` tells how a note starts, sounds and dies, and gives one number, `far`:
+`ears like REAL.wav OURS.wav [--midi N]` tells how a note starts, sounds and dies, and gives one number, `far`:
 the mean difference in dB over 8 bands and 5 windows of time. Checked against the owner's ears: the piano A4 they called plinky
 is 9.3 from the real one, the one they liked better 7.3, a flute 13.2. **Aim under 6 for every instrument at low, middle and
 high, soft and loud, against the nearest real note, and always look at `rise_ms`: a rise that is too quick is what sounded

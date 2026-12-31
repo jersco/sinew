@@ -1,0 +1,392 @@
+/// Sounds held as f64 channels at 48 kHz, and the framing and spectrum sums every measure
+/// shares: Hann-windowed frames summed into one power spectrum, band sums over the bins,
+/// centred smoothing envelopes, and the click scan. Sums run in sample order throughout.
+namespace ears
+
+/// The sample rate every measure counts in (the Python tools' `R`).
+pub const RATE: f64 = 48000.0
+
+/// A sound as two f64 channels. A mono sound held here has its channel in both slots.
+pub struct Sound {
+    pub left: Vec<f64>
+    pub right: Vec<f64>
+}
+
+/// Frames in the sound (the left channel's length; the right matches, or is empty).
+pub fn frames_of(sound: Sound) -> u64 {
+    sound.left.len()
+}
+
+/// The mean of the two channels, sample by sample. A missing channel reads as the other.
+pub fn mono_of(sound: Sound) -> Vec<f64> {
+    let n = sound.left.len()
+    if sound.right.len() != n {
+        if n > 0u64 { return sound.left.clone() }
+        return sound.right.clone()
+    }
+    let out: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        out.push((sound.left[i] + sound.right[i]) / 2.0)
+    }
+    out
+}
+
+/// The mean across every channel of a loaded file, in channel order.
+pub fn mono_of_channels(channels: Vec<Vec<f64>>) -> Vec<f64> {
+    if channels.len() == 0u64 { return [] }
+    let n = channels[0].len()
+    let out: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let total: f64 = 0.0
+        for ci in 0..channels.len() {
+            if i < channels[ci].len() {
+                total += channels[ci][i]
+            }
+        }
+        out.push(total / channels.len().to_f64())
+    }
+    out
+}
+
+/// A sound from loaded channels: one channel duplicated into both slots, two kept as they
+/// are, more folded to their mean, so stereo measures always see a pair.
+pub fn sound_of_channels(channels: Vec<Vec<f64>>) -> Sound {
+    if channels.len() == 0u64 { return Sound { left: [], right: [] } }
+    if channels.len() == 1u64 {
+        return Sound { left: channels[0].clone(), right: channels[0].clone() }
+    }
+    if channels.len() == 2u64 {
+        return Sound { left: channels[0].clone(), right: channels[1].clone() }
+    }
+    let mono = mono_of_channels(channels.clone())
+    Sound { left: mono.clone(), right: mono }
+}
+
+/// `int(seconds * R)` as the Python tools write it (truncation towards zero).
+pub fn samples_at(seconds: f64) -> u64 {
+    trunc_u64(seconds * RATE)
+}
+
+/// A float cut to a whole count, as Python's `int()` does for the values used here.
+pub fn trunc_u64(value: f64) -> u64 {
+    if value <= 0.0 { return 0u64 }
+    if value >= 18446744073709551616.0 { return 18446744073709551615u64 }
+    value.to_u64()
+}
+
+/// The sum of the values in order.
+pub fn sum_of(values: [f64]) -> f64 {
+    numbers.sum_values(values)
+}
+
+/// The largest value, or 0 for an empty slice.
+pub fn max_of(values: [f64]) -> f64 {
+    numbers.maximum(values)
+}
+
+/// The largest absolute value in the slice, or 0 when empty.
+pub fn peak_abs_of(values: [f64]) -> f64 {
+    let peak: f64 = 0.0
+    for value in values {
+        if value.abs() > peak { peak = value.abs() }
+    }
+    peak
+}
+
+/// The largest absolute sample over both channels of a sound.
+pub fn peak_of(sound: Sound) -> f64 {
+    std.num.max<f64>(peak_abs_of(sound.left.clone()), peak_abs_of(sound.right.clone()))
+}
+
+/// The first index holding the largest value (numpy's `argmax`).
+pub fn argmax_of(values: [f64]) -> u64 {
+    if values.len() == 0u64 { return 0u64 }
+    let best: u64 = 0
+    let best_value: f64 = values[0]
+    for i in 1..values.len() {
+        if values[i] > best_value {
+            best = i
+            best_value = values[i]
+        }
+    }
+    best
+}
+
+/// The first index where a value exceeds `limit`, or the slice length when none does
+/// (numpy's `argmax` of a comparison that never fires is 0; callers that care check first).
+pub fn first_above(values: [f64], limit: f64) -> u64 {
+    for i in 0..values.len() {
+        if values[i] > limit { return i }
+    }
+    values.len()
+}
+
+/// Samples `start..end` of `x`, clamped to the slice (Python slicing).
+pub fn segment(x: [f64], start: u64, end: u64) -> Vec<f64> {
+    if start >= x.len() || end <= start { return [] }
+    let stop = if end < x.len() { end } else { x.len() }
+    let out: Vec<f64> = Vec.with_capacity(stop - start)
+    for i in start..stop {
+        out.push(x[i])
+    }
+    out
+}
+
+/// One framed window of `x` at `start`, Hann-windowed when asked, zero padded past the end
+/// (the Python `frames()` helper pads a too-short signal up to one frame).
+pub fn window_at(x: [f64], start: u64, size: u64, hann: Vec<f64>) -> Vec<f64> {
+    let out: Vec<f64> = Vec.with_capacity(size)
+    if hann.len() == 0u64 {
+        for i in 0..size {
+            out.push(if start + i < x.len() { x[start + i] } else { 0.0 })
+        }
+    } else {
+        for i in 0..size {
+            let value: f64 = if start + i < x.len() { x[start + i] } else { 0.0 }
+            out.push(value * hann[i])
+        }
+    }
+    out
+}
+
+/// Frame starts for `size`/`hop` framing: one padded frame when the signal is shorter.
+pub fn frame_starts(count: u64, size: u64, hop: u64) -> Vec<u64> {
+    let starts: Vec<u64> = []
+    if count < size {
+        starts.push(0u64)
+        return starts
+    }
+    let start: u64 = 0
+    while start + size <= count {
+        starts.push(start)
+        start += hop
+        if hop == 0u64 { break }
+    }
+    starts
+}
+
+/// |rfft| of `x` windowed by a Hann window of its own length, zero padded or cut to `fft_size`.
+pub fn magnitude_padded(x: [f64], fft_size: u64, windowed: bool) -> Vec<f64> {
+    let plan = numbers.FftPlan.new(fft_size)
+    let data: Vec<f64> = if windowed {
+        let hann = numbers.hanning(x.len())
+        let out: Vec<f64> = Vec.with_capacity(x.len())
+        for i in 0..x.len() {
+            out.push(x[i] * hann[i])
+        }
+        out
+    } else {
+        x.to_vec()
+    }
+    let spectrum = plan.rfft(data)
+    let out: Vec<f64> = Vec.with_capacity(spectrum.len())
+    for bin in spectrum.clone() {
+        out.push((bin.re * bin.re + bin.im * bin.im).sqrt())
+    }
+    out
+}
+
+/// Power per bin of `x` itself (no window unless asked), zero padded or cut to `fft_size`.
+pub fn power_padded(x: [f64], fft_size: u64, windowed: bool) -> Vec<f64> {
+    let magnitudes = magnitude_padded(x, fft_size, windowed)
+    let out: Vec<f64> = Vec.with_capacity(magnitudes.len())
+    for value in magnitudes.clone() {
+        out.push(value * value)
+    }
+    out
+}
+
+/// Power per bin summed over Hann-windowed frames of `size` hopped by `hop`, each transform
+/// of length `fft_size` (the framing `measure.py`'s centroid and bands use).
+pub fn power_sum_frames(x: [f64], size: u64, hop: u64, fft_size: u64, windowed: bool) -> Vec<f64> {
+    let plan = numbers.FftPlan.new(fft_size)
+    let bins = fft_size / 2u64 + 1u64
+    let acc: Vec<f64> = Vec.filled(bins, 0.0)
+    let hann = if windowed { numbers.hanning(size) } else { Vec.new() }
+    for start in frame_starts(x.len(), size, hop).clone() {
+        let frame = window_at(x, start, size, hann)
+        let spectrum = plan.rfft(frame)
+        for k in 0..bins {
+            if k < spectrum.len() {
+                let bin = spectrum[k]
+                acc[k] += bin.re * bin.re + bin.im * bin.im
+            }
+        }
+    }
+    acc
+}
+
+/// Power per bin for every frame (kept apart: the place measure needs each frame's bands).
+pub fn power_frames(x: [f64], size: u64, hop: u64, fft_size: u64, windowed: bool) -> Vec<Vec<f64>> {
+    let plan = numbers.FftPlan.new(fft_size)
+    let hann = if windowed { numbers.hanning(size) } else { Vec.new() }
+    let out: Vec<Vec<f64>> = []
+    for start in frame_starts(x.len(), size, hop).clone() {
+        let frame = window_at(x, start, size, hann)
+        let spectrum = plan.rfft(frame)
+        let row: Vec<f64> = Vec.with_capacity(spectrum.len())
+        for bin in spectrum.clone() {
+            row.push(bin.re * bin.re + bin.im * bin.im)
+        }
+        out.push(row)
+    }
+    out
+}
+
+/// Magnitude per bin for every frame (the onset detector's log spectrum starts here).
+pub fn magnitude_frames(x: [f64], size: u64, hop: u64, fft_size: u64, windowed: bool) -> Vec<Vec<f64>> {
+    let plan = numbers.FftPlan.new(fft_size)
+    let hann = if windowed { numbers.hanning(size) } else { Vec.new() }
+    let out: Vec<Vec<f64>> = []
+    for start in frame_starts(x.len(), size, hop).clone() {
+        let frame = window_at(x, start, size, hann)
+        let spectrum = plan.rfft(frame)
+        let row: Vec<f64> = Vec.with_capacity(spectrum.len())
+        for bin in spectrum.clone() {
+            row.push((bin.re * bin.re + bin.im * bin.im).sqrt())
+        }
+        out.push(row)
+    }
+    out
+}
+
+/// The frequency of bin `k` in a transform of `fft_size`, as numpy's `rfftfreq` writes
+/// it: the bin index times `1 / (n * d)`, so a bin landing on a band edge rounds the
+/// same way numpy's does (dividing instead would put it on the other side).
+pub fn bin_hz(k: u64, fft_size: u64) -> f64 {
+    k.to_f64() * (1.0 / (fft_size.to_f64() * (1.0 / RATE)))
+}
+
+/// Bin frequencies 0, spacing, ... as numpy's `rfftfreq` writes them.
+pub fn freq_bins(count: u64, spacing: f64) -> Vec<f64> {
+    let val = 1.0 / (count.to_f64() * spacing)
+    let out: Vec<f64> = Vec.with_capacity(count / 2u64 + 1u64)
+    for k in 0..count / 2u64 + 1u64 {
+        out.push(k.to_f64() * val)
+    }
+    out
+}
+
+/// Power summed over a run of bins: `lo <= hz < hi`, with `lo_strict` making the low end
+/// `lo < hz` instead and `hi_inclusive` making the high end `hz <= hi`.
+pub fn band_sum(power: [f64], fft_size: u64, lo: f64, hi: f64, lo_strict: bool, hi_inclusive: bool) -> f64 {
+    let total: f64 = 0.0
+    for k in 0..power.len() {
+        let hz = bin_hz(k, fft_size)
+        let above_lo = if lo_strict { hz > lo } else { hz >= lo }
+        let below_hi = if hi_inclusive { hz <= hi } else { hz < hi }
+        if above_lo && below_hi {
+            total += power[k]
+        }
+    }
+    total
+}
+
+/// Power summed over `lo <= hz < hi`.
+pub fn band_sum_half_open(power: [f64], fft_size: u64, lo: f64, hi: f64) -> f64 {
+    band_sum(power, fft_size, lo, hi, false, false)
+}
+
+/// Mean of the squares, in order.
+pub fn mean_square(x: [f64]) -> f64 {
+    if x.len() == 0u64 { return 0.0 }
+    let total: f64 = 0.0
+    for value in x {
+        total += value * value
+    }
+    total / x.len().to_f64()
+}
+
+/// Root mean square of the slice.
+pub fn rms_of(x: [f64]) -> f64 {
+    mean_square(x).sqrt()
+}
+
+/// RMS in windows of `win` hopped by `hop` through a running sum of squares (the envelope
+/// `held_compare` builds). Empty when the signal is shorter than one window.
+pub fn envelope_rms(x: [f64], win: u64, hop: u64) -> Vec<f64> {
+    if x.len() < win { return [] }
+    let running: Vec<f64> = Vec.with_capacity(x.len() + 1u64)
+    running.push(0.0)
+    let total: f64 = 0.0
+    for value in x {
+        total += value * value
+        running.push(total)
+    }
+    let out: Vec<f64> = Vec.with_capacity((x.len() - win) / hop + 1u64)
+    let start: u64 = 0
+    while start + win <= x.len() {
+        out.push(((running[start + win] - running[start]) / win.to_f64()).sqrt())
+        start += hop
+        if hop == 0u64 { break }
+    }
+    out
+}
+
+/// Centred moving RMS: square, smooth with a box of `win` (`convolve` mode 'same'), square root.
+pub fn smooth_rms(x: [f64], win: u64) -> Vec<f64> {
+    let squares: Vec<f64> = Vec.with_capacity(x.len())
+    for value in x {
+        squares.push(value * value)
+    }
+    let kernel: Vec<f64> = Vec.filled(win, 1.0 / win.to_f64())
+    let smoothed = numbers.convolve_mode(squares, kernel, .Same)
+    let out: Vec<f64> = Vec.with_capacity(smoothed.len())
+    for value in smoothed.clone() {
+        out.push(value.sqrt())
+    }
+    out
+}
+
+/// Absolute second differences, as `abs(diff(x, 2))` (differenced twice in a row).
+pub fn second_diff_abs(x: [f64]) -> Vec<f64> {
+    let diffs = numbers.diff_repeated(x, 2u64)
+    let out: Vec<f64> = Vec.with_capacity(diffs.len())
+    for value in diffs.clone() {
+        out.push(value.abs())
+    }
+    out
+}
+
+/// Block starts whose peak second difference stands `factor` over the block's own RMS
+/// (the click scan both `measure.py` and the calm check use, over blocks of `width`).
+pub fn click_blocks(diffs: [f64], width: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let blocks = diffs.len() / width
+    for block in 0..blocks {
+        let base = block * width
+        let peak: f64 = 0.0
+        let squares: f64 = 0.0
+        for i in base..base + width {
+            let value = diffs[i].abs()
+            if value > peak { peak = value }
+            squares += diffs[i] * diffs[i]
+        }
+        let rms = (squares / width.to_f64()).sqrt() + 0.00001
+        if peak > rms * 14.0 {
+            out.push(block)
+        }
+    }
+    out
+}
+
+/// One f32 sample after the 24-bit WAV round trip the renders go through (clamp to [-1, 1],
+/// scale by 8388607, round, divide by 8388608), as f64.
+pub fn quantize24(value: f32) -> f64 {
+    let clipped: f32 = if value < -1.0 { -1.0 } else if value > 1.0 { 1.0 } else { value }
+    let scaled = (clipped * 8388607.0).round()
+    scaled.to_f64() / 8388608.0
+}
+
+/// A rendered stereo buffer as the WAV tools read it back: every sample through `quantize24`.
+pub fn quantize24_sound(sound: Sound) -> Sound {
+    let left: Vec<f64> = Vec.with_capacity(sound.left.len())
+    for value in sound.left.clone() {
+        left.push(quantize24(value.to_f32()))
+    }
+    let right: Vec<f64> = Vec.with_capacity(sound.right.len())
+    for value in sound.right.clone() {
+        right.push(quantize24(value.to_f32()))
+    }
+    Sound { left, right }
+}

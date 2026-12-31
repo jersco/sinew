@@ -1,0 +1,465 @@
+/// Held-note comparison (`held_compare.py`): the 25 ms envelope hopped by 10 ms, notes cut
+/// from a recording by silence, pitch by FFT peak with parabolic refinement, and per-note
+/// attack/release/partials/noise/vibrato metrics over the steady middle of the note.
+namespace ears
+
+/// The envelope hop in seconds.
+pub const HELD_HOP: f64 = 0.01
+
+/// RMS envelope, 25 ms windows hopped by 10 ms.
+pub fn held_envelope(x: [f64]) -> Vec<f64> {
+    envelope_rms(x, 1200u64, 480u64)
+}
+
+/// MIDI number of a frequency.
+pub fn midi_of(freq: f64) -> f64 {
+    69.0 + 12.0 * (freq / 440.0).log2()
+}
+
+/// Peak frequency near `guess` by zero-padded FFT with parabolic interpolation.
+pub fn f0_fft(seg: [f64], guess: f64, rel: f64, hi_rel: f64) -> Option<f64> {
+    let n = seg.len()
+    let size = numbers.next_power_of_two(std.num.max<u64>(n * 4u64, 4096u64))
+    let spectrum = magnitude_padded(seg, size, true)
+    let hz = freq_bins(size, 1.0 / RATE)
+    let lo = numbers.searchsorted(hz, guess * rel)
+    let hi_i = numbers.searchsorted(hz, guess * hi_rel)
+    if hi_i < lo || hi_i - lo < 3u64 { return .None }
+    let best = lo
+    for i in lo..hi_i {
+        if spectrum[i] > spectrum[best] { best = i }
+    }
+    if best == 0u64 || best + 1u64 >= spectrum.len() { return .None }
+    let a = (spectrum[best - 1u64] + 0.00000000000000000001).ln()
+    let b = (spectrum[best] + 0.00000000000000000001).ln()
+    let c = (spectrum[best + 1u64] + 0.00000000000000000001).ln()
+    let delta = 0.5 * (a - c) / (a - 2.0 * b + c)
+    .Some((best.to_f64() + delta) * RATE / size.to_f64())
+}
+
+/// One note cut from a recording by silence.
+pub struct HeldNote {
+    pub start: f64
+    pub end: f64
+    pub midi: i64
+    pub f0: f64
+    pub dyn: str
+    pub label: str
+}
+
+fn dyn_of(label: str) -> str {
+    if label.contains(".ff.") {
+        "ff"
+    } else if label.contains(".mf.") {
+        "mf"
+    } else if label.contains(".pp.") {
+        "pp"
+    } else {
+        "?"
+    }
+}
+
+/// Cuts a recording into notes by silence: regions over the envelope threshold with gaps
+/// up to 0.18 s merged and blips under 0.2 s dropped, pitch from the steady middle.
+pub fn find_notes(x: [f64], label: str) -> Vec<HeldNote> {
+    let env = held_envelope(x)
+    if env.len() == 0u64 { return [] }
+    let peak = max_of(env.clone())
+    if peak < 0.0001 { return [] }
+    let threshold = std.num.max<f64>(peak * 0.012, 0.0001)
+    let active: Vec<u64> = []
+    for i in 0..env.len() {
+        if env[i] > threshold {
+            active.push(i)
+        }
+    }
+    if active.len() == 0u64 { return [] }
+    let regions: Vec<(u64, u64)> = []
+    let s = active[0]
+    let p = active[0]
+    for idx in active.clone() {
+        if idx > p && idx - p > 18u64 {
+            regions.push((s, p))
+            s = idx
+        }
+        p = idx
+    }
+    regions.push((s, p))
+    let dyn = dyn_of(label.clone())
+    let out: Vec<HeldNote> = []
+    for zone in regions.clone() {
+        let (ra, rb) = zone
+        if rb < ra || rb - ra < 20u64 { continue }
+        let e = segment(env, ra, rb + 1u64)
+        let steady_lo = e.len() / 3u64
+        let steady_hi = std.num.max<u64>(e.len() / 3u64 + 1u64, 2u64 * e.len() / 3u64)
+        let steady_seg = segment(e, steady_lo, steady_hi)
+        let steady = numbers.median(steady_seg)
+        let on: u64 = ra
+        for i in 0..e.len() {
+            if e[i] > 0.012 * steady {
+                on = ra + i
+                break
+            }
+        }
+        let off: u64 = rb
+        for i in 0..e.len() {
+            if e[e.len() - 1u64 - i] > 0.012 * steady {
+                off = rb - i
+                break
+            }
+        }
+        let dur = (off.to_f64() - on.to_f64()) * HELD_HOP
+        let mid = 0.5 * (on.to_f64() + off.to_f64()) * HELD_HOP
+        let width = std.num.min<f64>(0.9, std.num.max<f64>(0.25, 0.45 * dur))
+        let t0 = std.num.max<f64>(on.to_f64() * HELD_HOP + 0.25 * (off.to_f64() - on.to_f64()) * HELD_HOP, mid - 0.5 * width)
+        let t1 = std.num.min<f64>(t0 + width, off.to_f64() * HELD_HOP)
+        let seg = segment(x, trunc_u64(t0 * RATE), trunc_u64(t1 * RATE))
+        if seg.len() < 9600u64 { continue }
+        let size: u64 = 65536
+        let spectrum = magnitude_padded(seg.clone(), size, true)
+        let hz = freq_bins(size, 1.0 / RATE)
+        let band_best: u64 = 0
+        let band_found = false
+        let band_peak: f64 = 0.0
+        for k in 0..hz.len() {
+            if hz[k] > 45.0 && hz[k] < 2500.0 {
+                if !band_found || spectrum[k] > band_peak {
+                    band_peak = spectrum[k]
+                    band_best = k
+                    band_found = true
+                }
+            }
+        }
+        if !band_found { continue }
+        let fpk = hz[band_best]
+        let f0_found: Option<f64> = .None
+        for k in 1..6u64 {
+            let g = fpk / k.to_f64()
+            if g < 45.0 { break }
+            let f = f0_fft(seg, g, 0.97, 1.03)
+            match f {
+                .Some(value) => {
+                    f0_found = .Some(value)
+                    let lo = numbers.searchsorted(hz, g * 0.97)
+                    let hi_i = numbers.searchsorted(hz, g * 1.03)
+                    if hi_i > lo {
+                        let local: f64 = 0.0
+                        for i in lo..hi_i {
+                            if spectrum[i] > local { local = spectrum[i] }
+                        }
+                        if local > 0.08 * band_peak {
+                            f0_found = .Some(value)
+                            break
+                        }
+                    }
+                }
+                .None => {}
+            }
+        }
+        match f0_found {
+            .Some(f0) => {
+                if f0 < 40.0 { continue }
+                out.push(HeldNote {
+                    start: on.to_f64() * HELD_HOP,
+                    end: off.to_f64() * HELD_HOP,
+                    midi: round_int(midi_of(f0)),
+                    f0,
+                    dyn: dyn.clone(),
+                    label: label.clone(),
+                })
+            }
+            .None => {}
+        }
+    }
+    out
+}
+
+/// Strongest modulation in [lo, hi] Hz of a series sampled every `dt` seconds, after a
+/// linear detrend: (rate, peak-to-peak amplitude).
+pub fn modulation_rate(values: [f64], dt: f64) -> (f64, f64) {
+    modulation_rate_range(values, dt, 3.0, 9.0)
+}
+
+/// As `modulation_rate` with an explicit rate band.
+pub fn modulation_rate_range(values: [f64], dt: f64, lo_hz: f64, hi_hz: f64) -> (f64, f64) {
+    let n = values.len()
+    if n < 12u64 { return (0.0, 0.0) }
+    let ts: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        ts.push(i.to_f64() * dt)
+    }
+    let coeff = numbers.polyfit(ts.clone(), values, 1u64)
+    let resid: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        resid.push(values[i] - numbers.polyval(coeff, ts[i]))
+    }
+    let size = numbers.next_power_of_two(std.num.max<u64>(n * 8u64, 256u64))
+    let hann = numbers.hanning(n)
+    let hann_sum: f64 = 0.0
+    for value in hann.clone() {
+        hann_sum += value
+    }
+    let windowed: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        windowed.push(resid[i] * hann[i])
+    }
+    let plan = numbers.FftPlan.new(size)
+    let spectrum = plan.rfft(windowed.clone())
+    let any = false
+    let best_bin: u64 = 0
+    let best_value: f64 = -1.0
+    let val = 1.0 / (size.to_f64() * dt)
+    for bin in 0..spectrum.len() {
+        let f = bin.to_f64() * val
+        if f >= lo_hz && f <= hi_hz {
+            any = true
+            let mag = (spectrum[bin].re * spectrum[bin].re + spectrum[bin].im * spectrum[bin].im).sqrt() * 2.0 / hann_sum
+            if mag > best_value {
+                best_value = mag
+                best_bin = bin
+            }
+        }
+    }
+    if !any { return (0.0, 0.0) }
+    let rate = best_bin.to_f64() * val
+    (rate, 2.0 * (2.0f64).sqrt() * best_value)
+}
+
+/// One note's metrics, rounded as the Python dict holds them (NaN where a time is missing).
+pub struct HeldMetrics {
+    pub atk_ms: f64
+    pub rel_ms: f64
+    pub strong: i64
+    pub partials: Vec<f64>
+    pub noise_db: f64
+    pub vib_hz: f64
+    pub vib_amp_db: f64
+    pub vib_cents: f64
+    pub cen_hz: i64
+    pub rms: f64
+}
+
+/// Metrics of one note from `t0` to `t1` seconds into `x`, pitch guessed at `f0_guess`
+/// (forced to `midi` for our own notes when given).
+pub fn note_metrics(x: [f64], t0: f64, t1: f64, f0_guess: f64, midi: Option<f64>, is_ours: bool) -> Option<HeldMetrics> {
+    let env = held_envelope(x)
+    if env.len() == 0u64 { return .None }
+    let a = trunc_u64(t0 / HELD_HOP)
+    let b = trunc_u64(t1 / HELD_HOP)
+    if b > env.len() - 1u64 { b = env.len() - 1u64 }
+    if b < a { return .None }
+    let e = segment(env, a, b + 1u64)
+    if e.len() < 20u64 { return .None }
+    let steady_lo = e.len() / 3u64
+    let steady_hi = std.num.max<u64>(e.len() / 3u64 + 1u64, 2u64 * e.len() / 3u64)
+    let steady = numbers.median(segment(e, steady_lo, steady_hi))
+    if steady <= 0.0 { return .None }
+    let on: u64 = 0
+    let have_on = false
+    for i in 0..e.len() {
+        if e[i] > 0.012 * steady {
+            on = i
+            have_on = true
+            break
+        }
+    }
+    if !have_on { return .None }
+    let atk_ms = std.f64.NAN
+    for i in on..e.len() {
+        if e[i] >= 0.7079 * steady {
+            atk_ms = (i - on).to_f64() * HELD_HOP * 1000.0
+            break
+        }
+    }
+    let rel_ms = std.f64.NAN
+    let last_peak: u64 = 0
+    let have_peak = false
+    for i in 0..e.len() {
+        if e[i] >= 0.7079 * steady {
+            last_peak = i
+            have_peak = true
+        }
+    }
+    if have_peak {
+        for i in last_peak..e.len() {
+            if e[i] < 0.1 * steady {
+                rel_ms = (i - last_peak).to_f64() * HELD_HOP * 1000.0
+                break
+            }
+        }
+    }
+    let dur = (b.to_f64() - a.to_f64()) * HELD_HOP
+    let mid = 0.5 * (a.to_f64() + b.to_f64()) * HELD_HOP
+    let width = std.num.min<f64>(0.9, std.num.max<f64>(0.25, 0.45 * dur))
+    let s0 = std.num.max<f64>(t0 + 0.22 * dur, mid - 0.5 * width)
+    let s1 = std.num.min<f64>(s0 + width, t1 - 0.02)
+    let seg = segment(x, trunc_u64(s0 * RATE), trunc_u64(s1 * RATE))
+    let n = seg.len()
+    if n < 7200u64 { return .None }
+    let size = numbers.next_power_of_two(n * 2u64)
+    let spectrum = magnitude_padded(seg.clone(), size, true)
+    let hz = freq_bins(size, 1.0 / RATE)
+    let df = RATE / size.to_f64()
+    let f0 = f0_guess
+    match f0_fft(seg.clone(), f0_guess, 0.94, 1.06) {
+        .Some(value) => {
+            if !(value <= 0.0) && (1200.0 * (value / f0_guess).log2()).abs() <= 120.0 {
+                f0 = value
+            }
+        }
+        .None => {}
+    }
+    if is_ours {
+        match midi {
+            .Some(m) => f0 = 440.0 * std.f64.pow(2.0, (m - 69.0) / 12.0),
+            .None => {}
+        }
+    }
+    let harm: Vec<f64> = []
+    let edges: Vec<(f64, f64)> = []
+    let count_below: u64 = 0
+    for k in 1..13u64 {
+        let fc = f0 * k.to_f64()
+        if fc < 0.44 * RATE { count_below += 1 }
+        if fc > 0.44 * RATE {
+            harm.push(0.0)
+            edges.push((fc * 0.97, fc * 1.03))
+            continue
+        }
+        let lo_raw = trunc_u64(fc * 0.98 / df)
+        let lo = std.num.max<u64>(lo_raw, 1u64)
+        let hi_i = trunc_u64(fc * 1.02 / df) + 1u64
+        let value: f64 = 0.0
+        if hi_i > lo {
+            let best: f64 = 0.0
+            let any = false
+            for i in lo..hi_i {
+                if i < spectrum.len() && (!any || spectrum[i] > best) {
+                    best = spectrum[i]
+                    any = true
+                }
+            }
+            if any { value = best }
+        }
+        harm.push(value)
+        edges.push((fc * 0.975, fc * 1.025))
+    }
+    let search = std.num.max<u64>(count_below, 1u64)
+    let kmax: u64 = 0
+    for i in 1..search {
+        if harm[i] > harm[kmax] { kmax = i }
+    }
+    let hmax = harm[kmax] + 0.00000000000000000001
+    let partials: Vec<f64> = []
+    for value in harm.clone() {
+        if value > 0.0 {
+            partials.push(rounded(20.0 * (value / hmax + 0.000000000001).log10(), 1))
+        } else {
+            partials.push(-120.0)
+        }
+    }
+    let lo_f = 1.5 * f0
+    let hi_f = std.num.min<f64>(16000.0, 0.44 * RATE)
+    let noise: f64 = 0.0
+    for bin in 0..hz.len() {
+        let f = hz[bin]
+        if f < lo_f || f > hi_f { continue }
+        let on_harm = false
+        for k in 1..13u64 {
+            let fc = f0 * k.to_f64()
+            if f >= fc * 0.975 && f <= fc * 1.025 {
+                on_harm = true
+            }
+        }
+        if !on_harm {
+            noise += spectrum[bin] * spectrum[bin]
+        }
+    }
+    let harm_power: f64 = 0.0
+    for edge in edges.clone() {
+        for bin in 0..hz.len() {
+            if hz[bin] >= edge.0 && hz[bin] <= edge.1 {
+                harm_power += spectrum[bin] * spectrum[bin]
+            }
+        }
+    }
+    let noise_db = rounded(10.0 * ((noise + 0.000000000000000000000000000001) / (harm_power + 0.000000000000000000000000000001)).log10(), 1)
+    let weighted: f64 = 0.0
+    let plain: f64 = 0.0
+    for bin in 0..hz.len() {
+        let f = hz[bin]
+        if f > 20.0 && f <= 16000.0 {
+            let p = spectrum[bin] * spectrum[bin]
+            weighted += f * p
+            plain += p
+        }
+    }
+    let cen = weighted / (plain + 0.000000000000000000000000000001)
+    let rms = rounded(10.0 * (mean_square(seg.clone()) + 0.00000000000000000001).log10(), 1)
+    let ea_from = trunc_u64((s0 - t0) / HELD_HOP)
+    let ea_to = trunc_u64((s1 - t0) / HELD_HOP) + 1u64
+    let ea = segment(e, ea_from, ea_to)
+    let vib_rate: f64 = 0.0
+    let vib_amp: f64 = 0.0
+    let vib_cents: f64 = 0.0
+    if ea.len() >= 16u64 {
+        let edb: Vec<f64> = []
+        for value in ea.clone() {
+            edb.push(20.0 * (value + 0.000000001).log10())
+        }
+        let (ra, aa) = modulation_rate(edb.clone(), HELD_HOP)
+        let pts: Vec<f64> = []
+        let hop: u64 = 240
+        let win: u64 = 1440
+        let p: u64 = 0
+        let span = if seg.len() > win { seg.len() - win } else { 1u64 }
+        while p < span {
+            let frame = segment(seg, p, p + win)
+            match f0_fft(frame.clone(), f0, 0.90, 1.10) {
+                .Some(f) => {
+                    if f > 0.0 {
+                        pts.push(1200.0 * (f / f0).log2())
+                    }
+                }
+                .None => {}
+            }
+            p += hop
+        }
+        if pts.len() >= 16u64 {
+            let (rp, ap) = modulation_rate(pts.clone(), 0.005)
+            if ra >= 3.0 && ra <= 9.0 {
+                vib_rate = ra
+                vib_amp = aa
+            }
+            if rp >= 3.0 && rp <= 9.0 && (vib_cents == 0.0 || ap > 0.5 * (vib_amp * 6.0)) {
+                vib_cents = ap
+                if vib_rate == 0.0 {
+                    vib_rate = rp
+                }
+            }
+        }
+    }
+    .Some(HeldMetrics {
+        atk_ms: rounded(atk_ms, 0),
+        rel_ms: rounded(rel_ms, 0),
+        strong: (kmax + 1u64).to_i64(),
+        partials,
+        noise_db,
+        vib_hz: rounded(vib_rate, 2),
+        vib_amp_db: rounded(vib_amp, 2),
+        vib_cents: rounded(vib_cents, 1),
+        cen_hz: cen.to_i64(),
+        rms,
+    })
+}
+
+/// The printed line for one held note (real or ours), first `partials_n` partials shown.
+pub fn held_fmt(tag: str, midi_text: str, dyn_text: str, m: HeldMetrics, partials_n: u64) -> str {
+    let parts: Vec<str> = []
+    for i in 0..std.num.min<u64>(partials_n, m.partials.len()) {
+        parts.push(pad_left(fixed(m.partials[i], 1u64), 6u64))
+    }
+    let joined = std.text.join(parts, " ")
+    "${pad_right(tag.clone(), 6u64)} ${pad_left(midi_text.clone(), 3u64)} ${pad_right(dyn_text.clone(), 3u64)} atk ${pad_left(fixed(m.atk_ms, 0u64), 5u64)} rel ${pad_left(fixed(m.rel_ms, 0u64), 5u64)} strong h${pad_right("${m.strong}", 2u64)} noise ${pad_left(fixed(m.noise_db, 1u64), 6u64)} vib ${pad_left(fixed(m.vib_hz, 1u64), 4u64)}Hz ${pad_left(fixed(m.vib_amp_db, 1u64), 4u64)}dB/${pad_left(fixed(m.vib_cents, 1u64), 5u64)}c cen ${pad_left("${m.cen_hz}", 5u64)} rms ${pad_left(fixed(m.rms, 1u64), 6u64)} | h1..${partials_n}: ${joined}"
+}

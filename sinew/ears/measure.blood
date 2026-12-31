@@ -1,0 +1,293 @@
+/// `measure.py`'s counting: onsets from the log spectrum's rise, pitch error against the
+/// asked note's partials, clicks, silence share, bands and centroid — written as the one
+/// JSON line the Python printed for each clip. Loudness comes in from the caller, who runs
+/// ffmpeg's ebur128 summary (the library itself has no capabilities).
+namespace ears
+
+/// One value from ffmpeg's ebur128 summary (integrated loudness, loudness range, true peak).
+@derive(Copy)
+pub struct EbuLoudness {
+    pub i_lufs: Option<f64>
+    pub range_lu: Option<f64>
+    pub true_peak_db: Option<f64>
+}
+
+/// A note as `notes.json` gave it: numbers plus how Python's JSON spelled the start and
+/// pitch (an int stays an int), for the off-pitch list in the measure line.
+pub struct NoteIn {
+    pub start: f64
+    pub len: f64
+    pub midi: f64
+    pub vel: f64
+    pub start_json: Json
+    pub midi_json: Json
+    pub vel_json: Json
+}
+
+fn opt_float(value: Option<f64>) -> Json {
+    match value {
+        .Some(v) => Json.Float(v),
+        .None => Json.Null,
+    }
+}
+
+/// Onset times in seconds: frames of 1024 hopped by 480, Hann windowed; in each bin the
+/// log magnitude's rise over the last frame, averaged, then a median-filtered rise with a
+/// local peak rule (`measure.py`'s `onsets`).
+pub fn onset_times(mono: [f64]) -> Vec<f64> {
+    let frames = magnitude_frames(mono, 1024u64, 480u64, 1024u64, true)
+    if frames.len() < 2u64 { return [] }
+    let bins = frames[0].len()
+    let logs: Vec<Vec<f64>> = []
+    for frame in frames.clone() {
+        let row: Vec<f64> = Vec.with_capacity(bins)
+        for magnitude in frame.clone() {
+            row.push((200.0 * magnitude).log1p())
+        }
+        logs.push(row)
+    }
+    let rises: Vec<f64> = Vec.with_capacity(logs.len() - 1u64)
+    for i in 1..logs.len() {
+        let total: f64 = 0.0
+        for k in 0..bins {
+            let rise = logs[i][k] - logs[i - 1u64][k]
+            total += if rise > 0.0 { rise } else { 0.0 }
+        }
+        rises.push(total / bins.to_f64())
+    }
+    if rises.len() == 0u64 { return [] }
+    let w: u64 = 15
+    let padded: Vec<f64> = Vec.with_capacity(rises.len() + 2u64 * w)
+    for _ in 0..w {
+        padded.push(rises[0])
+    }
+    for value in rises.clone() {
+        padded.push(value)
+    }
+    for _ in 0..w {
+        padded.push(rises[rises.len() - 1u64])
+    }
+    let threshold = {
+        let top = max_of(rises)
+        std.num.max<f64>(top * 0.12, 0.000001)
+    }
+    let out: Vec<f64> = []
+    for i in 1..rises.len() {
+        if i + 1u64 >= rises.len() { break }
+        let window: Vec<f64> = Vec.with_capacity(2u64 * w + 1u64)
+        for j in i..i + 2u64 * w + 1u64 {
+            window.push(padded[j])
+        }
+        let median = numbers.median(window)
+        if !(rises[i] > median + threshold) { continue }
+        let lo = if i >= 5u64 { i - 5u64 } else { 0u64 }
+        let hi = i + 6u64
+        if hi > rises.len() { hi = rises.len() }
+        let peak = rises[lo]
+        for j in lo..hi {
+            if rises[j] > peak { peak = rises[j] }
+        }
+        if rises[i] >= peak {
+            out.push(i.to_f64() * 0.01)
+        }
+    }
+    out
+}
+
+/// Cents between the asked note and the strongest nearby partials 1 to 4, rounded to one
+/// decimal; none when the note's pitch cannot be found in the slice (`measure.py`).
+pub fn pitch_error(mono: [f64], at: f64, length: f64, midi: f64) -> Option<f64> {
+    let start = samples_at(at + 0.06)
+    let seconds = std.num.min<f64>(std.num.max<f64>(length, 0.25), 1.0)
+    let y = segment(mono, start, start + trunc_u64(seconds * RATE))
+    if y.len() < 6000u64 { return .None }
+    let size: u64 = 262144
+    let spectrum = magnitude_padded(y.clone(), size, true)
+    let f0 = 440.0 * std.f64.pow(2.0, (midi - 69.0) / 12.0)
+    let top = max_of(spectrum)
+    let mags: Vec<f64> = []
+    let cents_list: Vec<f64> = []
+    let kinds: Vec<u64> = []
+    for k in 1..5u64 {
+        let qlo = std.f64.pow(2.0, -0.6 / 12.0)
+        let qhi = std.f64.pow(2.0, 0.6 / 12.0)
+        let lo = trunc_u64(f0 * k.to_f64() * qlo * size.to_f64() / RATE)
+        let hi = trunc_u64(f0 * k.to_f64() * qhi * size.to_f64() / RATE)
+        if hi + 2u64 >= spectrum.len() { break }
+        let best = lo
+        for i in lo..hi + 1u64 {
+            if spectrum[i] > spectrum[best] { best = i }
+        }
+        if best == lo || best == hi || spectrum[best] < top * 0.02 { continue }
+        let l0 = (spectrum[best - 1u64] + 0.00000000000000000001).ln()
+        let l1 = (spectrum[best] + 0.00000000000000000001).ln()
+        let l2 = (spectrum[best + 1u64] + 0.00000000000000000001).ln()
+        let refined = best.to_f64() + 0.5 * (l0 - l2) / (l0 - 2.0 * l1 + l2)
+        let cents = 1200.0 * (refined * RATE / size.to_f64() / (f0 * k.to_f64())).log2()
+        mags.push(spectrum[trunc_u64(refined)])
+        cents_list.push(cents)
+        kinds.push(k)
+    }
+    if cents_list.len() == 0u64 { return .None }
+    let picked: f64 = if kinds[0] == 1u64 {
+        cents_list[0]
+    } else {
+        let best: u64 = 0
+        for i in 1..cents_list.len() {
+            let better = mags[i] > mags[best]
+                || (mags[i] == mags[best] && (cents_list[i] > cents_list[best]
+                    || (cents_list[i] == cents_list[best] && kinds[i] > kinds[best])))
+            if better { best = i }
+        }
+        cents_list[best]
+    }
+    .Some(rounded(picked, 1))
+}
+
+/// The one JSON line for a sounded clip, keys in the Python's order. `file` is spelled as
+/// given on the command line; `loud` is ffmpeg's ebur128 summary (skipped, as in Python,
+/// when the samples hold a NaN or an infinity); `notes` empty means no notes were asked.
+pub fn measure_line(file: str, sound: Sound, loud: EbuLoudness, notes: Vec<NoteIn>) -> str {
+    let members = json_obj()
+    members.push(("file", Json.Str(file.clone())))
+    let seconds = rounded(frames_of(sound).to_f64() / RATE, 2)
+    members.push(("seconds", Json.Float(seconds)))
+    let broken = false
+    for value in sound.left.clone() {
+        if !std.f64.is_finite(value) { broken = true }
+    }
+    for value in sound.right.clone() {
+        if !std.f64.is_finite(value) { broken = true }
+    }
+    if broken {
+        members.push(("BROKEN", Json.Str("NaN or infinite samples")))
+        return json_dumps(Json.Obj(members.clone()))
+    }
+    members.push(("lufs", opt_float(loud.i_lufs)))
+    members.push(("range_lu", opt_float(loud.range_lu)))
+    members.push(("true_peak_db", opt_float(loud.true_peak_db)))
+    let peak = peak_of(sound.clone())
+    if peak < 0.00001 {
+        members.push(("BROKEN", Json.Str("silent")))
+        return json_dumps(Json.Obj(members.clone()))
+    }
+    let clipped: i64 = 0
+    for value in sound.left.clone() {
+        if value.abs() >= 0.9999 { clipped += 1 }
+    }
+    for value in sound.right.clone() {
+        if value.abs() >= 0.9999 { clipped += 1 }
+    }
+    members.push(("clipped_samples", Json.Int(clipped)))
+    let mean_l = if sound.left.len() > 0u64 { numbers.mean(sound.left.clone()) } else { 0.0 }
+    let mean_r = if sound.right.len() > 0u64 { numbers.mean(sound.right.clone()) } else { mean_l }
+    members.push(("dc", Json.Float(rounded(std.num.max<f64>(mean_l.abs(), mean_r.abs()), 5))))
+    let mono = mono_of(sound.clone())
+    let diffs = second_diff_abs(mono.clone())
+    let click_times: Vec<Json> = []
+    for block in click_blocks(diffs, 480u64).clone() {
+        if click_times.len() >= 12u64 { break }
+        click_times.push(Json.Float(rounded(block.to_f64() * 480.0 / RATE, 2)))
+    }
+    members.push(("clicks", Json.Arr(click_times.clone())))
+    let silent_count: u64 = 0
+    let frame_count = frame_starts(mono.len(), 2400u64, 2400u64).len()
+    for start in frame_starts(mono.len(), 2400u64, 2400u64).clone() {
+        let frame = segment(mono, start, start + 2400u64)
+        let sum: f64 = 0.0
+        for value in frame.clone() {
+            sum += value * value
+        }
+        let rms = (sum / 2400.0).sqrt()
+        if rms < peak * 0.001 { silent_count += 1 }
+    }
+    let silent_share = silent_count.to_f64() / frame_count.to_f64()
+    members.push(("silent_share", Json.Float(rounded(silent_share, 3))))
+    let tail_start = if mono.len() > 480u64 { mono.len() - 480u64 } else { 0u64 }
+    let tail = segment(sound.left.clone(), tail_start, sound.left.len())
+    let tail_r = segment(sound.right.clone(), tail_start, sound.right.len())
+    let tail_peak = std.num.max<f64>(peak_abs_of(tail.clone()), peak_abs_of(tail_r.clone()))
+    members.push(("end_db", Json.Float(rounded(20.0 * (tail_peak + 0.000000001).log10(), 1))))
+    let power = power_sum_frames(mono.clone(), 4096u64, 2048u64, 4096u64, true)
+    let total_power: f64 = 0.0
+    let weighted: f64 = 0.0
+    for k in 0..power.len() {
+        let t = power[k] + 0.00000000000000000001
+        total_power += t
+        weighted += bin_hz(k, 4096u64) * t
+    }
+    members.push(("centroid_hz", Json.Int((weighted / total_power).to_i64())))
+    let band_members = json_obj()
+    let cuts: Vec<(str, f64, f64)> = [("sub<60", 0.0, 60.0), ("low<250", 60.0, 250.0), ("mid<2k", 250.0, 2000.0), ("high<6k", 2000.0, 6000.0), ("air", 6000.0, 24001.0)]
+    for cut in cuts {
+        let part: f64 = 0.0
+        for k in 0..power.len() {
+            let hz = bin_hz(k, 4096u64)
+            if hz >= cut.1 && hz < cut.2 {
+                part += power[k] + 0.00000000000000000001
+            }
+        }
+        band_members.push((cut.0.clone(), Json.Float(rounded(100.0 * part / total_power, 1))))
+    }
+    members.push(("bands_pct", Json.Obj(band_members.clone())))
+    let dot: f64 = 0.0
+    let energy_l: f64 = 0.0
+    let energy_r: f64 = 0.0
+    let shared = if sound.left.len() < sound.right.len() { sound.left.len() } else { sound.right.len() }
+    for i in 0..shared {
+        dot += sound.left[i] * sound.right[i]
+        energy_l += sound.left[i] * sound.left[i]
+        energy_r += sound.right[i] * sound.right[i]
+    }
+    let corr = dot / ((energy_l * energy_r).sqrt() + 0.000000000001)
+    members.push(("stereo_correlation", Json.Float(rounded(corr, 2))))
+    let onsets = onset_times(mono.clone())
+    members.push(("onsets", Json.Int(onsets.len().to_i64())))
+    members.push(("onsets_per_second", Json.Float(rounded(onsets.len().to_f64() / seconds, 2))))
+    if notes.len() > 0u64 {
+        let asked: Vec<NoteIn> = []
+        for note in notes.clone() {
+            if note.start < seconds {
+                asked.push(note.clone())
+            }
+        }
+        let cents_found: Vec<f64> = []
+        let off: Vec<Json> = []
+        let heard: i64 = 0
+        for note in asked.clone() {
+            let error = pitch_error(mono, note.start, note.len, note.midi)
+            match error {
+                .Some(z) => {
+                    cents_found.push(z.abs())
+                    if z.abs() > 12.0 && off.len() < 12u64 {
+                        off.push(Json.Arr([
+                            note.start_json.clone(),
+                            note.midi_json.clone(),
+                            Json.Float(z),
+                        ]))
+                    }
+                }
+                .None => {}
+            }
+            let near = false
+            for oi in 0..onsets.len() {
+                if (note.start - onsets[oi]).abs() < 0.05 { near = true }
+            }
+            if near { heard += 1 }
+        }
+        let note_members = json_obj()
+        note_members.push(("asked", Json.Int(asked.len().to_i64())))
+        note_members.push(("pitch_found", Json.Int(cents_found.len().to_i64())))
+        if cents_found.len() > 0u64 {
+            note_members.push(("cents_median", Json.Float(rounded(numbers.median(cents_found.clone()), 1))))
+            note_members.push(("cents_worst", Json.Float(max_of(cents_found.clone()))))
+        } else {
+            note_members.push(("cents_median", Json.Null))
+            note_members.push(("cents_worst", Json.Null))
+        }
+        note_members.push(("off_over_12_cents", Json.Arr(off.clone())))
+        note_members.push(("starts_heard", Json.Int(heard)))
+        members.push(("notes", Json.Obj(note_members.clone())))
+    }
+    json_dumps(Json.Obj(members.clone()))
+}

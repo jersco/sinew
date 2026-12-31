@@ -164,7 +164,7 @@ export function evaluate(p,b,{only,quiet}={}){
   return res
 }
 
-// ----- attack bands (piano_attack.py) -----
+// ----- attack bands (ears piano_attack) -----
 const AB=[[20,100],[100,250],[250,500],[500,1000],[1000,2000],[2000,4000],[4000,8000],[8000,16000]]
 function attackCut2(y){ const n=y.length; let mx=0; for(let i=0;i<n;i++){ const a=Math.abs(y[i]); if(a>mx)mx=a } let on=0; for(let i=0;i<n;i++){ if(Math.abs(y[i])>mx*0.03){ on=i; break } } const st=Math.max(0,on-24); const o=new Float64Array(2*R); const m=Math.min(n-st,2*R); for(let i=0;i<m;i++) o[i]=y[st+i]; return o }
 export function attackBands(y){

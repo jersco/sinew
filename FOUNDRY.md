@@ -74,5 +74,5 @@ more about some of the same sounds.
 - Physics tests: a bigger body is lower; harder contact is brighter; bone, wood and steel ring in that order of length;
   a faster blade whistles higher; a bigger bubble is lower.
 - At least 5x real time, natively.
-- No model listens to it. It is judged by numbers from `ears/measure.py` against what the event physically is, and by the
+- No model listens to it. It is judged by numbers from `ears measure` against what the event physically is, and by the
   owner's own ears on the progress videos.

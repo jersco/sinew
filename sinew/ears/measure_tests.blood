@@ -1,0 +1,61 @@
+/// Library checks against numbers printed by the Python tools for the same signals.
+namespace ears
+
+fn sine_tone(freq: f64, count: u64, decay: f64) -> Vec<f64> {
+    let out: Vec<f64> = Vec.with_capacity(count)
+    for i in 0..count {
+        let t = i.to_f64() / RATE
+        out.push(0.4 * (6.283185307179586 * freq * t).sin() * (-t * decay).exp())
+    }
+    out
+}
+
+test "pitch error of a true tone is zero" {
+    let x = sine_tone(440.0, 48000u64, 2.0)
+    assert pitch_error(x.clone(), 0.0, 1.0, 69.0) == .Some(0.0)
+    assert pitch_error(x.clone(), 0.2, 0.5, 69.0) == .Some(0.0)
+}
+
+test "onsets find a burst" {
+    let y: Vec<f64> = Vec.filled(96000u64, 0.0)
+    for i in 0..4800u64 {
+        y[24000u64 + i] = 0.5 * (6.283185307179586 * 220.0 * i.to_f64() / RATE).sin()
+    }
+    let times = onset_times(y)
+    assert times.len() == 2u64
+    assert (times[0] - 0.48).abs() < 0.000000001
+    assert (times[1] - 0.58).abs() < 0.000000001
+}
+
+test "rms4 and heard length of steady sounds" {
+    let sound = Sound { left: Vec.filled(48000u64, 0.5), right: Vec.filled(48000u64, 0.5) }
+    assert (rms4_db(sound.clone()) - -6.020599913262252).abs() < 0.000000001
+    let decaying = sine_tone(440.0, 48000u64, 3.0)
+    assert heard_len(decaying.clone(), 40.0) == 1.0
+    assert calm_clicks(decaying.clone()).0 == 0u64
+}
+
+test "hit shape peak block" {
+    let m: Vec<f64> = Vec.filled(48000u64, 0.0)
+    for i in 0..9600u64 {
+        m[9600u64 + i] = 0.5 * (6.283185307179586 * 300.0 * i.to_f64() / RATE).sin()
+    }
+    let shape = hit_shape(m.clone())
+    assert shape.peak_block == 10u64
+    assert shape.bands.len() == 3u64
+    assert (shape.bands[0][1] - 94.25219963466657).abs() < 0.001
+    assert (shape.lead_envelope[2] - -3.01031202).abs() < 0.001
+}
+
+test "json writing matches python dumps" {
+    let members = json_obj()
+    members.push(("dc", Json.Float(0.00001)))
+    members.push(("n", Json.Int(3i64)))
+    members.push(("x", Json.Null))
+    members.push(("s", Json.Str("café")))
+    let a = json_dumps(Json.Obj(members.clone()))
+    assert a == "{\"dc\": 1e-05, \"n\": 3, \"x\": null, \"s\": \"caf\\u00e9\"}"
+    let rows: Vec<Json> = [Json.Arr([])]
+    let indented = json_dumps_indent1(Json.Obj([("a", rows[0].clone())]))
+    assert indented == "{\n \"a\": []\n}"
+}

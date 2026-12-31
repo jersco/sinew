@@ -1,0 +1,290 @@
+/// `ears check last5`, `ears check wolf`, `ears check new_sounds` and `ears check siege`.
+namespace ears_cli
+
+/// `ears check last5`: the packed five last-calm sounds against their targets.
+pub fn cmd_check_last5(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    let snd = "sinew/assets/sounds"
+    let names: Vec<str> = ["house_fall", "ice_break", "horse_neigh", "horse_gallop", "body_water"]
+    let targets: Vec<f64> = [-20.0, -24.0, -24.0, -26.0, -24.0]
+    let maxlens: Vec<f64> = [2.5, 1.2, 1.2, 4.0, 1.2]
+    let overlims: Vec<f64> = [10.0, 15.0, 10.0, 10.0, 15.0]
+    let allok = true
+    for idx in 0..names.len() {
+        let name = names[idx].clone()
+        let files: Vec<str> = ["${snd}/${name}.wav".clone()]
+        for k in 1..5u64 {
+            files.push("${snd}/${name}-${k}.wav".clone())
+        }
+        let sounds: Vec<ears.Sound> = []
+        let secs: Vec<f64> = []
+        let frame_counts: Vec<u64> = []
+        let r4: Vec<f64> = []
+        let pks: Vec<f64> = []
+        let ov: Vec<f64> = []
+        for f in files.clone() {
+            match load_song_sound(f.clone()) {
+                .Some(s) => {
+                    sounds.push(s.clone())
+                    secs.push(s.left.len().to_f64() / ears.RATE)
+                    frame_counts.push(s.left.len())
+                    r4.push(ears.rms4_db(s.clone()))
+                    pks.push(peak_db_of(s.clone()))
+                    ov.push(ears.share_above(ears.mono_of(s.clone()), 2500.0))
+                }
+                .None => return 1,
+            }
+        }
+        let summary = ears.pair_summary(sounds.clone(), 0.6)
+        let target = targets[idx]
+        let ok = numbers.maximum(secs.clone()) <= maxlens[idx] + 0.000000001
+            && (numbers.maximum(r4.clone()) - target).abs() <= 0.05
+            && numbers.maximum(pks.clone()) <= -6.0
+            && numbers.maximum(ov.clone()) <= overlims[idx]
+            && summary.min >= 2.0
+            && summary.max <= 6.0
+        if name == "horse_gallop" {
+            for i in 0..files.len() {
+                if !((secs[i] - 4.0).abs() < 0.000000001 && frame_counts[i] == 192000u64) { ok = false }
+            }
+        }
+        allok = allok && ok
+        out_line("${name}: len ${ears.fixed(numbers.minimum(secs.clone()), 3u64)}-${ears.fixed(numbers.maximum(secs.clone()), 3u64)}s  rms4 ${ears.fixed(numbers.minimum(r4.clone()), 2u64)}..${ears.fixed(numbers.maximum(r4.clone()), 2u64)} (target ${ears.fixed(target, 0u64)})  peak ${ears.fixed(numbers.minimum(pks.clone()), 2u64)}..${ears.fixed(numbers.maximum(pks.clone()), 2u64)} dBFS  over2.5k ${ears.fixed(numbers.minimum(ov.clone()), 2u64)}..${ears.fixed(numbers.maximum(ov.clone()), 2u64)}%  pairs ${ears.fixed(summary.min, 2u64)}/${ears.fixed(summary.med, 2u64)}/${ears.fixed(summary.max, 2u64)}  -> ${if ok { "PASS" } else { "FAIL" }}")
+        if name == "horse_gallop" {
+            for k in 0..files.len() {
+                let w = sounds[k].clone()
+                let ogg_path = files[k].clone().replace(".wav", ".ogg")
+                let ogg = load_ffmpeg_stereo(ogg_path.clone())
+                match ogg {
+                    .None => {
+                        err_line("ears: check last5: ffmpeg cannot decode ${ogg_path}")
+                        return 1
+                    }
+                    .Some(o) => {
+                        let (sl, pl) = ears.seam_of(w.left.clone())
+                        let (srw, prw) = ears.seam_of(w.right.clone())
+                        let (ol, opl) = ears.seam_of(o.left.clone())
+                        let (orr, opr) = ears.seam_of(o.right.clone())
+                        let eq = w.left.len() == o.left.len()
+                        let good = eq && sl <= pl + 0.000000001 && srw <= prw + 0.000000001 && ol <= opl + 0.000001 && orr <= opr + 0.000001
+                        allok = allok && good
+                        out_line("   gallop ${k}: wav ${w.left.len()} ogg ${o.left.len()} frames equal ${py_bool_text(eq)}; seam WAV L ${ears.fixed(sl, 5u64)}<=${ears.fixed(pl, 5u64)} R ${ears.fixed(srw, 5u64)}<=${ears.fixed(prw, 5u64)}; OGG L ${ears.fixed(ol, 5u64)}<=${ears.fixed(opl, 5u64)} R ${ears.fixed(orr, 5u64)}<=${ears.fixed(opr, 5u64)} -> ${if good { "ok" } else { "BAD" }}")
+                    }
+                }
+            }
+        }
+    }
+    out_line(if allok { "ALL PASS" } else { "SOME FAILED" })
+    if allok { 0 } else { 1 }
+}
+
+/// `ears check wolf`: wolf canonical + 8 variants against the real howls.
+pub fn cmd_check_wolf(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if !ensure_dir("progress/foundry/tmp/wolf") { return 1 }
+    let names: Vec<str> = ["wolf"]
+    for k in 1..9u64 {
+        names.push("wolf_${k}".clone())
+    }
+    for name in names.clone() {
+        let patch = "sinew/foundry/patches/${name}.json"
+        let wav = "progress/foundry/tmp/wolf/${name}.wav"
+        if !render_patch_file(patch.clone(), wav.clone()) { return 1 }
+        let rep = rep_patch(patch.clone(), .None, 0.0)
+        let mono = load_song_mono(wav.clone())
+        match (rep, mono) {
+            (.Some(r), .Some(m)) => {
+                let pm = ears.place_measure(m.clone())
+                let pp = ears.pitch_path(m.clone())
+                let path_text = ears.py_list_float_rounded(pp.path.clone(), 0)
+                out_line("${ears.pad_right(name.clone(), 7u64)} ${ears.fixed_width(m.len().to_f64() / ears.RATE, 2u64, 4u64)}s pitch_lo ${ears.fixed_width(pp.lo, 0u64, 5u64)} top ${ears.fixed_width(pp.hi, 0u64, 5u64)} med ${ears.fixed_width(pp.med, 0u64, 5u64)}  bands ${ears.py_list_int(pm.bands.clone())} tone ${ears.py_float(pm.tone)} lufs ${ears.py_float(ears.f32_as_py(r.report.lufs))} peak ${ears.py_float(ears.f32_as_py(r.report.peak))} crest ${ears.py_float(ears.f32_as_py(r.report.crest150))} head ${ears.py_float(ears.f32_as_py(r.report.head_db))} viol ${ears.py_list_str(r.violations.clone())}")
+                out_line("        path ${path_text}")
+            }
+            _ => return 1,
+        }
+    }
+    match load_song_mono("reference/real/ambience/wolf-howls.wav") {
+        .Some(m) => {
+            let pm = ears.place_measure(m.clone())
+            out_line("real wolf-howls ${place_dict_text(pm.clone())}")
+            0
+        }
+        .None => 1,
+    }
+}
+
+fn real_file_for(name: str) -> str {
+    if name == "shield_block" { return "hitting-large-object-with-sword.wav" }
+    if name == "armor_hit" { return "light-swords-fencing.wav" }
+    if name == "axe_chop_wood" { return "machete-hits-door-and-vibrates.wav" }
+    if name == "bone_break" { return "hard-arrow-thud-into-wooden-po.wav" }
+    if name == "blood_splat" { return "shooting-person-with-arrow.wav" }
+    if name == "gate_break" { return "arrow-being-shot-into-hard-wood.wav" }
+    if name == "wall_fall" { return "hitting-large-object-with-sword.wav" }
+    if name == "wall_crack" { return "hard-arrow-thud-into-wooden-po.wav" }
+    if name == "ram_hit" { return "machete-hits-door-and-vibrates.wav" }
+    if name == "ladder_set" { return "hard-arrow-thud-into-wooden-po.wav" }
+    if name == "ladder_fall" { return "machete-hits-door-and-vibrates.wav" }
+    if name == "tower_bridge" { return "hitting-large-object-with-sword.wav" }
+    ""
+}
+
+fn print_real_stats(name: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    let file = real_file_for(name.clone())
+    if file.len() == 0u64 { return true }
+    match load_song_mono("reference/real/weapons/${file}".clone()) {
+        .Some(m) => {
+            let stats = ears.real_stats(m.clone())
+            out_line("     vs ${file}: real bands ${ears.py_list_int(stats.bands.clone())} cen ${stats.centroid} crest ${ears.py_float(stats.crest)}")
+            true
+        }
+        .None => false,
+    }
+}
+
+fn report_canon_line(name: str, width: u64, r: PatchRep) -> str {
+    "${ears.pad_right(name.clone(), width)} ${ears.fixed(ears.f32_as_py(r.report.seconds), 2u64)}s ${ears.fixed(ears.f32_as_py(r.report.lufs), 1u64)}LUFS pk ${ears.fixed(ears.f32_as_py(r.report.peak), 2u64)}@${ears.fixed(ears.f32_as_py(r.report.peak_time) * 1000.0, 0u64)}ms bands ${ears.py_list_int(rep_bands_ints(r.clone()))} cen ${ears.fixed(ears.f32_as_py(r.report.centroid), 0u64)} crest ${ears.fixed(ears.f32_as_py(r.report.crest150), 1u64)} head ${ears.fixed(ears.f32_as_py(r.report.head_db), 1u64)} hp ${ears.fixed(ears.f32_as_py(r.report.hp200_loss_db), 1u64)} end ${ears.fixed(ears.f32_as_py(r.report.end_db), 0u64)} clicks ${r.report.clicks} viol ${ears.py_list_str(r.violations.clone())}"
+}
+
+/// `ears check new_sounds [SOUND...]`: new gameplay and UI sounds beside real recordings.
+pub fn cmd_check_new_sounds(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let names: Vec<str> = []
+    for a in args.slice(2u64, args.len()).clone() {
+        if !a.starts_with("-") {
+            names.push(a.clone())
+        }
+    }
+    if names.len() == 0u64 {
+        names = ["shield_block", "armor_hit", "bone_break", "blood_splat", "body_fall", "axe_chop_wood", "gate_break", "footstep_mud", "footstep_stone", "ui_open", "ui_close", "ui_confirm", "ui_deny"]
+    }
+    let seeds = default_seeds()
+    for name in names.clone() {
+        let patch = "sinew/foundry/patches/${name}.json"
+        let canon = rep_patch(patch.clone(), .None, 0.0)
+        match canon {
+            .None => return 1,
+            .Some(d) => {
+                out_line(report_canon_line(name.clone(), 15u64, d.clone()))
+                if !print_real_stats(name.clone()) { return 1 }
+                let bad: Vec<Vec<str>> = [d.violations.clone()]
+                let seed_reps: Vec<PatchRep> = []
+                for si in 0..seeds.len() {
+                    match rep_patch(patch, .Some(seeds[si]), 0.6) {
+                        .Some(r) => {
+                            seed_reps.push(r.clone())
+                            bad.push(r.violations.clone())
+                        }
+                        .None => return 1,
+                    }
+                }
+                let passed: u64 = 0
+                for v in bad.clone() {
+                    if v.len() == 0u64 { passed += 1 }
+                }
+                let lufs: Vec<f64> = []
+                let peak_ts: Vec<f64> = []
+                for r in seed_reps.clone() {
+                    lufs.push(ears.f32_as_py(r.report.lufs))
+                    peak_ts.push(ears.f32_as_py(r.report.peak_time) * 1000.0)
+                }
+                let worst: Vec<str> = []
+                for v in bad.clone() {
+                    for x in v.clone() {
+                        if worst.len() < 4u64 { worst.push(x.clone()) }
+                    }
+                }
+                out_line("     seeds: ${passed}/${bad.len()} pass; lufs ${ears.fixed(numbers.minimum(lufs.clone()), 1u64)}..${ears.fixed(numbers.maximum(lufs.clone()), 1u64)}; peak times ${ears.fixed(numbers.minimum(peak_ts.clone()), 0u64)}..${ears.fixed(numbers.maximum(peak_ts.clone()), 0u64)} ms; worst viol ${ears.py_list_str(worst.clone())}")
+            }
+        }
+    }
+    0
+}
+
+/// `ears check siege`: siege/collapse sounds, seeds, tower_roll loop seam in WAV and OGG.
+pub fn cmd_check_siege(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    let nonloop: Vec<str> = ["wall_fall", "wall_crack", "ram_hit", "ladder_set", "ladder_fall", "tower_bridge"]
+    let seeds = default_seeds()
+    for name in nonloop {
+        let patch = "sinew/foundry/patches/${name}.json"
+        let canon = rep_patch(patch.clone(), .None, 0.0)
+        match canon {
+            .None => return 1,
+            .Some(d) => {
+                out_line(report_canon_line(name.clone(), 12u64, d.clone()))
+                let allr: Vec<PatchRep> = [d.clone()]
+                for si in 0..seeds.len() {
+                    match rep_patch(patch, .Some(seeds[si]), 0.6) {
+                        .Some(r) => allr.push(r.clone()),
+                        .None => return 1,
+                    }
+                }
+                let nv: u64 = 0
+                let lufs: Vec<f64> = []
+                let peak_ts: Vec<f64> = []
+                let crests: Vec<f64> = []
+                let viol_flat: Vec<str> = []
+                for r in allr.clone() {
+                    if r.violations.len() > 0u64 { nv += 1 }
+                    lufs.push(ears.f32_as_py(r.report.lufs))
+                    peak_ts.push(ears.f32_as_py(r.report.peak_time) * 1000.0)
+                    crests.push(ears.f32_as_py(r.report.crest150))
+                    for x in r.violations.clone() {
+                        viol_flat.push(x.clone())
+                    }
+                }
+                let viol_head: Vec<str> = []
+                for i in 0..std.num.min<u64>(3u64, viol_flat.len()) {
+                    viol_head.push(viol_flat[i].clone())
+                }
+                out_line("     seeds: ${9u64 - nv}/9 renders pass; lufs ${ears.fixed(numbers.minimum(lufs.clone()), 1u64)}..${ears.fixed(numbers.maximum(lufs.clone()), 1u64)}; peak times ${ears.fixed(numbers.minimum(peak_ts.clone()), 0u64)}..${ears.fixed(numbers.maximum(peak_ts.clone()), 0u64)} ms; crest ${ears.fixed(numbers.minimum(crests.clone()), 1u64)}..${ears.fixed(numbers.maximum(crests.clone()), 1u64)}; viol ${ears.py_list_str(viol_head.clone())}")
+                if !print_real_stats(name.clone()) { return 1 }
+            }
+        }
+    }
+    if !ensure_dir("progress/foundry/tmp/siege") { return 1 }
+    let patch = "sinew/foundry/patches/tower_roll.json"
+    let canon = rep_patch(patch.clone(), .None, 0.0)
+    match canon {
+        .None => return 1,
+        .Some(d) => {
+            let wav = "progress/foundry/tmp/siege/tower_roll.wav"
+            if !render_patch_file(patch.clone(), wav.clone()) { return 1 }
+            let y = load_song_sound(wav.clone())
+            match y {
+                .None => return 1,
+                .Some(sound) => {
+                    out_line("tower_roll   ${ears.fixed(ears.f32_as_py(d.report.seconds), 2u64)}s loop ${ears.fixed(ears.f32_as_py(d.report.lufs), 1u64)}LUFS pk ${ears.fixed(ears.f32_as_py(d.report.peak), 2u64)}@${ears.fixed(ears.f32_as_py(d.report.peak_time) * 1000.0, 0u64)}ms bands ${ears.py_list_int(rep_bands_ints(d.clone()))} cen ${ears.fixed(ears.f32_as_py(d.report.centroid), 0u64)} crest ${ears.fixed(ears.f32_as_py(d.report.crest150), 1u64)} head ${ears.fixed(ears.f32_as_py(d.report.head_db), 1u64)} hp ${ears.fixed(ears.f32_as_py(d.report.hp200_loss_db), 1u64)} clicks ${d.report.clicks} viol ${ears.py_list_str(d.violations.clone())}")
+                    let (sl, spl) = ears.seam_of(sound.left.clone())
+                    let (srw, sprw) = ears.seam_of(sound.right.clone())
+                    out_line("     wav seam L ${ears.fixed(sl, 5u64)} / p99 ${ears.fixed(spl, 5u64)} = ${ears.fixed(sl / spl, 2u64)}")
+                    out_line("     wav seam R ${ears.fixed(srw, 5u64)} / p99 ${ears.fixed(sprw, 5u64)} = ${ears.fixed(srw / sprw, 2u64)}")
+                    let ogg = "progress/foundry/tmp/siege/tower_roll.ogg"
+                    let enc_args: Vec<str> = ["-y", "-loglevel", "error", "-i", wav.clone(), "-c:a", "vorbis", "-strict", "-2", "-ac", "2", "-q:a", "5", ogg.clone()]
+                    match run_ffmpeg(enc_args) {
+                        .Some(out) => {
+                            if !(out.status is .Code(0)) {
+                                err_line("ears: check siege: ffmpeg cannot write ${ogg}")
+                                return 1
+                            }
+                        }
+                        .None => {
+                            err_line("ears: check siege: ffmpeg cannot write ${ogg}")
+                            return 1
+                        }
+                    }
+                    match load_ffmpeg_stereo(ogg.clone()) {
+                        .Some(o) => {
+                            let (ol, opl) = ears.seam_of(o.left.clone())
+                            let (orr, opr) = ears.seam_of(o.right.clone())
+                            out_line("     ogg seam L ${ears.fixed(ol, 5u64)} / p99 ${ears.fixed(opl, 5u64)} = ${ears.fixed(ol / opl, 2u64)}  frames ${o.left.len()} vs ${sound.left.len()}")
+                            out_line("     ogg seam R ${ears.fixed(orr, 5u64)} / p99 ${ears.fixed(opr, 5u64)} = ${ears.fixed(orr / opr, 2u64)}  frames ${o.left.len()} vs ${sound.left.len()}")
+                        }
+                        .None => {
+                            err_line("ears: check siege: ffmpeg cannot decode ${ogg}")
+                            return 1
+                        }
+                    }
+                    0
+                }
+            }
+        }
+    }
+}

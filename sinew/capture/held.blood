@@ -307,7 +307,7 @@ fn raised(t: f64, T: f64) -> f64 {
     if t >= T { 1.0 } else { 0.5 - 0.5 * (PI * t / T).cos() }
 }
 
-/// What ears/like.py would call the rise of a raised-cosine attack lasting T seconds, when the top is
+/// What ears like would call the rise of a raised-cosine attack lasting T seconds, when the top is
 /// taken over the first 0.6 s.
 fn rise_of_attack(T: f64) -> f64 {
     let top = raised(0.6, T)
@@ -320,7 +320,7 @@ fn rise_of_attack(T: f64) -> f64 {
     0.6
 }
 
-/// Choose the attack length T whose like.py rise is `target` seconds (small T corrected for the
+/// Choose the attack length T whose ears like rise is `target` seconds (small T corrected for the
 /// shared 1 ms onset ramp and breath noise).
 fn attack_for_rise(target: f64) -> f64 {
     let best_T: f64 = 0.01
@@ -335,12 +335,12 @@ fn attack_for_rise(target: f64) -> f64 {
     if best_T < 0.06 { best_T * 0.66 } else { best_T }
 }
 
-/// Rise as ears/like.py measures it: from the 10 ms RMS crossing 5% of its maximum (the onset) until
+/// Rise as ears like measures it: from the 10 ms RMS crossing 5% of its maximum (the onset) until
 /// the 2 ms RMS first passes 70.7% of its top in the first 0.6 s.
 fn like_rise_seconds(mono: [f32]) -> f64 {
     let n = mono.len()
     if n < 480 { return 0.02 }
-    // 10 ms box RMS to find the onset like like.py's cut()
+    // 10 ms box RMS to find the onset like ears like's cut()
     let bl = 480u64
     let nb = n / bl
     let k: Vec<f64> = Vec.with_capacity(nb)
@@ -516,7 +516,7 @@ pub fn learn_held(mono: [f32], name: str, source: str, licence: str, sure: f32) 
     let steady = if steady > 1e-9 { steady } else { peak }
     let mut_att = 0u64
     while mut_att < nf - 1 && env[mut_att] < 0.9 * steady { mut_att += 1 }
-    // our raised-cosine envelope passes 5% at 0.143 T and 70.7% at 0.636 T, a like.py rise of 0.493 T
+    // our raised-cosine envelope passes 5% at 0.143 T and 70.7% at 0.636 T, a ears like rise of 0.493 T
     let rise_like = like_rise_seconds(mono)
     let attack = clampf(attack_for_rise(rise_like), 0.002, 2.0)
     let _ = mut_att

@@ -1,0 +1,345 @@
+/// Band tables the tools share, once each: the 24 log bands from 40 Hz to 16 kHz in the
+/// three framings the scripts actually used (whole-file rfft of both channels, the first
+/// 0.3 s unwindowed, the first 0.3 s Hann windowed into 32768 bins), the place bed's six
+/// bands with A-weighting, events and movement, the hit shape's six cuts, the fight
+/// sketch's band percentages and envelope times, and the real-recording reference stats.
+namespace ears
+
+/// The 24 log-band edges, 40 Hz to 16 kHz (`np.geomspace(40, 16000, 25)`).
+pub fn edges24() -> Vec<f64> {
+    numbers.geomspace(40.0, 16000.0, 25u64)
+}
+
+/// Raw band sums of a power spectrum over the 24 log bands.
+pub fn bands24_raw(power: [f64], fft_size: u64) -> Vec<f64> {
+    let edges = edges24()
+    let out: Vec<f64> = Vec.with_capacity(24u64)
+    for i in 0..24u64 {
+        out.push(band_sum_half_open(power, fft_size, edges[i], edges[i + 1u64]))
+    }
+    out
+}
+
+/// `sound_metrics.bands_db`: both channels of the first `dur` seconds, each rfft'd into
+/// `fft_size` bins with no window, band powers summed over the channels and normalised.
+pub fn bands_db_of(sound: Sound, dur: f64, fft_size: u64) -> Vec<f64> {
+    let count = trunc_u64(dur * RATE)
+    let left = segment(sound.left.clone(), 0u64, count)
+    let right = segment(sound.right.clone(), 0u64, count)
+    if left.len() == 0u64 && right.len() == 0u64 {
+        return Vec.filled(24u64, -150.0)
+    }
+    let edges = edges24()
+    let acc: Vec<f64> = Vec.filled(24u64, 0.0)
+    for channel in [left, right].clone() {
+        let power = power_padded(channel.clone(), fft_size, false)
+        for i in 0..24u64 {
+            acc[i] += band_sum_half_open(power, fft_size, edges[i], edges[i + 1u64])
+        }
+    }
+    let total: f64 = 0.0
+    for value in acc.clone() {
+        total += value
+    }
+    let out: Vec<f64> = Vec.with_capacity(24u64)
+    for value in acc.clone() {
+        out.push(10.0 * (value / (total + 0.000000000000000000000000000001) + 0.000000000000001).log10())
+    }
+    out
+}
+
+/// `pairdiff.bands24` raw band powers: the mono mean's first `dur` seconds unwindowed,
+/// padded to 4096 samples when short, transform size the next power of two at least its length.
+pub fn bands24_first_raw(mono: [f64], dur: f64) -> Vec<f64> {
+    let m = segment(mono, 0u64, trunc_u64(dur * RATE))
+    if m.len() < 4096u64 {
+        let padded: Vec<f64> = Vec.with_capacity(4096u64)
+        for value in m.clone() {
+            padded.push(value)
+        }
+        while padded.len() < 4096u64 {
+            padded.push(0.0)
+        }
+        m = padded
+    }
+    let fft_size = numbers.next_power_of_two(m.len())
+    let power = power_padded(m.clone(), fft_size, false)
+    bands24_raw(power.clone(), fft_size)
+}
+
+/// The loudness-matched dB form of `bands24_first_raw` (`10 log10(b / sum + 1e-15)`).
+pub fn bands24_first_db(mono: [f64], dur: f64) -> Vec<f64> {
+    let raw = bands24_first_raw(mono, dur)
+    let total: f64 = 0.0
+    for value in raw.clone() {
+        total += value
+    }
+    let out: Vec<f64> = Vec.with_capacity(24u64)
+    for value in raw.clone() {
+        out.push(10.0 * (value / total + 0.000000000000001).log10())
+    }
+    out
+}
+
+/// `check_hit_var.bands24`: the mono mean's first `dur` seconds Hann windowed into 32768 bins.
+pub fn bands24_windowed_db(mono: [f64], dur: f64) -> Vec<f64> {
+    let m = segment(mono, 0u64, trunc_u64(dur * RATE))
+    if m.len() < 64u64 {
+        let padded: Vec<f64> = Vec.with_capacity(64u64)
+        for value in m.clone() {
+            padded.push(value)
+        }
+        while padded.len() < 64u64 {
+            padded.push(0.0)
+        }
+        m = padded
+    }
+    let power = power_padded(m.clone(), 32768u64, true)
+    let raw = bands24_raw(power.clone(), 32768u64)
+    let total: f64 = 0.0
+    for value in raw.clone() {
+        total += value
+    }
+    let out: Vec<f64> = Vec.with_capacity(24u64)
+    for value in raw.clone() {
+        out.push(10.0 * (value / total + 0.000000000000001).log10())
+    }
+    out
+}
+
+/// The place bed's six band cuts, in Hz.
+pub fn place_cuts() -> Vec<(f64, f64)> {
+    [(20.0, 120.0), (120.0, 350.0), (350.0, 1000.0), (1000.0, 2500.0), (2500.0, 5000.0), (5000.0, 10000.0)]
+}
+
+/// What a bed of sound is made of (`reference/place.py`): band shares, the same shares
+/// A-weighted, per-band event rates (5..95 movement in dB), and a tonality from 0 to 1.
+pub struct PlaceMeasure {
+    pub bands: Vec<i64>
+    pub loud: Vec<i64>
+    pub events: Vec<f64>
+    pub movement: Vec<i64>
+    pub tone: f64
+}
+
+/// The place measure of a mono signal (only its first 30 seconds count).
+pub fn place_measure(mono_in: [f64]) -> PlaceMeasure {
+    let y = segment(mono_in, 0u64, trunc_u64(30.0 * RATE))
+    let size: u64 = 2048
+    let frames = power_frames(y.clone(), size, 960u64, size, true)
+    let bins = size / 2u64 + 1u64
+    let mean_power: Vec<f64> = Vec.filled(bins, 0.0)
+    for frame in frames.clone() {
+        for k in 0..bins {
+            mean_power[k] += frame[k]
+        }
+    }
+    if frames.len() > 0u64 {
+        for k in 0..bins {
+            mean_power[k] /= frames.len().to_f64()
+        }
+    }
+    let a_weight: Vec<f64> = Vec.with_capacity(bins)
+    for k in 0..bins {
+        let hz = bin_hz(k, size)
+        let h2 = hz * hz
+        let h4 = ((hz * hz) * (hz * hz))
+        let numerator = 12194.0 * 12194.0 * h4
+        let denominator = (h2 + 20.6 * 20.6) * ((h2 + 107.7 * 107.7) * (h2 + 737.9 * 737.9)).sqrt() * (h2 + 12194.0 * 12194.0)
+        let shaped = numerator / denominator
+        a_weight.push(shaped * shaped)
+    }
+    let cuts = place_cuts()
+    let total_plain: f64 = 0.0
+    let total_loud: f64 = 0.0
+    for k in 0..bins {
+        if bin_hz(k, size) > 20.0 {
+            total_plain += mean_power[k]
+            total_loud += mean_power[k] * a_weight[k]
+        }
+    }
+    let bands: Vec<i64> = []
+    let loud: Vec<i64> = []
+    for cut in cuts.clone() {
+        let plain = band_sum_half_open(mean_power, size, cut.0, cut.1)
+        bands.push(round_int(100.0 * plain / total_plain))
+        let weighted: f64 = 0.0
+        for k in 0..bins {
+            let hz = bin_hz(k, size)
+            if hz >= cut.0 && hz < cut.1 {
+                weighted += mean_power[k] * a_weight[k]
+            }
+        }
+        loud.push(round_int(100.0 * weighted / total_loud))
+    }
+    let events: Vec<f64> = []
+    let movement: Vec<i64> = []
+    let seconds = y.len().to_f64() / RATE
+    for cut in cuts.clone() {
+        let band_db: Vec<f64> = Vec.with_capacity(frames.len())
+        for frame in frames.view_of() {
+            band_db.push(10.0 * (band_sum_half_open(frame.view_of(), size, cut.0, cut.1) + 0.000000000001).log10())
+        }
+        let flags: Vec<bool> = Vec.with_capacity(band_db.len())
+        for i in 0..band_db.len() {
+            let lo = if i >= 25u64 { i - 25u64 } else { 0u64 }
+            let hi = i + 26u64
+            if hi > band_db.len() { hi = band_db.len() }
+            let window: Vec<f64> = Vec.with_capacity(hi - lo)
+            for j in lo..hi {
+                window.push(band_db[j])
+            }
+            flags.push(band_db[i] > numbers.median(window) + 6.0)
+        }
+        let rises: u64 = 0
+        for i in 1..flags.len() {
+            if flags[i] && !flags[i - 1u64] { rises += 1 }
+        }
+        events.push(rounded(rises.to_f64() / seconds, 1))
+        movement.push(round_int(numbers.percentile(band_db.clone(), 95.0) - numbers.percentile(band_db.clone(), 5.0)))
+    }
+    let tone_cols: Vec<u64> = []
+    let tone_frames = frames.len()
+    let tone_sum: f64 = 0.0
+    let tone_count: u64 = 0
+    for k in 0..bins {
+        let hz = bin_hz(k, size)
+        if hz > 150.0 && hz < 6000.0 {
+            tone_cols.push(k)
+        }
+    }
+    let ratios: Vec<f64> = Vec.with_capacity(tone_frames)
+    for frame in frames.clone() {
+        let log_sum: f64 = 0.0
+        let plain_sum: f64 = 0.0
+        for k in tone_cols.clone() {
+            log_sum += (frame[k] + 0.00000000000001).ln()
+            plain_sum += frame[k]
+        }
+        let mean_value = plain_sum / tone_cols.len().to_f64()
+        ratios.push((log_sum / tone_cols.len().to_f64()).exp() / (mean_value + 0.00000000000001))
+        tone_count += 1
+    }
+    if tone_count > 0u64 {
+        tone_sum = numbers.median(ratios.clone())
+    }
+    let tone = rounded(1.0 - tone_sum / 0.56, 2)
+    PlaceMeasure { bands, loud, events, movement, tone }
+}
+
+/// The hit shape's six cuts, in Hz.
+pub fn hit_cuts() -> Vec<(f64, f64)> {
+    [(40.0, 150.0), (150.0, 400.0), (400.0, 1000.0), (1000.0, 2500.0), (2500.0, 6000.0), (6000.0, 16000.0)]
+}
+
+/// Band shares in percent over the hit cuts for one mono slice, Hann windowed whole,
+/// against the power strictly between 40 Hz and 16 kHz (`hit_shape.band`, `check_gore.band`).
+pub fn hit_band_percents(mono: [f64]) -> Vec<f64> {
+    let size = mono.len()
+    let power = power_padded(mono, size, true)
+    let total = band_sum(power, size, 40.0, 16000.0, true, false) + 0.000000000001
+    let out: Vec<f64> = []
+    for cut in hit_cuts().clone() {
+        out.push(100.0 * band_sum_half_open(power, size, cut.0, cut.1) / total)
+    }
+    out
+}
+
+/// Band percentages and envelope times of a whole mono slice (`fight_stats.stats`):
+/// six bands against 20 Hz..10 kHz, the time the 10 ms envelope stays within 20 dB of its
+/// peak, the same from the peak, and the energy centroid.
+pub struct FightStats {
+    pub bands: Vec<f64>
+    pub t20: f64
+    pub t20_from_peak: f64
+    pub centroid: f64
+}
+
+/// The fight statistics of a mono signal.
+pub fn fight_stats(mono: [f64]) -> FightStats {
+    let n = mono.len()
+    let power = power_padded(mono, n, false)
+    let total = band_sum_half_open(power, n, 20.0, 10000.0)
+    let bands: Vec<f64> = []
+    for cut in place_cuts().clone() {
+        bands.push(100.0 * band_sum_half_open(power, n, cut.0, cut.1) / total)
+    }
+    let win: u64 = 480
+    let hop: u64 = 96
+    let env: Vec<f64> = []
+    let limit = if n > win { n - win } else { 1u64 }
+    let start: u64 = 0
+    while start < limit {
+        let frame = segment(mono, start, start + win)
+        env.push(rms_of(frame.clone()))
+        start += hop
+    }
+    let peak_env = max_of(env.clone())
+    let peak_at = argmax_of(env.clone())
+    let threshold = peak_env * std.f64.pow(10.0, -20.0 / 20.0)
+    let last_above: u64 = 0
+    let have_above = false
+    for i in 0..env.len() {
+        if env[i] >= threshold {
+            last_above = i
+            have_above = true
+        }
+    }
+    let t20 = if have_above { (last_above * hop + win).to_f64() / RATE } else { 0.0 }
+    let last_from_peak: u64 = 0
+    let have_from_peak = false
+    for i in peak_at..env.len() {
+        if env[i] >= threshold {
+            last_from_peak = i - peak_at
+            have_from_peak = true
+        }
+    }
+    let t20_peak = if have_from_peak { last_from_peak.to_f64() * hop.to_f64() / RATE } else { 0.0 }
+    let weighted: f64 = 0.0
+    let plain: f64 = 0.0
+    for k in 0..power.len() {
+        weighted += bin_hz(k, n) * power[k]
+        plain += power[k]
+    }
+    FightStats { bands, t20, t20_from_peak: t20_peak, centroid: weighted / plain }
+}
+
+/// Reference-recording stats the new-sounds and siege checks print beside the renders:
+/// five band shares from the first 0.3 s after the half-peak point, its centroid, and the
+/// crest of the first 0.15 s there.
+pub struct RealStats {
+    pub bands: Vec<i64>
+    pub centroid: i64
+    pub crest: f64
+}
+
+/// The reference stats of a mono recording.
+pub fn real_stats(mono: [f64]) -> RealStats {
+    let peak = peak_abs_of(mono)
+    let start: u64 = 0
+    for i in 0..mono.len() {
+        if mono[i].abs() > 0.5 * peak {
+            start = i
+            break
+        }
+    }
+    let seg = segment(mono, start, start + 14400u64)
+    let power = power_padded(seg.clone(), 16384u64, true)
+    let total: f64 = 0.0
+    for value in power.clone() {
+        total += value
+    }
+    let cuts: Vec<(f64, f64)> = [(0.0, 60.0), (60.0, 250.0), (250.0, 2000.0), (2000.0, 6000.0), (6000.0, 24000.0)]
+    let bands: Vec<i64> = []
+    for cut in cuts {
+        bands.push(round_int(100.0 * band_sum_half_open(power, 16384u64, cut.0, cut.1) / total))
+    }
+    let weighted: f64 = 0.0
+    for k in 0..power.len() {
+        weighted += bin_hz(k, 16384u64) * power[k]
+    }
+    let head = segment(mono, start, start + 7200u64)
+    let head_peak = peak_abs_of(head.clone())
+    let crest = rounded(20.0 * (head_peak / (rms_of(head.clone()) + 0.000000000001) + 0.000000000001).log10(), 1)
+    RealStats { bands, centroid: (weighted / total).to_i64(), crest }
+}

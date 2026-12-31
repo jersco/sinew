@@ -1,0 +1,155 @@
+/// Python's own number spellings for printed output: `str(float)` shortest repr, `f"{x:.Nf}"`
+/// fixed point rounding half to even, and width padding. The JSON spellings (`NaN`, `Infinity`)
+/// live in `jsonwrite.blood` with the JSON writer.
+namespace ears
+
+/// Python `str(value)` / `repr(value)` for a float: shortest round-trip decimal, with
+/// `nan` / `inf` / `-inf` for the non-finite values.
+pub fn py_float(value: f64) -> str {
+    if std.f64.is_nan(value) { return "nan" }
+    if std.f64.is_infinite(value) {
+        if value < 0.0 { return "-inf" }
+        return "inf"
+    }
+    numbers.json_number(value)
+}
+
+/// Python `f"{value:.prec}f"`: half to even on the exact binary value, `nan`/`inf` spelled plain.
+pub fn fixed(value: f64, prec: u64) -> str {
+    if std.f64.is_nan(value) { return "nan" }
+    if std.f64.is_infinite(value) {
+        if value < 0.0 { return "-inf" }
+        return "inf"
+    }
+    std.text.fmt_f64_fixed_ties_even(value, prec)
+}
+
+/// Python `f"{value:.prec}f"` right aligned in `width` (spaces on the left).
+pub fn fixed_width(value: f64, prec: u64, width: u64) -> str {
+    pad_left(fixed(value, prec), width)
+}
+
+/// Python `f"{value:.prec}e"`.
+pub fn sci(value: f64, prec: u64) -> str {
+    if std.f64.is_nan(value) { return "nan" }
+    if std.f64.is_infinite(value) {
+        if value < 0.0 { return "-inf" }
+        return "inf"
+    }
+    std.text.fmt_f64_sci(value, prec)
+}
+
+/// A float held as f32, read back the way the Python checks read it: through the shortest
+/// decimal the f32 prints in JSON, parsed again as f64.
+pub fn f32_as_py(x: f32) -> f64 {
+    let text = "${x}"
+    (try std.num.parse_f64(text.clone())).ok() ?? x.to_f64()
+}
+
+/// `f"{x:.prec}f"` for an f32 held value, through `f32_as_py`.
+pub fn fixed_f32(x: f32, prec: u64) -> str {
+    fixed(f32_as_py(x), prec)
+}
+
+/// `f"{x:.prec}f"` width-aligned for an f32 held value.
+pub fn fixed_f32_width(x: f32, prec: u64, width: u64) -> str {
+    pad_left(fixed_f32(x, prec), width)
+}
+
+/// Spaces on the left so the text fills `width` characters, as Python's `>width`.
+pub fn pad_left(text: str, width: u64) -> str {
+    if text.len() >= width { return text.clone() }
+    let out = " ".repeat(width - text.len())
+    out.push(text.clone())
+    out
+}
+
+/// Spaces on the right so the text fills `width` characters, as Python's `<width`.
+pub fn pad_right(text: str, width: u64) -> str {
+    if text.len() >= width { return text.clone() }
+    let out = text.clone()
+    out.push(" ".repeat(width - text.len()))
+    out
+}
+
+/// Python's list spelling for floats: `[1.0, -2.5]`, each value `str()`-ed.
+pub fn py_list_float(values: [f64]) -> str {
+    let parts: Vec<str> = []
+    for value in values {
+        parts.push(py_float(value))
+    }
+    "[${std.text.join(parts, ", ")}]"
+}
+
+/// Python's list spelling for floats rounded first: `[round(v, digits) for v in values]`.
+pub fn py_list_float_rounded(values: [f64], digits: i64) -> str {
+    let parts: Vec<str> = []
+    for value in values {
+        parts.push(py_float(numbers.python_round(value, digits)))
+    }
+    "[${std.text.join(parts, ", ")}]"
+}
+
+/// Python's list spelling for integers: `[1, -2]`.
+pub fn py_list_int(values: [i64]) -> str {
+    let parts: Vec<str> = []
+    for value in values {
+        parts.push("${value}")
+    }
+    "[${std.text.join(parts, ", ")}]"
+}
+
+/// Python's `repr` of a string: single quotes unless the text holds a single quote and no
+/// double quote, backslash escapes for the control characters.
+pub fn py_str_repr(text: str) -> str {
+    let has_single = text.contains("'")
+    let has_double = text.contains("\"")
+    let quote: u8 = if has_single && !has_double { 34u8 } else { 39u8 }
+    let bytes = std.bytes.Bytes.with_capacity(text.len() + 2u64)
+    bytes.push_byte(quote)
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == quote || c == 92u8 {
+            bytes.push_byte(92u8)
+            bytes.push_byte(c)
+        } else if c == 10u8 {
+            bytes.push_str("\\n")
+        } else if c == 13u8 {
+            bytes.push_str("\\r")
+        } else if c == 9u8 {
+            bytes.push_str("\\t")
+        } else if c < 32u8 {
+            bytes.push_str("\\x")
+            bytes.push_byte(hex_digit((c >> 4) & 15u8))
+            bytes.push_byte(hex_digit(c & 15u8))
+        } else {
+            bytes.push_byte(c)
+        }
+    }
+    bytes.push_byte(quote)
+    bytes.to_str() ?? ""
+}
+
+/// Python's list spelling for strings: `['a', 'b']` with `repr` of each element.
+pub fn py_list_str(values: [str]) -> str {
+    let parts: Vec<str> = []
+    for value in values {
+        parts.push(py_str_repr(value.clone()))
+    }
+    "[${std.text.join(parts, ", ")}]"
+}
+
+fn hex_digit(nibble: u8) -> u8 {
+    if nibble < 10u8 { return 48u8 + nibble }
+    87u8 + nibble
+}
+
+/// Half to even rounding at `digits` places, as Python's `round(x, digits)`.
+pub fn rounded(value: f64, digits: i64) -> f64 {
+    numbers.python_round(value, digits)
+}
+
+/// `round(x)` to an integer, truncating the (already whole) rounded float.
+pub fn round_int(value: f64) -> i64 {
+    numbers.python_round(value, 0).to_i64()
+}

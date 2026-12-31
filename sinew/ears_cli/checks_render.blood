@@ -1,0 +1,334 @@
+/// `ears check gore`, `ears check hit_var` and `ears check siege_var`: render a patch
+/// set, hold it against the rules and the pair distances, and (for gore) the sketches.
+namespace ears_cli
+
+fn sketch_mean(fam: str, kind: str) -> Option<(Vec<Vec<f64>>, Vec<f64>)> needs { std.sys.Fs, std.sys.Stdio } {
+    let files = sorted_entries("progress/foundry/gore_sketches", "${fam}_${kind}-".clone(), ".wav")
+    if files.len() == 0u64 { return .None }
+    let band_sums: Vec<Vec<f64>> = []
+    let env_sums: Vec<f64> = []
+    let min_env: u64 = 0
+    let have_env = false
+    for file in files.clone() {
+        let mono = load_song_mono("progress/foundry/gore_sketches/${file}".clone())
+        match mono {
+            .None => return .None,
+            .Some(m) => {
+                let shape = ears.hit_shape(m.clone())
+                for z in 0..3u64 {
+                    if z >= band_sums.len() { band_sums.push(Vec.filled(6u64, 0.0)) }
+                    for b in 0..6u64 {
+                        if z < shape.bands.len() && b < shape.bands[z].len() {
+                            band_sums[z][b] += shape.bands[z][b]
+                        }
+                    }
+                }
+                for i in 0..shape.lead_envelope.len() {
+                    if i >= env_sums.len() { env_sums.push(0.0) }
+                    env_sums[i] += shape.lead_envelope[i]
+                }
+                if !have_env || shape.lead_envelope.len() < min_env {
+                    min_env = shape.lead_envelope.len()
+                    have_env = true
+                }
+            }
+        }
+    }
+    let count = files.len().to_f64()
+    let bands: Vec<Vec<f64>> = []
+    for z in 0..3u64 {
+        let row: Vec<f64> = []
+        for b in 0..6u64 {
+            row.push(band_sums[z][b] / count)
+        }
+        bands.push(row)
+    }
+    let env: Vec<f64> = []
+    for i in 0..min_env {
+        env.push(env_sums[i] / count)
+    }
+    .Some((bands, env))
+}
+
+/// `ears check gore [-q]`: rebuilt blood_splat / body_fall against the gore sketches.
+pub fn cmd_check_gore(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let verbose = !args.contains("-q")
+    if !ensure_dir("progress/foundry/tmp/gore") { return 1 }
+    let fams: Vec<(str, str)> = [("splat", "blood_splat"), ("fall", "body_fall")]
+    let kinds: Vec<str> = ["C", "A", "B", "B", "C"]
+    for fam_pair in fams {
+        let (fam, base) = fam_pair
+        let paths: Vec<str> = ["sinew/foundry/patches/${base}.json".clone()]
+        for k in 1..5u64 {
+            paths.push("sinew/foundry/patches/${base}_v${k}.json".clone())
+        }
+        let wavs: Vec<str> = []
+        let reps: Vec<PatchRep> = []
+        for i in 0..paths.len() {
+            let wav = "progress/foundry/tmp/gore/${base}_${i}.wav"
+            if !render_patch_file(paths[i].clone(), wav.clone()) { return 1 }
+            match rep_patch(paths[i].clone(), .None, 0.0) {
+                .Some(r) => {
+                    wavs.push(wav.clone())
+                    reps.push(r.clone())
+                }
+                .None => return 1,
+            }
+        }
+        let sounds: Vec<ears.Sound> = []
+        for wav in wavs.clone() {
+            match load_song_sound(wav.clone()) {
+                .Some(s) => sounds.push(s.clone()),
+                .None => return 1,
+            }
+        }
+        let summary = ears.pair_summary(sounds.clone(), 0.6)
+        let lufs_vals: Vec<f64> = []
+        let viol_total: u64 = 0
+        for r in reps.clone() {
+            lufs_vals.push(ears.f32_as_py(r.report.lufs))
+            viol_total += r.violations.len()
+        }
+        let above6: u64 = 0
+        for d in summary.all.clone() {
+            if d > 6.0 { above6 += 1 }
+        }
+        out_line("== ${base}: pairs min ${ears.fixed(summary.min, 2u64)} med ${ears.fixed(summary.med, 2u64)} max ${ears.fixed(summary.max, 2u64)} (<2:${summary.below2} >6:${above6})  LUFS spread ${ears.fixed(numbers.maximum(lufs_vals.clone()) - numbers.minimum(lufs_vals.clone()), 2u64)}  violations ${viol_total}")
+        for r in reps.clone() {
+            if r.violations.len() > 0u64 {
+                out_line("   VIOL ${r.patch.name} ${ears.py_list_str(r.violations.clone())}")
+            }
+        }
+        let sketch_bands_a = sketch_mean(fam.clone(), "A")
+        let sketch_bands_b = sketch_mean(fam.clone(), "B")
+        let sketch_bands_c = sketch_mean(fam.clone(), "C")
+        let sketch_sets: Vec<Option<(Vec<Vec<f64>>, Vec<f64>)>> = [sketch_bands_a.clone(), sketch_bands_b.clone(), sketch_bands_c.clone()]
+        let worst_band: f64 = 0.0
+        let worst_env: f64 = 0.0
+        for i in 0..wavs.len() {
+            let kind = kinds[i].clone()
+            let set_idx: u64 = if kind == "A" { 0u64 } else if kind == "B" { 1u64 } else { 2u64 }
+            match sketch_sets[set_idx] {
+                .None => {
+                    err_line("ears: check gore: no sketches for ${fam}_${kind}")
+                    return 1
+                }
+                .Some(pair) => {
+                    let (tb, te) = pair
+                    let mono = ears.mono_of(sounds[i].clone())
+                    let shape = ears.hit_shape(mono.clone())
+                    let mx: f64 = 0.0
+                    let dmat_rows: Vec<str> = []
+                    let zones = std.num.min<u64>(3u64, shape.bands.len())
+                    for z in 0..zones {
+                        let row: Vec<f64> = []
+                        for b in 0..6u64 {
+                            let dd = shape.bands[z][b] - tb[z][b]
+                            row.push(dd)
+                            if dd.abs() > mx { mx = dd.abs() }
+                        }
+                        dmat_rows.push(ears.py_list_float_rounded(row.clone(), 0))
+                    }
+                    let common = std.num.min<u64>(shape.lead_envelope.len(), te.len())
+                    let env_total: f64 = 0.0
+                    for j in 0..common {
+                        env_total += (shape.lead_envelope[j] - te[j]).abs()
+                    }
+                    let me = if common > 0u64 { env_total / common.to_f64() } else { 0.0 }
+                    if mx > worst_band { worst_band = mx }
+                    if me > worst_env { worst_env = me }
+                    let tag = if i == 0u64 { "canon" } else { "v${i}" }
+                    let r = reps[i].clone()
+                    out_line("  ${ears.pad_right(tag.clone(), 5u64)} kind ${kind} ${ears.fixed(ears.f32_as_py(r.report.seconds), 2u64)}s lufs ${ears.fixed(ears.f32_as_py(r.report.lufs), 1u64)} pk ${shape.peak_block * 20u64}ms bands maxdiff ${ears.fixed(mx, 0u64)} envdiff ${ears.fixed(me, 1u64)} dB  crest ${ears.fixed(ears.f32_as_py(r.report.crest150), 1u64)} head ${ears.fixed(ears.f32_as_py(r.report.head_db), 1u64)} hp ${ears.fixed(ears.f32_as_py(r.report.hp200_loss_db), 1u64)} end ${ears.fixed(ears.f32_as_py(r.report.end_db), 0u64)} clicks ${r.report.clicks} cen ${ears.fixed(ears.f32_as_py(r.report.centroid), 0u64)}  banddiff [${std.text.join(dmat_rows, ", ")}]")
+                }
+            }
+        }
+        out_line("  worst band diff ${ears.fixed(worst_band, 0u64)} (limit 12), worst env diff ${ears.fixed(worst_env, 1u64)} dB (limit 4)")
+        if verbose {
+            out_line("  pair matrix:")
+            print_matrix(summary.matrix.clone(), "    ")
+        }
+    }
+    0
+}
+
+/// `ears check hit_var [SOUND...]`: variation patches against rules and pair distances.
+pub fn cmd_check_hit_var(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let names: Vec<str> = if args.len() > 2u64 {
+        args.slice(2u64, args.len()).clone()
+    } else {
+        ["sword_clash", "sword_flesh", "arrow_hit", "arrow_flesh", "build_place_small"]
+    }
+    if !ensure_dir("progress/foundry/tmp/hitvar") { return 1 }
+    for name in names.clone() {
+        let paths: Vec<str> = ["sinew/foundry/patches/${name}.json".clone()]
+        for k in 1..9u64 {
+            paths.push("sinew/foundry/patches/${name}_v${k}.json".clone())
+        }
+        let specs: Vec<Vec<f64>> = []
+        let lufs: Vec<f64> = []
+        let cents: Vec<f64> = []
+        let viols: Vec<Vec<str>> = []
+        for i in 0..paths.len() {
+            let wav = "progress/foundry/tmp/hitvar/${name}_${i}.wav"
+            if !render_patch_file(paths[i].clone(), wav.clone()) { return 1 }
+            match rep_patch(paths[i].clone(), .None, 0.0) {
+                .Some(r) => {
+                    lufs.push(ears.f32_as_py(r.report.lufs))
+                    cents.push(ears.f32_as_py(r.report.centroid))
+                    viols.push(r.violations.clone())
+                }
+                .None => return 1,
+            }
+            match load_song_sound(wav.clone()) {
+                .Some(s) => specs.push(ears.bands24_windowed_db(ears.mono_of(s.clone()), 0.3)),
+                .None => return 1,
+            }
+        }
+        let n = paths.len()
+        let matrix: Vec<Vec<f64>> = []
+        for _ in 0..n {
+            matrix.push(Vec.filled(n, 0.0))
+        }
+        let diffs: Vec<f64> = []
+        for i in 0..n {
+            for j in i + 1u64..n {
+                let total: f64 = 0.0
+                for b in 0..24u64 {
+                    total += (specs[i][b] - specs[j][b]).abs()
+                }
+                let mean = total / 24.0
+                matrix[i][j] = mean
+                matrix[j][i] = mean
+                diffs.push(mean)
+            }
+        }
+        let below2: u64 = 0
+        let above5: u64 = 0
+        let nbad: u64 = 0
+        for d in diffs.clone() {
+            if d < 2.0 { below2 += 1 }
+            if d > 5.0 { above5 += 1 }
+        }
+        for v in viols.clone() {
+            nbad += v.len()
+        }
+        out_line("${ears.pad_right(name.clone(), 18u64)} pairs min ${ears.fixed(numbers.minimum(diffs.clone()), 2u64)} p25 ${ears.fixed(numbers.percentile(diffs.clone(), 25.0), 2u64)} med ${ears.fixed(numbers.median(diffs.clone()), 2u64)} max ${ears.fixed(numbers.maximum(diffs.clone()), 2u64)}  <2: ${below2} >5: ${above5}  lufs spread ${ears.fixed(numbers.maximum(lufs.clone()) - numbers.minimum(lufs.clone()), 2u64)}  centroids ${ears.fixed(numbers.minimum(cents.clone()), 0u64)}..${ears.fixed(numbers.maximum(cents.clone()), 0u64)}  violations ${nbad}")
+        for v in viols.clone() {
+            for x in v.clone() {
+                out_line("    VIOLATION ${x}")
+            }
+        }
+        print_matrix(matrix.clone(), "   ")
+        let members = ears.json_obj()
+        let matrix_json: Vec<ears.Json> = []
+        for row in matrix.clone() {
+            let cells: Vec<ears.Json> = []
+            for value in row.clone() {
+                cells.push(ears.Json.Float(value))
+            }
+            matrix_json.push(ears.Json.Arr(cells.clone()))
+        }
+        members.push(("matrix", ears.Json.Arr(matrix_json.clone())))
+        let lufs_json: Vec<ears.Json> = []
+        for value in lufs.clone() {
+            lufs_json.push(ears.Json.Float(value))
+        }
+        members.push(("lufs", ears.Json.Arr(lufs_json.clone())))
+        let cents_json: Vec<ears.Json> = []
+        for value in cents.clone() {
+            cents_json.push(ears.Json.Float(value))
+        }
+        members.push(("centroids", ears.Json.Arr(cents_json.clone())))
+        let viols_json: Vec<ears.Json> = []
+        for v in viols.clone() {
+            let cells: Vec<ears.Json> = []
+            for x in v.clone() {
+                cells.push(ears.Json.Str(x.clone()))
+            }
+            viols_json.push(ears.Json.Arr(cells.clone()))
+        }
+        members.push(("violations", ears.Json.Arr(viols_json.clone())))
+        let text = ears.json_dumps_indent1(ears.Json.Obj(members.clone()))
+        let out_path = "progress/foundry/tmp/hitvar/${name}.json"
+        std.sys.Fs.write(out_path.clone(), std.bytes.of_str(text.clone())) catch { e => {
+            err_line("ears: cannot write ${out_path}: ${e}")
+            return 1
+        } }
+    }
+    0
+}
+
+/// `ears check siege_var [-q] [SOUND...]`: siege variant patches against rules and pairs.
+pub fn cmd_check_siege_var(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let verbose = !args.contains("-q")
+    let names: Vec<str> = []
+    for a in args.slice(2u64, args.len()).clone() {
+        if !a.starts_with("-") {
+            names.push(a.clone())
+        }
+    }
+    if names.len() == 0u64 {
+        names = ["wall_fall", "wall_crack", "ram_hit", "ladder_set", "ladder_fall", "tower_bridge"]
+    }
+    if !ensure_dir("progress/foundry/tmp/sv") { return 1 }
+    for name in names.clone() {
+        let paths: Vec<str> = ["sinew/foundry/patches/${name}.json".clone()]
+        for k in 1..5u64 {
+            paths.push("sinew/foundry/patches/${name}_v${k}.json".clone())
+        }
+        let wavs: Vec<str> = []
+        let reps: Vec<PatchRep> = []
+        for i in 0..paths.len() {
+            let exists = std.sys.Fs.exists(paths[i].clone()) catch { std.sys.IoError { kind, path } => false }
+            if !exists { continue }
+            let wav = "progress/foundry/tmp/sv/${name}_${i}.wav"
+            if !render_patch_file(paths[i].clone(), wav.clone()) { return 1 }
+            match rep_patch(paths[i].clone(), .None, 0.0) {
+                .Some(r) => {
+                    if r.violations.len() > 0u64 {
+                        out_line("  ${base_name(paths[i].clone())} VIOLATIONS: ${ears.py_list_str(r.violations.clone())}")
+                    }
+                    wavs.push(wav.clone())
+                    reps.push(r.clone())
+                }
+                .None => return 1,
+            }
+        }
+        let n = wavs.len()
+        if n < 2u64 {
+            out_line("${name} missing variants")
+            continue
+        }
+        let sounds: Vec<ears.Sound> = []
+        for wav in wavs.clone() {
+            match load_song_sound(wav.clone()) {
+                .Some(s) => sounds.push(s.clone()),
+                .None => return 1,
+            }
+        }
+        let summary = ears.pair_summary(sounds.clone(), 0.6)
+        let lufs: Vec<f64> = []
+        let secs: Vec<f64> = []
+        let peak_ts: Vec<f64> = []
+        for r in reps.clone() {
+            lufs.push(ears.f32_as_py(r.report.lufs))
+            secs.push(ears.f32_as_py(r.report.seconds))
+            peak_ts.push(ears.f32_as_py(r.report.peak_time) * 1000.0)
+        }
+        out_line("${ears.pad_right(name.clone(), 12u64)} n=${n} pairs min ${ears.fixed(summary.min, 2u64)} med ${ears.fixed(summary.med, 2u64)} max ${ears.fixed(summary.max, 2u64)} <2:${summary.below2} >5:${summary.above5}  LUFS ${ears.fixed(numbers.minimum(lufs.clone()), 1u64)}..${ears.fixed(numbers.maximum(lufs.clone()), 1u64)} spread ${ears.fixed(numbers.maximum(lufs.clone()) - numbers.minimum(lufs.clone()), 2u64)}  sec ${ears.fixed(numbers.minimum(secs.clone()), 2u64)}..${ears.fixed(numbers.maximum(secs.clone()), 2u64)}  peakT ${ears.fixed(numbers.minimum(peak_ts.clone()), 0u64)}..${ears.fixed(numbers.maximum(peak_ts.clone()), 0u64)}ms")
+        if verbose {
+            print_matrix(summary.matrix.clone(), "   ")
+            for i in 0..reps.len() {
+                let r = reps[i].clone()
+                out_line("   [${i}] ${ears.pad_right(base_name(paths[i].clone()), 22u64)} ${ears.fixed(ears.f32_as_py(r.report.seconds), 2u64)}s lufs ${ears.fixed(ears.f32_as_py(r.report.lufs), 1u64)} peak ${ears.fixed(ears.f32_as_py(r.report.peak), 2u64)}@${ears.fixed(ears.f32_as_py(r.report.peak_time) * 1000.0, 0u64)}ms bands ${ears.py_list_int(rep_bands_ints(r.clone()))} cen ${ears.fixed(ears.f32_as_py(r.report.centroid), 0u64)} crest ${ears.fixed(ears.f32_as_py(r.report.crest150), 1u64)} head ${ears.fixed(ears.f32_as_py(r.report.head_db), 1u64)}")
+            }
+            if name == "wall_fall" {
+                let c1 = ears.curve_corr_summary(sounds.clone(), true)
+                let c2 = ears.curve_corr_summary(sounds.clone(), false)
+                out_line("   wall_fall 100ms curve corr pad: min ${ears.fixed(c1.min, 2u64)} med ${ears.fixed(c1.med, 2u64)} max ${ears.fixed(c1.max, 2u64)}; common-min: max ${ears.fixed(c2.max, 2u64)}")
+            }
+        }
+    }
+    0
+}

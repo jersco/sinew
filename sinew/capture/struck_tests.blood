@@ -1,7 +1,7 @@
 /// Tests for struck learning, playing, mixing and tuning against CAPTURE.md.
 namespace capture
 
-/// 2 ms RMS envelope, as ears/like.py measures it: ms until it first passes 70.7% of the top of the first 0.6 s.
+/// 2 ms RMS envelope, as ears like measures it: ms until it first passes 70.7% of the top of the first 0.6 s.
 priv fn measured_rise_ms(x: [f32]) -> f64 {
     let n = x.len()
     let top_n = if n < 28800 { n } else { 28800 }

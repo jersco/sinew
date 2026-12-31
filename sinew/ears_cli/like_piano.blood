@@ -1,0 +1,324 @@
+/// The `like`, `piano_attack` and `piano_compare` commands: one real note beside ours.
+namespace ears_cli
+
+/// A member of a foundry JSON object by key.
+pub fn jfield(v: foundry.JVal, key: str) -> Option<foundry.JVal> {
+    if v.kind != 5u8 { return .None }
+    for member in v.obj.clone() {
+        if member.key == key { return .Some(member.val.clone()) }
+    }
+    .None
+}
+
+/// A foundry JSON value as an ears JSON value (numbers become floats; the files read
+/// here hold no integer-valued numbers that must stay spelled as ints).
+pub fn jval_to_json(v: foundry.JVal) -> ears.Json {
+    if v.kind == 0u8 { return ears.Json.Null }
+    if v.kind == 1u8 { return ears.Json.Bool(v.num > 0.5) }
+    if v.kind == 2u8 { return ears.Json.Float(v.num) }
+    if v.kind == 3u8 { return ears.Json.Str(v.text.clone()) }
+    if v.kind == 4u8 {
+        let items: Vec<ears.Json> = []
+        for item in v.arr.clone() {
+            items.push(jval_to_json(item.clone()))
+        }
+        return ears.Json.Arr(items)
+    }
+    let members: Vec<(str, ears.Json)> = []
+    for member in v.obj.clone() {
+        members.push((member.key.clone(), jval_to_json(member.val.clone())))
+    }
+    ears.Json.Obj(members)
+}
+
+fn opt_list_int(values: Option<Vec<i64>>) -> str {
+    match values {
+        .Some(row) => ears.py_list_int(row.clone()),
+        .None => "None",
+    }
+}
+
+fn bands_text(look: ears.LikeLook) -> str {
+    let parts: Vec<str> = []
+    for entry in look.bands.clone() {
+        parts.push(opt_list_int(entry.clone()))
+    }
+    "[${std.text.join(parts, ", ")}]"
+}
+
+fn level_text(look: ears.LikeLook) -> str {
+    let parts: Vec<str> = []
+    for entry in look.level.clone() {
+        match entry {
+            .Some(v) => parts.push("${v}"),
+            .None => parts.push("None"),
+        }
+    }
+    "[${std.text.join(parts, ", ")}]"
+}
+
+fn pair_text(values: Option<(f64, f64)>) -> str {
+    match values {
+        .Some(pair) => "[${ears.py_float(pair.0)}, ${ears.py_float(pair.1)}]",
+        .None => "None",
+    }
+}
+
+/// The printed `like` look for one file: name, then `key value` lines in dict order.
+pub fn print_like_look(file: str, look: ears.LikeLook) needs { std.sys.Stdio } {
+    out_line(base_name(file.clone()))
+    out_line("   seconds ${ears.py_float(look.seconds)}")
+    match look.midi {
+        .Some(m) => out_line("   midi ${ears.py_float(m)}"),
+        .None => out_line("   midi None"),
+    }
+    out_line("   rise_ms ${ears.py_float(look.rise_ms)}")
+    out_line("   level ${level_text(look.clone())}")
+    out_line("   bands ${bands_text(look.clone())}")
+    match look.partials.clone() {
+        .Some(p) => out_line("   partials ${ears.py_list_int(p.clone())}"),
+        .None => {}
+    }
+    match look.between_db {
+        .Some(v) => out_line("   between_db ${ears.py_float(v)}"),
+        .None => {}
+    }
+    match look.vibrato_cents.clone() {
+        .Some(_) => out_line("   vibrato_cents ${pair_text(look.vibrato_cents)}"),
+        .None => {}
+    }
+    match look.vibrato_db.clone() {
+        .Some(_) => out_line("   vibrato_db ${pair_text(look.vibrato_db)}"),
+        .None => {}
+    }
+}
+
+fn load_like_mono(path: str) -> Option<Vec<f64>> needs { std.sys.Process, std.sys.Stdio } {
+    match load_ffmpeg_stereo(path.clone()) {
+        .Some(sound) => .Some(ears.mono_of(sound.clone())),
+        .None => {
+            err_line("ears: like: ffmpeg cannot decode ${path}")
+            .None
+        }
+    }
+}
+
+/// `ears like --pitches`: write each real file's heard pitch into SOURCES.json.
+pub fn cmd_like_pitches() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    let path = "reference/real/SOURCES.json"
+    let bytes = std.sys.Fs.read(path.clone()) catch { e => {
+        err_line("ears: cannot read ${path}: ${e}")
+        return 1
+    } }
+    let root = foundry.json_parse(bytes.clone()) catch { e => {
+        err_line("${path}:${e.line}:${e.col}: ${e.message}")
+        return 1
+    } }
+    if root.kind != 4u8 {
+        err_line("ears: ${path}: expected a list")
+        return 1
+    }
+    let entries = root.arr.clone()
+    let rows: Vec<ears.Json> = []
+    for entry in entries {
+        let file_value = jfield(entry.clone(), "file")
+        let file = match file_value {
+            .Some(v) => v.text.clone(),
+            .None => "",
+        }
+        let full = "reference/real/${file}"
+        let mono = load_like_mono(full.clone())
+        match mono {
+            .None => return 1,
+            .Some(m) => {
+                let look = ears.like_look(m.clone(), .None)
+                match look.midi {
+                    .Some(midi) => out_line("${file} ${ears.py_float(midi)} ${ears.py_float(look.rise_ms)}"),
+                    .None => out_line("${file} None ${ears.py_float(look.rise_ms)}"),
+                }
+                let members: Vec<(str, ears.Json)> = []
+                for member in entry.obj.clone() {
+                    let key = member.key.clone()
+                    if key == "midi_heard" {
+                        members.push((key.clone(), match look.midi {
+                            .Some(v) => ears.Json.Float(v),
+                            .None => ears.Json.Null,
+                        }))
+                    } else if key == "rise_ms" {
+                        members.push((key.clone(), ears.Json.Float(look.rise_ms)))
+                    } else {
+                        members.push((key.clone(), jval_to_json(member.val.clone())))
+                    }
+                }
+                let have_midi = false
+                let have_rise = false
+                for member in entry.obj.clone() {
+                    if member.key == "midi_heard" { have_midi = true }
+                    if member.key == "rise_ms" { have_rise = true }
+                }
+                if !have_midi {
+                    members.push(("midi_heard", match look.midi {
+                        .Some(v) => ears.Json.Float(v),
+                        .None => ears.Json.Null,
+                    }))
+                }
+                if !have_rise {
+                    members.push(("rise_ms", ears.Json.Float(look.rise_ms)))
+                }
+                rows.push(ears.Json.Obj(members.clone()))
+            }
+        }
+    }
+    let text = ears.json_dumps_indent1(ears.Json.Arr(rows.clone()))
+    let out_bytes = std.bytes.of_str(text.clone())
+    std.sys.Fs.write(path.clone(), out_bytes.clone()) catch { e => {
+        err_line("ears: cannot write ${path}: ${e}")
+        return 1
+    } }
+    0
+}
+
+/// `ears like REAL.wav [OURS.wav] [--midi N]`.
+pub fn cmd_like(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    if args.len() < 2u64 {
+        err_line("usage: ears like REAL.wav [OURS.wav] [--midi N]")
+        return 2
+    }
+    if args[1] == "--pitches" { return cmd_like_pitches() }
+    let midi: Option<f64> = .None
+    let files: Vec<str> = []
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "--midi" {
+            if i + 1u64 >= args.len() {
+                err_line("ears: like: --midi needs a number")
+                return 2
+            }
+            let value = (try std.num.parse_f64(args[i + 1u64].clone())).ok()
+            match value {
+                .Some(v) => midi = .Some(v),
+                .None => {
+                    err_line("ears: like: --midi \"${args[i + 1u64]}\" is not a number")
+                    return 2
+                }
+            }
+            i += 2u64
+        } else {
+            files.push(a.clone())
+            i += 1u64
+        }
+    }
+    let edges = ears.like_band_edges()
+    let edge_parts: Vec<str> = []
+    for e in edges.clone() {
+        edge_parts.push("${e}")
+    }
+    out_line("bands Hz [${std.text.join(edge_parts, ", ")}]")
+    let looks: Vec<ears.LikeLook> = []
+    for file in files.clone() {
+        let mono = load_like_mono(file.clone())
+        match mono {
+            .Some(m) => {
+                let look = ears.like_look(m.clone(), midi)
+                print_like_look(file.clone(), look.clone())
+                looks.push(look.clone())
+            }
+            .None => return 1,
+        }
+    }
+    if looks.len() > 1u64 {
+        out_line("far ${ears.py_float(ears.like_far(looks[0].clone(), looks[1].clone()))} dB")
+    }
+    0
+}
+
+/// `ears piano_attack OUR_SINGLES.wav`: the start of each note beside the Steinway.
+pub fn cmd_piano_attack(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Process } {
+    if args.len() < 2u64 {
+        err_line("usage: ears piano_attack OUR_SINGLES.wav")
+        return 2
+    }
+    let cuts = ears.piano_cuts()
+    let cut_parts: Vec<str> = []
+    for cut in cuts.clone() {
+        cut_parts.push("(${cut.0.to_i64()}, ${cut.1.to_i64()})")
+    }
+    out_line("bands [${std.text.join(cut_parts, ", ")}]")
+    let ours = load_like_mono(args[1].clone())
+    match ours {
+        .None => return 1,
+        .Some(x) => {
+            let midis: Vec<f64> = [33.0, 45.0, 57.0, 69.0, 81.0, 93.0]
+            let windows = ears.piano_attack_windows()
+            for n in 0..6u64 {
+                let midi = midis[n]
+                let real_path = "reference/iowa-piano/Piano.ff.A${n + 1u64}.aiff"
+                let real_mono = load_like_mono(real_path.clone())
+                match real_mono {
+                    .None => return 1,
+                    .Some(rm) => {
+                        let real = ears.piano_attack_look(rm.clone(), midi)
+                        let start = (2u64 * n + 1u64) * 192000u64
+                        let seg = ears.segment(x, start, start + 192000u64)
+                        let our = ears.piano_attack_look(seg.clone(), midi)
+                        out_line("== A${n + 1u64}")
+                        for w in 0..windows.len() {
+                            let key = "${(windows[w].0 * 1000.0).to_i64()}-${(windows[w].1 * 1000.0).to_i64()}ms"
+                            out_line("  ${ears.pad_left(key.clone(), 10u64)} real ${ears.py_list_int(real.windows[w].clone())}  ours ${ears.py_list_int(our.windows[w].clone())}")
+                        }
+                        out_line("  centroid over time: real ${ears.py_list_int(real.centroid.clone())}  ours ${ears.py_list_int(our.centroid.clone())}")
+                        out_line("  between partials dB: real ${ears.py_float(real.between_db)}  ours ${ears.py_float(our.between_db)}")
+                        out_line("  fall dB/s, partials 1-8: real ${ears.py_list_int(real.fall.clone())}  ours ${ears.py_list_int(our.fall.clone())}")
+                        out_line("  peak ms: real ${real.peak_ms}  ours ${our.peak_ms}")
+                        out_line("  to -3 dB ms: real ${ears.py_float(real.ten_ms)}  ours ${ears.py_float(our.ten_ms)}")
+                        out_line("  crest: real ${ears.py_float(real.crest)}  ours ${ears.py_float(our.crest)}")
+                    }
+                }
+            }
+            0
+        }
+    }
+}
+
+fn piano_compare_dict_text(look: ears.PianoCompare) -> str {
+    "{'env': ${ears.py_list_int(look.env.clone())}, 'part': ${ears.py_list_int(look.part.clone())}, 'cen': ${look.cen}, 'lev': ${look.lev}}"
+}
+
+/// `ears piano_compare [OUR_SINGLES.wav]`: a real Steinway beside ours, note by note.
+pub fn cmd_piano_compare(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Process } {
+    out_line("env = dB after .25 .5 1 2 3 s; partials 1-8 against the first; centroid of the first 200 ms")
+    let midis: Vec<f64> = [33.0, 45.0, 57.0, 69.0, 81.0, 93.0]
+    let dyns: Vec<str> = ["pp", "mf", "ff"]
+    for n in 0..6u64 {
+        for di in 0..dyns.len() {
+            let path = "reference/iowa-piano/Piano.${dyns[di]}.A${n + 1u64}.aiff"
+            let mono = load_like_mono(path.clone())
+            match mono {
+                .Some(m) => {
+                    let look = ears.piano_compare_look(m.clone(), midis[n])
+                    out_line("real ${midis[n].to_i64()} ${dyns[di]} ${piano_compare_dict_text(look.clone())}")
+                }
+                .None => return 1,
+            }
+        }
+    }
+    if args.len() > 1u64 {
+        let mono = load_like_mono(args[1].clone())
+        match mono {
+            .None => return 1,
+            .Some(x) => {
+                let vels: Vec<f64> = [0.3, 0.9]
+                for n in 0..6u64 {
+                    for j in 0..2u64 {
+                        let start = (2u64 * n + j) * 192000u64
+                        let seg = ears.segment(x, start, start + 192000u64)
+                        let look = ears.piano_compare_look(seg.clone(), midis[n])
+                        out_line("ours ${midis[n].to_i64()} ${ears.py_float(vels[j])} ${piano_compare_dict_text(look.clone())}")
+                    }
+                }
+            }
+        }
+    }
+    0
+}

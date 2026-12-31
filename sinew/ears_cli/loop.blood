@@ -1,0 +1,367 @@
+/// `ears check loop [DIR]`: a loop WAV against its stems zip (seam, sum, chunks),
+/// the port of `progress/studio/check_loop.py`. The Python read two fixed files in a
+/// scratch folder; here the folder is the optional argument (default the current one).
+namespace ears_cli
+
+struct LoopWav {
+    channels: Vec<Vec<f64>>
+    sr: u64
+    sampwidth: u64
+    tags: Vec<str>
+}
+
+fn u32_le(bytes: [u8], at: u64) -> u64 {
+    bytes[at].to_u64() | (bytes[at + 1u64].to_u64() << 8) | (bytes[at + 2u64].to_u64() << 16) | (bytes[at + 3u64].to_u64() << 24)
+}
+
+fn u16_le(bytes: [u8], at: u64) -> u64 {
+    bytes[at].to_u64() | (bytes[at + 1u64].to_u64() << 8)
+}
+
+fn tag_text(bytes: [u8], at: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(4u64)
+    for i in 0..4u64 {
+        let c = bytes[at + i]
+        if c < 128u8 {
+            out.push_byte(c)
+        } else {
+            out.push_byte(0xefu8)
+            out.push_byte(0xbfu8)
+            out.push_byte(0xbdu8)
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// Reads a loop WAV: samples (16 or 24 bit), its rate and width, and chunk tags.
+fn loop_wav_read(bytes: [u8]) -> Option<LoopWav> needs { std.sys.Stdio } {
+    let tags: Vec<str> = ["RIFF"]
+    let sr: u64 = 0
+    let sampwidth: u64 = 0
+    let pos: u64 = 12
+    while pos + 8u64 <= bytes.len() {
+        let size = u32_le(bytes, pos + 4u64)
+        let body = pos + 8u64
+        let tag = tag_text(bytes, pos)
+        tags.push(tag.clone())
+        if tag == "fmt " && body + 16u64 <= bytes.len() {
+            sr = u32_le(bytes, body + 4u64)
+            sampwidth = u16_le(bytes, body + 14u64) / 8u64
+        }
+        if size > bytes.len() { break }
+        pos = body + size + (size & 1u64)
+    }
+    if sampwidth != 2u64 && sampwidth != 3u64 {
+        err_line("ears: check loop: unsupported WAV width ${sampwidth}")
+        return .None
+    }
+    let channels = numbers.wav_load(bytes.clone()) catch { numbers.WavError.Fail { text } => {
+        err_line("ears: check loop: ${text}")
+        return .None
+    } }
+    .Some(LoopWav { channels, sr, sampwidth, tags })
+}
+
+fn zip_inflate(data: [u8], expected: u64) -> Option<Vec<u8>> {
+    let cap = if expected == 4294967295u64 { 536870912u64 } else { expected }
+    match (try std.compress.deflate.inflate_raw(data.clone(), cap)).ok() {
+        .Some(out) => .Some(out),
+        .None => .None,
+    }
+}
+
+/// Reads a zip archive's entries in archive order (stored or deflated), as
+/// Python's `zipfile` namelist and read would give them.
+fn zip_read(bytes: [u8]) -> Option<Vec<(str, Vec<u8>)>> {
+    if bytes.len() < 22u64 { return .None }
+    let eocd: u64 = 0
+    let have = false
+    let start = if bytes.len() > 65557u64 { bytes.len() - 65557u64 } else { 0u64 }
+    let at = start
+    while at + 22u64 <= bytes.len() {
+        if bytes[at] == 80u8 && bytes[at + 1u64] == 75u8 && bytes[at + 2u64] == 5u8 && bytes[at + 3u64] == 6u8 {
+            eocd = at
+            have = true
+        }
+        at += 1
+    }
+    if !have { return .None }
+    let total = u16_le(bytes, eocd + 10u64)
+    let pos = u32_le(bytes, eocd + 16u64)
+    let out: Vec<(str, Vec<u8>)> = []
+    for _ in 0..total {
+        if pos + 46u64 > bytes.len() { return .None }
+        if !(bytes[pos] == 80u8 && bytes[pos + 1u64] == 75u8 && bytes[pos + 2u64] == 1u8 && bytes[pos + 3u64] == 2u8) { return .None }
+        let method = u16_le(bytes, pos + 10u64)
+        let comp_size = u32_le(bytes, pos + 20u64)
+        let plain_size = u32_le(bytes, pos + 24u64)
+        let name_len = u16_le(bytes, pos + 28u64)
+        let extra_len = u16_le(bytes, pos + 30u64)
+        let comment_len = u16_le(bytes, pos + 32u64)
+        let local_off = u32_le(bytes, pos + 42u64)
+        if pos + 46u64 + name_len > bytes.len() { return .None }
+        let name_bytes: Vec<u8> = []
+        for i in 0..name_len {
+            name_bytes.push(bytes[pos + 46u64 + i])
+        }
+        let name = str.from_utf8(name_bytes.clone()) ?? ""
+        if local_off + 30u64 > bytes.len() { return .None }
+        let local_name_len = u16_le(bytes, local_off + 26u64)
+        let local_extra_len = u16_le(bytes, local_off + 28u64)
+        let data_start = local_off + 30u64 + local_name_len + local_extra_len
+        if data_start + comp_size > bytes.len() { return .None }
+        let comp: Vec<u8> = []
+        for i in 0..comp_size {
+            comp.push(bytes[data_start + i])
+        }
+        let data: Vec<u8> = if method == 0u64 {
+            comp.clone()
+        } else if method == 8u64 {
+            match zip_inflate(comp.clone(), plain_size) {
+                .Some(d) => d,
+                .None => return .None,
+            }
+        } else {
+            return .None
+        }
+        out.push((name.clone(), data.clone()))
+        pos += 46u64 + name_len + extra_len + comment_len
+    }
+    .Some(out.clone())
+}
+
+/// One JSON field spelled as Python `str(value)` would spell it (from the raw text, so
+/// an integer stays an integer); "None" when absent.
+fn json_raw_field(text: str, key: str) -> str {
+    let needle = "\"${key}\""
+    let at: u64 = 0
+    let found: Option<u64> = .None
+    while at + needle.len() <= text.len() {
+        let ok = true
+        for j in 0..needle.len() {
+            if text.byte(at + j) != needle.byte(j) { ok = false }
+        }
+        if ok {
+            found = .Some(at)
+            break
+        }
+        at += 1
+    }
+    match found {
+        .None => "None",
+        .Some(start) => {
+            let i = start + needle.len()
+            while i < text.len() && text.byte(i) != 58u8 { i += 1 }
+            if i >= text.len() { return "None" }
+            i += 1
+            while i < text.len() {
+                let c = text.byte(i)
+                if c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8 { i += 1 } else { break }
+            }
+            if i >= text.len() { return "None" }
+            let c = text.byte(i)
+            if c == 34u8 {
+                let j = i + 1u64
+                let value = ""
+                while j < text.len() {
+                    let d = text.byte(j)
+                    if d == 92u8 && j + 1u64 < text.len() {
+                        value.push(text[j + 1u64..j + 2u64].clone())
+                        j += 2u64
+                    } else if d == 34u8 {
+                        break
+                    } else {
+                        value.push(text[j..j + 1u64].clone())
+                        j += 1u64
+                    }
+                }
+                value
+            } else if c == 110u8 {
+                "None"
+            } else if c == 116u8 {
+                "True"
+            } else if c == 102u8 {
+                "False"
+            } else {
+                let begin = i
+                while i < text.len() {
+                    let d = text.byte(i)
+                    if (d >= 48u8 && d <= 57u8) || d == 45u8 || d == 46u8 || d == 101u8 || d == 69u8 || d == 43u8 { i += 1 } else { break }
+                }
+                let token = text[begin..i].clone()
+                let is_int = !token.contains(".") && !token.contains("e") && !token.contains("E")
+                if is_int {
+                    match (try std.num.parse_i64(token.clone())).ok() {
+                        .Some(v) => "${v}",
+                        .None => token.clone(),
+                    }
+                } else {
+                    match (try std.num.parse_f64(token.clone())).ok() {
+                        .Some(v) => ears.py_float(v),
+                        .None => token.clone(),
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn shape_text(wav: LoopWav) -> str {
+    let frames = if wav.channels.len() > 0u64 { wav.channels[0].len() } else { 0u64 }
+    "(${frames}, ${wav.channels.len()})"
+}
+
+fn print_loop_seam(name: str, wav: LoopWav) needs { std.sys.Stdio } {
+    let ch0: Vec<f64> = if wav.channels.len() > 0u64 { wav.channels[0].clone() } else { [] }
+    let ch1: Vec<f64> = if wav.channels.len() > 1u64 { wav.channels[1].clone() } else { [] }
+    if ch0.len() == 0u64 { return }
+    let k = (0.005 * wav.sr.to_f64()).to_u64()
+    let wrap0: f64 = 0.0
+    let wrap1: f64 = 0.0
+    let max_adj: f64 = 0.0
+    let argmax_frame: u64 = 0
+    let near_max: f64 = 0.0
+    let p999_max: f64 = 0.0
+    let channels_pair: Vec<Vec<f64>> = [ch0.clone(), ch1.clone()]
+    for ci in 0..2u64 {
+        let channel = channels_pair[ci].clone()
+        if channel.len() == 0u64 { continue }
+        let wrap = (channel[0] - channel[channel.len() - 1u64]).abs()
+        if ci == 0u64 { wrap0 = wrap } else { wrap1 = wrap }
+        let diffs: Vec<f64> = []
+        for i in 1..channel.len() {
+            diffs.push((channel[i] - channel[i - 1u64]).abs())
+        }
+        let p999 = numbers.percentile(diffs.clone(), 99.9)
+        if p999 > p999_max { p999_max = p999 }
+        for i in 0..diffs.len() {
+            if diffs[i] > max_adj {
+                max_adj = diffs[i]
+                argmax_frame = i
+            }
+            let near = (i + k >= diffs.len()) || i < k
+            if near && diffs[i] > near_max { near_max = diffs[i] }
+        }
+    }
+    let jump = std.num.max<f64>(wrap0, wrap1)
+    out_line("   seam ${ears.pad_right(name.clone(), 22u64)} jump L/R ${ears.fixed(wrap0, 6u64)}/${ears.fixed(wrap1, 6u64)} (${ears.fixed(20.0 * (jump + 0.00000000000000000001).log10(), 1u64)} dBFS) | max adj diff ${ears.fixed(max_adj, 6u64)} (at frame ${argmax_frame}), p99.9 ${ears.fixed(p999_max, 6u64)} | max near seam ${ears.fixed(near_max, 6u64)} | jump/max_adj ${ears.fixed(jump / (max_adj + 0.00000000000000000001), 3u64)}")
+}
+
+/// `ears check loop [DIR]`.
+pub fn cmd_check_loop(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let dir = if args.len() > 2u64 { args[2].clone() } else { "." }
+    let labels: Vec<str> = ["after", "before"]
+    for label in labels {
+        let loop_path = "${dir}/${label}_loop.wav"
+        let zip_path = "${dir}/${label}_loop_stems.zip"
+        let loop_bytes = std.sys.Fs.read(loop_path.clone()) catch { e => {
+            err_line("ears: check loop: cannot read ${loop_path}: ${e}")
+            return 1
+        } }
+        let loop_wav = loop_wav_read(loop_bytes.clone())
+        match loop_wav {
+            .None => return 1,
+            .Some(lw) => {
+                out_line("== ${label}: loop ${shape_text(lw.clone())} sr=${lw.sr} bits=${lw.sampwidth * 8u64} chunks=${ears.py_list_str(lw.tags.clone())}")
+                let zip_bytes = std.sys.Fs.read(zip_path.clone()) catch { e => {
+                    err_line("ears: check loop: cannot read ${zip_path}: ${e}")
+                    return 1
+                } }
+                let entries = zip_read(zip_bytes.clone())
+                match entries {
+                    .None => {
+                        err_line("ears: check loop: cannot read zip ${zip_path}")
+                        return 1
+                    }
+                    .Some(zip_entries) => {
+                        let stems: Vec<LoopWav> = []
+                        let stem_names: Vec<str> = []
+                        let first_frames: u64 = 0
+                        let have_first = false
+                        let sr_widths: Vec<(u64, u64)> = []
+                        for entry in zip_entries.clone() {
+                            let (ename, edata) = entry
+                            if ename.ends_with(".wav") {
+                                match loop_wav_read(edata.clone()) {
+                                    .Some(sw) => {
+                                        if !have_first {
+                                            first_frames = if sw.channels.len() > 0u64 { sw.channels[0].len() } else { 0u64 }
+                                            have_first = true
+                                        }
+                                        let pair = (sw.sr, sw.sampwidth)
+                                        let seen = false
+                                        for existing in sr_widths.clone() {
+                                            if existing.0 == pair.0 && existing.1 == pair.1 { seen = true }
+                                        }
+                                        if !seen { sr_widths.push(pair) }
+                                        stem_names.push(base_name(ename.clone()))
+                                        stems.push(sw.clone())
+                                    }
+                                    .None => return 1,
+                                }
+                            }
+                        }
+                        let sr_parts: Vec<str> = []
+                        for pair in sr_widths.clone() {
+                            sr_parts.push("(${pair.0}, ${pair.1})")
+                        }
+                        out_line("   stems ${stems.len()} ${ears.py_list_str(stem_names.clone())} frames ${first_frames} sr/width {${std.text.join(sr_parts, ", ")}}")
+                        let loop_json_text: Option<str> = .None
+                        for entry in zip_entries.clone() {
+                            if entry.0.ends_with("loop.json") {
+                                loop_json_text = .Some(str.from_utf8_lossy(entry.1.clone()))
+                                break
+                            }
+                        }
+                        match loop_json_text {
+                            .Some(text) => {
+                                out_line("   loop.json frames ${json_raw_field(text.clone(), "frames")} seconds ${json_raw_field(text.clone(), "loop_end_seconds")}")
+                            }
+                            .None => {
+                                err_line("ears: check loop: ${zip_path}: no loop.json entry")
+                                return 1
+                            }
+                        }
+                        let loop_shape = shape_text(lw.clone())
+                        let all_same = true
+                        let shape_parts: Vec<str> = []
+                        for stem in stems.clone() {
+                            shape_parts.push(shape_text(stem.clone()))
+                            if shape_text(stem.clone()) != loop_shape { all_same = false }
+                        }
+                        if all_same && stems.len() > 0u64 {
+                            let max_diff: f64 = 0.0
+                            let sum_sq: f64 = 0.0
+                            let count: u64 = 0
+                            let peak_loop: f64 = 0.0
+                            let peak_sum: f64 = 0.0
+                            for ci in 0..lw.channels.len() {
+                                for i in 0..lw.channels[ci].len() {
+                                    let total: f64 = 0.0
+                                    for si in 0..stems.len() {
+                                        total += stems[si].channels[ci][i]
+                                    }
+                                    let diff = (total - lw.channels[ci][i]).abs()
+                                    if diff > max_diff { max_diff = diff }
+                                    sum_sq += diff * diff
+                                    count += 1
+                                    if lw.channels[ci][i].abs() > peak_loop { peak_loop = lw.channels[ci][i].abs() }
+                                    if total.abs() > peak_sum { peak_sum = total.abs() }
+                                }
+                            }
+                            let rms_diff = (sum_sq / count.to_f64()).sqrt()
+                            out_line("   SUM(stems) vs loop: max abs diff ${ears.sci(max_diff, 3u64)} (${ears.fixed(20.0 * (max_diff + 0.00000000000000000001).log10(), 1u64)} dBFS), rms diff ${ears.sci(rms_diff, 3u64)}, peak loop ${ears.fixed(peak_loop, 6u64)}, peak sum ${ears.fixed(peak_sum, 6u64)}")
+                        } else {
+                            out_line("   shape mismatch [${std.text.join(shape_parts, ", ")}] ${loop_shape}")
+                        }
+                        print_loop_seam("loop", lw.clone())
+                        for si in 0..stems.len() {
+                            print_loop_seam(stem_names[si].clone(), stems[si].clone())
+                        }
+                    }
+                }
+            }
+        }
+    }
+    0
+}

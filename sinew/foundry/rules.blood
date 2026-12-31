@@ -1,5 +1,5 @@
 /// What a finished sound measures, and the rules of SOUNDS.md checked against it:
-/// loudness target, peak ceiling, clicks, end, bands (as ears/measure.py counts them), the loss through a
+/// loudness target, peak ceiling, clicks, end, bands (as ears measure counts them), the loss through a
 /// 200 Hz high-pass, where the point falls, and how wide the tail is.
 namespace foundry
 
@@ -31,7 +31,7 @@ pub struct Report {
 }
 
 // ---------------------------------------------------------------------------
-// radix-2 FFT (n = 4096) for bands that match ears/measure.py
+// radix-2 FFT (n = 4096) for bands that match ears measure
 
 const FFT_N: u64 = 4096
 
@@ -85,7 +85,7 @@ priv fn fft_radix2(mut re: [f32], mut im: [f32]) {
     }
 }
 
-/// Power per bin 0..2048, summed over 4096-sample Hann frames hopped by 2048 (the same framing as measure.py).
+/// Power per bin 0..2048, summed over 4096-sample Hann frames hopped by 2048 (the same framing as ears measure).
 fn power_bins(m: [f32]) -> Vec<f32> {
     let n = m.len()
     let acc: Vec<f32> = Vec.filled(FFT_N / 2 + 1, 0.0)
@@ -215,7 +215,7 @@ priv fn energy(x: [f32], from: u64, to: u64) -> f64 {
     s
 }
 
-/// Count sample-discontinuities the way ears/measure.py does: per 10 ms block of the mono mean,
+/// Count sample-discontinuities the way ears measure does: per 10 ms block of the mono mean,
 /// the largest second difference against 14x the block RMS of second differences.
 pub fn report_clicks(m: [f32]) -> (u64, f32) {
     let n = m.len()

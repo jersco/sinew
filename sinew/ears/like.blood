@@ -1,0 +1,367 @@
+/// `like.py`'s look at one note: where it starts, the pitch heard by autocorrelation,
+/// milliseconds to -3 dB, level over time, band levels in five windows against the note's
+/// loudest 100 ms, partials 1..12 against the strongest, energy between partials, and
+/// vibrato rate/depth from pitch and loudness tracks. `far` is the one comparison number.
+namespace ears
+
+/// The band edges (Hz) of the windows and the time windows themselves.
+pub fn like_band_edges() -> Vec<u64> {
+    [40u64, 100u64, 200u64, 400u64, 800u64, 1600u64, 3200u64, 6400u64, 12800u64]
+}
+
+/// The five windows (start, end in seconds) band levels are taken in.
+pub fn like_windows() -> Vec<(f64, f64)> {
+    [(0.0, 0.02), (0.02, 0.08), (0.08, 0.25), (0.25, 0.8), (0.8, 2.0)]
+}
+
+/// Everything `like.py` prints for one file, in its print order.
+pub struct LikeLook {
+    pub seconds: f64
+    pub midi: Option<f64>
+    pub rise_ms: f64
+    pub level: Vec<Option<i64>>
+    pub bands: Vec<Option<Vec<i64>>>
+    pub partials: Option<Vec<i64>>
+    pub between_db: Option<f64>
+    pub vibrato_cents: Option<(f64, f64)>
+    pub vibrato_db: Option<(f64, f64)>
+}
+
+fn cut_attack(y: [f64]) -> Vec<f64> {
+    let envelope = smooth_rms(y, 240u64)
+    let peak = max_of(envelope.clone())
+    let found = first_above(envelope.clone(), peak * 0.05)
+    let on = if found < envelope.len() { found } else { 0u64 }
+    let from = if on >= 48u64 { on - 48u64 } else { 0u64 }
+    segment(y, from, y.len())
+}
+
+fn like_f0(y: [f64]) -> (f64, f64) {
+    let envelope = smooth_rms(y, 2400u64)
+    let a = argmax_of(envelope.clone())
+    let raw = segment(y, a, a + 24000u64)
+    if raw.len() < 6000u64 { return (0.0, 0.0) }
+    let centre = numbers.mean(raw.clone())
+    let s: Vec<f64> = Vec.with_capacity(raw.len())
+    for value in raw.clone() {
+        s.push(value - centre)
+    }
+    let size: u64 = 131072
+    let plan = numbers.FftPlan.new(size)
+    let hann = numbers.hanning(s.len())
+    let windowed: Vec<f64> = Vec.with_capacity(s.len())
+    for i in 0..s.len() {
+        windowed.push(s[i] * hann[i])
+    }
+    let spectrum = plan.rfft(windowed.clone())
+    let power: Vec<numbers.Complex> = Vec.with_capacity(spectrum.len())
+    for bin in spectrum.clone() {
+        power.push(numbers.Complex { re: bin.re * bin.re + bin.im * bin.im, im: 0.0 })
+    }
+    let corr_full = plan.irfft(power.clone())
+    let hann_spec = plan.rfft(hann.clone())
+    let hann_power: Vec<numbers.Complex> = Vec.with_capacity(hann_spec.len())
+    for bin in hann_spec.clone() {
+        hann_power.push(numbers.Complex { re: bin.re * bin.re + bin.im * bin.im, im: 0.0 })
+    }
+    let window_corr = plan.irfft(hann_power.clone())
+    let take: u64 = 1920
+    let c0 = corr_full[0]
+    let w0 = window_corr[0]
+    let ratios: Vec<f64> = Vec.with_capacity(take)
+    for i in 0..take {
+        ratios.push((corr_full[i] / c0) / (window_corr[i] / w0))
+    }
+    let dip: u64 = 0
+    let found = false
+    for i in 0..ratios.len() {
+        if ratios[i] < 0.3 {
+            dip = i
+            found = true
+            break
+        }
+    }
+    if !found || dip == 0u64 { return (0.0, 0.0) }
+    let d = std.num.max<u64>(dip, 11u64)
+    let top: f64 = ratios[d]
+    for i in d..ratios.len() {
+        if ratios[i] > top { top = ratios[i] }
+    }
+    let at: u64 = d
+    for i in d..ratios.len() {
+        if ratios[i] > top * 0.93 {
+            at = i
+            break
+        }
+    }
+    while at + 1u64 + 1u64 < ratios.len() && ratios[at + 1u64] > ratios[at] {
+        at += 1
+    }
+    let p = ratios[at - 1u64]
+    let qv = ratios[at]
+    let r = ratios[at + 1u64]
+    let hz = RATE / (at.to_f64() + (p - r) / (2.0 * (p - 2.0 * qv + r) + 0.000000000001))
+    (hz, top)
+}
+
+fn power_window(y: [f64], a: f64, b: f64) -> Option<(u64, Vec<f64>)> {
+    let s = segment(y, trunc_u64(a * RATE), trunc_u64(b * RATE))
+    if s.len() < 64u64 { return .None }
+    let hann = numbers.hanning(s.len())
+    let windowed: Vec<f64> = Vec.with_capacity(s.len())
+    let norm: f64 = 0.0
+    for i in 0..s.len() {
+        windowed.push(s[i] * hann[i])
+        norm += hann[i] * hann[i]
+    }
+    let size = std.num.max<u64>(32768u64, s.len())
+    let plan = numbers.FftPlan.new(size)
+    let spectrum = plan.rfft(windowed.clone())
+    let power: Vec<f64> = Vec.with_capacity(spectrum.len())
+    for bin in spectrum.clone() {
+        power.push((bin.re * bin.re + bin.im * bin.im) / norm / size.to_f64())
+    }
+    .Some((size, power))
+}
+
+/// The `like.py` look at one mono signal; `midi` overrides the heard pitch when given.
+pub fn like_look(mono_in: [f64], midi: Option<f64>) -> LikeLook {
+    let y = cut_attack(mono_in)
+    let (hz0, conf0) = like_f0(y.clone())
+    let hz: f64 = match midi {
+        .Some(m) => 440.0 * std.f64.pow(2.0, (m - 69.0) / 12.0),
+        .None => hz0,
+    }
+    let conf: f64 = match midi {
+        .Some(_) => 1.0,
+        .None => conf0,
+    }
+    let envelope = smooth_rms(y.clone(), 96u64)
+    let head_end = std.num.min<u64>(envelope.len(), 28800u64)
+    let top: f64 = 0.0
+    for i in 0..head_end {
+        if envelope[i] > top { top = envelope[i] }
+    }
+    let found_rise = first_above(envelope.clone(), top * 0.707)
+    let rise_at = if found_rise < envelope.len() { found_rise } else { 0u64 }
+    let rise_ms = rounded(rise_at.to_f64() / 48.0, 1)
+    let ref_end = std.num.min<u64>(y.len(), 48000u64)
+    let ref_start_end: u64 = ref_end - 4800u64
+    if ref_end < 4800u64 { ref_start_end = 1u64 }
+    let reference: f64 = 0.0
+    let have_ref = false
+    let at: u64 = 0
+    while at < ref_start_end {
+        let seg = segment(y, at, at + 4800u64)
+        let value = mean_square(seg.clone())
+        if !have_ref || value > reference {
+            reference = value
+            have_ref = true
+        }
+        at += 1200u64
+    }
+    if !have_ref {
+        let seg = segment(y, 0u64, 4800u64)
+        reference = mean_square(seg.clone())
+    }
+    let db = reference
+    let level: Vec<Option<i64>> = []
+    let level_times: Vec<f64> = [0.1, 0.25, 0.5, 1.0, 2.0, 3.0]
+    for t in level_times {
+        let from = trunc_u64(t * RATE)
+        if y.len() > from + 4800u64 {
+            let seg = segment(y, from, from + 4800u64)
+            let value = 10.0 * (mean_square(seg.clone()) / db + 0.000000000001).log10()
+            level.push(.Some(round_int(value)))
+        } else {
+            level.push(.None)
+        }
+    }
+    let edges = like_band_edges()
+    let bands_out: Vec<Option<Vec<i64>>> = []
+    for window in like_windows().clone() {
+        let mid = window.0 + 0.5 * (window.1 - window.0)
+        let got = power_window(y, window.0, window.1)
+        let entry: Option<Vec<i64>> = .None
+        match got {
+            .Some(result) => {
+                if (y.len().to_f64()) >= mid * RATE {
+                    let (size, power) = result
+                    let row: Vec<i64> = []
+                    for e in 0..8u64 {
+                        let part = band_sum_half_open(power, size, edges[e].to_f64(), edges[e + 1u64].to_f64())
+                        let value = 10.0 * (2.0 * part / db + 0.000000000001).log10()
+                        let whole = round_int(value)
+                        row.push(std.num.max<i64>(-90i64, whole))
+                    }
+                    entry = .Some(row)
+                }
+            }
+            .None => {}
+        }
+        bands_out.push(entry)
+    }
+    let midi_out: Option<f64> = if conf > 0.6 && hz != 0.0 {
+        .Some(rounded(69.0 + 12.0 * (hz / 440.0).log2(), 2))
+    } else {
+        .None
+    }
+    let partials: Option<Vec<i64>> = .None
+    let between_db: Option<f64> = .None
+    let vib_cents: Option<(f64, f64)> = .None
+    let vib_db: Option<(f64, f64)> = .None
+    if midi_out.is_some() {
+        let got = power_window(y.clone(), 0.12, 0.72)
+        match got {
+            .Some(result) => {
+                let (size, power) = result
+                let bins = power.len()
+                let near: Vec<bool> = Vec.filled(bins, false)
+                let levels_h: Vec<f64> = []
+                for k in 1..40u64 {
+                    let target = hz * k.to_f64()
+                    let width = std.num.max<f64>(12.0, 0.016 * hz * k.to_f64())
+                    let best: f64 = 0.0
+                    let any = false
+                    for bin in 0..bins {
+                        if (bin_hz(bin, size) - target).abs() < width {
+                            near[bin] = true
+                            if !any || power[bin] > best {
+                                best = power[bin]
+                            }
+                            any = true
+                        }
+                    }
+                    if k <= 12u64 {
+                        if any {
+                            levels_h.push(10.0 * (best + 0.00000000000000000001).log10())
+                        } else {
+                            levels_h.push(-200.0)
+                        }
+                    }
+                }
+                let top_level = max_of(levels_h.clone())
+                let row: Vec<i64> = []
+                for value in levels_h.clone() {
+                    row.push(std.num.max<i64>(-90i64, round_int(value - top_level)))
+                }
+                partials = .Some(row)
+                let g_hi = std.num.min<f64>(10000.0, hz * 38.0)
+                let between_sum: f64 = 0.0
+                let all_sum: f64 = 0.0
+                for bin in 0..bins {
+                    let f = bin_hz(bin, size)
+                    if f > hz * 0.5 && f < g_hi {
+                        all_sum += power[bin]
+                        if !near[bin] {
+                            between_sum += power[bin]
+                        }
+                    }
+                }
+                between_db = .Some(rounded(10.0 * (between_sum / all_sum + 0.000000000001).log10(), 1))
+            }
+            .None => {}
+        }
+        if y.len() > 76800u64 {
+            let track_t: Vec<f64> = []
+            let track_l: Vec<f64> = []
+            let plan = numbers.FftPlan.new(65536u64)
+            let hann = numbers.hanning(4096u64)
+            let at2: u64 = 14400u64
+            let stop = std.num.min<u64>(y.len(), 110400u64)
+            while at2 + 4096u64 < stop {
+                let seg = segment(y, at2, at2 + 4096u64)
+                let windowed: Vec<f64> = Vec.with_capacity(seg.len())
+                for i in 0..seg.len() {
+                    windowed.push(seg[i] * hann[i])
+                }
+                let spectrum = plan.rfft(windowed.clone())
+                let best_bin: u64 = 0
+                let best_value: f64 = -1.0
+                for bin in 0..spectrum.len() {
+                    let f = bin_hz(bin, 65536u64)
+                    if (f - hz).abs() < hz * 0.06 {
+                        let mag = (spectrum[bin].re * spectrum[bin].re + spectrum[bin].im * spectrum[bin].im).sqrt()
+                        if mag > best_value {
+                            best_value = mag
+                            best_bin = bin
+                        }
+                    }
+                }
+                track_t.push(1200.0 * (bin_hz(best_bin, 65536u64) / hz).log2())
+                track_l.push(20.0 * (rms_of(seg.clone()) + 0.000000001).log10())
+                at2 += 1200u64
+            }
+            vib_cents = .Some(vibrato_of(track_t.clone()))
+            vib_db = .Some(vibrato_of(track_l.clone()))
+        }
+    }
+    LikeLook {
+        seconds: rounded(y.len().to_f64() / RATE, 2),
+        midi: midi_out,
+        rise_ms,
+        level,
+        bands: bands_out,
+        partials,
+        between_db,
+        vibrato_cents: vib_cents,
+        vibrato_db: vib_db,
+    }
+}
+
+fn vibrato_of(values_in: [f64]) -> (f64, f64) {
+    let n = values_in.len()
+    let xs: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        xs.push(i.to_f64())
+    }
+    let coeff = numbers.polyfit(xs.clone(), values_in, 3u64)
+    let detrended: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        detrended.push(values_in[i] - numbers.polyval(coeff, xs[i]))
+    }
+    let hann = numbers.hanning(n)
+    let windowed: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        windowed.push(detrended[i] * hann[i])
+    }
+    let spectrum = numbers.rfft_n(windowed.clone(), 1024u64)
+    let best_bin: u64 = 0
+    let best_value: f64 = -1.0
+    for bin in 0..spectrum.len() {
+        let q = bin.to_f64() / (1024.0 * (1200.0 / RATE))
+        if q > 3.5 && q < 8.5 {
+            let mag = (spectrum[bin].re * spectrum[bin].re + spectrum[bin].im * spectrum[bin].im).sqrt()
+            if mag > best_value {
+                best_value = mag
+                best_bin = bin
+            }
+        }
+    }
+    let rate = best_bin.to_f64() / (1024.0 * (1200.0 / RATE))
+    (rounded(rate, 1), rounded(4.0 * best_value / n.to_f64(), 1))
+}
+
+/// The mean band difference in dB over the windows (`like.py`'s `far`); under 5 is close.
+pub fn like_far(first: LikeLook, second: LikeLook) -> f64 {
+    let diffs: Vec<f64> = []
+    for w in 0..5u64 {
+        match (first.bands[w].clone(), second.bands[w].clone()) {
+            (.Some(a), .Some(b)) => {
+                for band in 0..8u64 {
+                    let p = a[band]
+                    let q = b[band]
+                    let hi = std.num.max<i64>(p, q)
+                    if hi > -50i64 {
+                        let d1 = std.num.max<i64>(p, -55i64).to_f64()
+                        let d2 = std.num.max<i64>(q, -55i64).to_f64()
+                        diffs.push((d1 - d2).abs())
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if diffs.len() == 0u64 { return std.f64.NAN }
+    rounded(numbers.mean(diffs.clone()), 1)
+}
