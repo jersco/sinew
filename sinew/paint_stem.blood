@@ -1,0 +1,492 @@
+/// The stem card: a gothic window with its pointed arch and tracery, the instrument's own drawing inside
+/// (art.js's twelve, ported stroke for stroke at this record's short waveform), its glass lighting from behind
+/// while it sounds, a cut gem, and the 18-step meter. The name and words stand beside the window as Blood text
+/// (part_cards.blood); everything here is the painter's strokes and triangles.
+namespace sinew
+
+/// Slate and deep lead for a drawing at rest: warm greys that take the instrument's colour as it sounds.
+priv const ART_SLATE: u32 = 0x5C5256u32
+priv const ART_DEEP: u32 = 0x40383Cu32
+
+/// A line that is slate while silent and takes its colour, brighter, as it sounds.
+priv fn art_tone(hex: u32, k: f32, lift: f32) -> ui.Color {
+    rgb(mix_u32(ART_SLATE, lighten_u32(hex, lift), ui.clamp01(k)), 0.62 + 0.34 * ui.clamp01(k))
+}
+
+/// Structure (pegs, tubes, rims): steadier and dimmer than the moving part.
+priv fn art_frame(hex: u32, k: f32) -> ui.Color {
+    rgb(mix_u32(ART_DEEP, lighten_u32(hex, 0.04), ui.clamp01(k * 0.9)), 0.56 + 0.26 * ui.clamp01(k))
+}
+
+/// A polyline of points, with a soft wide halo under it while the instrument sounds.
+priv fn art_poly(mut g: ui.canvas.Ctx, pts: [(f32, f32)], width: f32, ink: ui.Color, glow_hex: u32, k: f32) {
+    if pts.len() < 2u64 { return }
+    if k > 0.03 {
+        let halo = rgb(glow_hex, 0.13 * ui.clamp01(k))
+        for j in 1..pts.len() {
+            line(mut g, pts[j - 1u64].0, pts[j - 1u64].1, pts[j].0, pts[j].1, width * 3.4, halo)
+        }
+    }
+    for j in 1..pts.len() {
+        line(mut g, pts[j - 1u64].0, pts[j - 1u64].1, pts[j].0, pts[j].1, width, ink)
+    }
+}
+
+/// The waveform sample a string drawing reads at `u`, shifted along it as the canvas shifted each string.
+priv fn art_wave(s: App, inst: u64, u: f32, shift: u64, scale: f32, lim: f32) -> f32 {
+    let v = live_sample(s.live, inst, u, (shift * LIVE_WAVE / 2048u64) % LIVE_WAVE) * scale
+    std.num.clamp<f32>(v, -lim, lim)
+}
+
+/// One string between two points, swaying with the wave under a sine envelope.
+priv fn art_string(s: App, mut g: ui.canvas.Ctx, inst: u64, hex: u32, k: f32, ax0: f32, ax1: f32, cy: f32, amp: f32, env_pow: f32, shift: u64, width: f32, lift: f32, alpha: f32 = 1.0) {
+    let segs: u64 = 14u64
+    let pts: Vec<(f32, f32)> = []
+    for j in 0..segs + 1u64 {
+        let u = j.to_f32() / segs.to_f32()
+        let env = std.f32.pow((3.14159265 * u).sin().max(0.0), env_pow)
+        let v = art_wave(s, inst, u, shift, 2.8, 1.35)
+        pts.push((ax0 + (ax1 - ax0) * u, cy + v * env * amp))
+    }
+    let ink = art_tone(hex, k, lift).with_alpha(art_tone(hex, k, lift).a * alpha)
+    art_poly(mut g, pts.view_of(), width, ink, hex, k * alpha)
+}
+
+/// A tuning peg: a small block and its round head in frame tone.
+priv fn art_peg(mut g: ui.canvas.Ctx, hex: u32, k: f32, x: f32, cy: f32, h: f32, r: f32) {
+    rect_fill(mut g, x - 1.6, cy - h * 0.5, 3.2, h, art_frame(hex, k))
+    ellipse_fill(mut g, x, cy, r, r, 10u64, art_frame(hex, k))
+}
+
+/// The box a drawing works in (the window's inner rect).
+@derive(Copy)
+pub struct ArtBox {
+    pub ax0: f32 = 0.0
+    pub ax1: f32 = 0.0
+    pub ay0: f32 = 0.0
+    pub ay1: f32 = 0.0
+    pub aw: f32 = 0.0
+    pub ah: f32 = 0.0
+    pub cx: f32 = 0.0
+    pub cy: f32 = 0.0
+}
+
+priv fn art_piano(s: App, mut g: ui.canvas.Ctx, inst: u64, hex: u32, k: f32, a: ArtBox) {
+    let amp = a.ah * 0.30 * (0.22 + 0.78 * k)
+    art_peg(mut g, hex, k, a.ax0 + 3.0, a.cy - 4.0, 16.0, 2.2)
+    art_peg(mut g, hex, k, a.ax1 - 3.0, a.cy - 4.0, 16.0, 2.2)
+    art_string(s, mut g, inst, hex, k, a.ax0 + 8.0, a.ax1 - 8.0, a.cy - 2.2, amp, 1.15, 0u64, 1.25, 0.16)
+    art_string(s, mut g, inst, hex, k, a.ax0 + 8.0, a.ax1 - 8.0, a.cy + 2.2, amp * 0.78, 1.15, 37u64, 1.25, 0.1)
+    rect_fill(mut g, a.cx - 6.0, a.cy + 9.0, 12.0, 3.0, art_frame(hex, k))
+}
+
+priv fn art_strings(s: App, mut g: ui.canvas.Ctx, inst: u64, hex: u32, k: f32, a: ArtBox, t: f32, calm: bool) {
+    let amp = a.ah * 0.26 * (0.2 + 0.8 * k)
+    art_string(s, mut g, inst, hex, k, a.ax0 + 6.0, a.ax1 - 6.0, a.cy - 7.0, amp * 0.8, 1.1, 19u64, 1.05, 0.1)
+    art_string(s, mut g, inst, hex, k, a.ax0 + 6.0, a.ax1 - 6.0, a.cy, amp, 1.15, 0u64, 1.3, 0.18)
+    art_string(s, mut g, inst, hex, k, a.ax0 + 6.0, a.ax1 - 6.0, a.cy + 7.0, amp * 0.85, 1.1, 53u64, 1.05, 0.1)
+    let bx = a.cx + (if calm { 0.0 } else { (t * 0.7).sin() * a.aw * 0.16 * ui.clamp01(k * 2.0) })
+    line(mut g, bx - 13.0, a.cy + 14.0, bx + 13.0, a.cy - 14.0, 1.5, rgb(mix_u32(0x58647Au32, BONE, ui.clamp01(k)), 0.5 + 0.42 * k))
+    art_peg(mut g, hex, k, a.ax0 + 3.0, a.cy, 22.0, 2.0)
+    art_peg(mut g, hex, k, a.ax1 - 3.0, a.cy, 22.0, 2.0)
+}
+
+priv fn art_harp(s: App, mut g: ui.canvas.Ctx, inst: u64, hex: u32, k: f32, a: ArtBox) {
+    let amp = a.ah * 0.27 * (0.2 + 0.8 * k)
+    art_string(s, mut g, inst, hex, k, a.ax0 + 10.0, a.ax1 - 10.0, a.cy, amp, 1.15, 0u64, 1.25, 0.18)
+    art_string(s, mut g, inst, hex, k, a.ax0 + 10.0, a.ax1 - 10.0, a.cy - 11.0, amp * 0.45, 1.1, 71u64, 0.9, 0.06, 0.55)
+    art_string(s, mut g, inst, hex, k, a.ax0 + 10.0, a.ax1 - 10.0, a.cy + 11.0, amp * 0.45, 1.1, 143u64, 0.9, 0.06, 0.55)
+    let pts: Vec<(f32, f32)> = [(a.ax0 + 5.0, a.cy + 15.0), (a.ax0 + 12.0, a.cy - 13.0), (a.ax1 - 8.0, a.cy - 13.0), (a.ax1 - 3.0, a.cy + 13.0)]
+    art_poly(mut g, pts.view_of(), 1.3, art_frame(hex, k), hex, 0.0)
+    art_peg(mut g, hex, k, a.ax1 - 6.0, a.cy, 26.0, 2.0)
+}
+
+priv fn art_bass(s: App, mut g: ui.canvas.Ctx, inst: u64, hex: u32, k: f32, a: ArtBox) {
+    let amp = a.ah * 0.24 * (0.22 + 0.78 * k)
+    let pts: Vec<(f32, f32)> = []
+    // The deep rounded bout under the string, sampled along two beziers.
+    let p0 = (a.ax0 + a.aw * 0.22, a.cy + 12.0)
+    let c1 = (a.ax0 + a.aw * 0.2, a.cy + a.ah * 0.42)
+    let c2 = (a.ax0 + a.aw * 0.44, a.cy + a.ah * 0.4)
+    let p1 = (a.cx, a.cy + a.ah * 0.36)
+    let c3 = (a.ax0 + a.aw * 0.56, a.cy + a.ah * 0.4)
+    let c4 = (a.ax0 + a.aw * 0.8, a.cy + a.ah * 0.42)
+    let p2 = (a.ax0 + a.aw * 0.78, a.cy + 12.0)
+    for j in 0..13u64 {
+        let tt = j.to_f32() / 12.0
+        let u = 1.0 - tt
+        if j < 7u64 {
+            pts.push((u * u * u * p0.0 + 3.0 * u * u * tt * c1.0 + 3.0 * u * tt * tt * c2.0 + tt * tt * tt * p1.0, u * u * u * p0.1 + 3.0 * u * u * tt * c1.1 + 3.0 * u * tt * tt * c2.1 + tt * tt * tt * p1.1))
+        } else {
+            let v = (j - 6u64).to_f32() / 6.0
+            let w = 1.0 - v
+            pts.push((w * w * w * p1.0 + 3.0 * w * w * v * c3.0 + 3.0 * w * v * v * c4.0 + v * v * v * p2.0, w * w * w * p1.1 + 3.0 * w * w * v * c3.1 + 3.0 * w * v * v * c4.1 + v * v * v * p2.1))
+        }
+    }
+    art_poly(mut g, pts.view_of(), 1.4, art_frame(hex, k), hex, 0.0)
+    art_peg(mut g, hex, k, a.ax0 + 8.0, a.cy, 20.0, 2.4)
+    art_peg(mut g, hex, k, a.ax1 - 8.0, a.cy, 26.0, 2.8)
+    art_string(s, mut g, inst, hex, k, a.ax0 + 13.0, a.ax1 - 13.0, a.cy, amp, 1.2, 0u64, 2.5, 0.16)
+}
+
+priv fn art_guitar(s: App, mut g: ui.canvas.Ctx, inst: u64, hex: u32, k: f32, a: ArtBox) {
+    let amp = a.ah * 0.26 * (0.2 + 0.8 * k)
+    art_peg(mut g, hex, k, a.ax0 + 5.0, a.cy, 18.0, 2.2)
+    art_peg(mut g, hex, k, a.ax1 - 5.0, a.cy, 18.0, 2.2)
+    rect_fill(mut g, a.cx - 12.0, a.cy - 7.0, 24.0, 14.0, art_frame(hex, k))
+    art_string(s, mut g, inst, hex, k, a.ax0 + 10.0, a.ax1 - 10.0, a.cy, amp, 1.15, 0u64, 1.7, 0.2)
+    let pts: Vec<(f32, f32)> = []
+    for j in 0..9u64 {
+        let x = a.ax1 - 16.0 + j.to_f32() * 1.6
+        let y = a.cy + 13.0 + (if j % 2u64 == 0u64 { -2.4 } else { 2.4 }) * (0.6 + 0.4 * k)
+        pts.push((x, y))
+    }
+    art_poly(mut g, pts.view_of(), 1.1, art_frame(hex, k), hex, 0.0)
+}
+
+priv fn art_tube(s: App, mut g: ui.canvas.Ctx, inst: u64, hex: u32, k: f32, a: ArtBox, lobes: f32, is_flute: bool, t: f32, calm: bool) {
+    let tx0 = a.ax0 + 16.0
+    let tx1 = a.ax1 - (if is_flute { 18.0 } else { 14.0 })
+    let tw = tx1 - tx0
+    let half = std.num.min<f32>(11.0, a.ah * 0.16)
+    let frame = art_frame(hex, k)
+    line(mut g, tx0, a.cy - half, tx1, a.cy - half, 1.35, frame)
+    line(mut g, tx0, a.cy + half, tx1, a.cy + half, 1.35, frame)
+    line(mut g, tx0, a.cy - half - 2.0, tx0, a.cy + half + 2.0, 1.35, frame)
+    if is_flute {
+        ellipse_fill(mut g, tx0 + tw * 0.14, a.cy - half - 1.0, 3.2, 2.4, 10u64, frame)
+        if k > 0.05 && !calm {
+            for j in 0..3u64 {
+                let f = (t * 1.2 + j.to_f32() / 3.0) % 1.0
+                let px = tx1 + 3.0 + f * 13.0
+                let py = a.cy + (f * 5.0 + j.to_f32() * 2.0).sin() * (2.5 + 3.0 * k)
+                ellipse_fill(mut g, px, py, 1.4, 1.4, 8u64, rgb(lighten_u32(hex, 0.2), (1.0 - f) * 0.65 * k))
+            }
+        }
+    } else {
+        quad(mut g, tx1, a.cy - half, tx1 + 7.0, a.cy - half, tx1 + 9.0, a.cy - half - 5.0, 1.35, frame)
+        quad(mut g, tx1, a.cy + half, tx1 + 7.0, a.cy + half, tx1 + 9.0, a.cy + half + 5.0, 1.35, frame)
+    }
+    let amp = (half - 1.5) * (0.2 + 0.8 * k)
+    let pts: Vec<(f32, f32)> = []
+    for j in 0..17u64 {
+        let u = j.to_f32() / 16.0
+        let env = std.f32.pow((3.14159265 * u).sin().max(0.0), 0.75)
+        let sample = art_wave(s, inst, u, 0u64, 3.4, 1.2)
+        let swing = 0.45 * (lobes * 3.14159265 * u).sin() + 0.55 * sample * (lobes * 3.14159265 * u + 0.6).sin()
+        pts.push((tx0 + tw * u, a.cy + swing * env * amp))
+    }
+    art_poly(mut g, pts.view_of(), 1.5, art_tone(hex, k, 0.2), hex, k)
+}
+
+priv fn art_vibes(s: App, mut g: ui.canvas.Ctx, inst: u64, hex: u32, k: f32, a: ArtBox, t: f32, calm: bool) {
+    let bx0 = a.ax0 + 14.0
+    let bx1 = a.ax1 - 14.0
+    let bw = bx1 - bx0
+    let bar_y = a.cy - a.ah * 0.1
+    let amp = a.ah * 0.16 * (0.2 + 0.8 * k)
+    let frame = art_frame(hex, k)
+    for u in [0.27f32, 0.73] {
+        let x = bx0 + bw * u
+        let pulse = if calm { 0.0 } else { (t * 8.0 + u * 6.0).sin() * 1.2 * k }
+        line(mut g, x, bar_y + 8.0, x, a.cy + a.ah * 0.3, 1.25, frame)
+        ellipse_line(mut g, x, a.cy + a.ah * 0.3, 4.0 + 2.5 * k + pulse, 2.4, 12u64, 1.25, frame)
+    }
+    line(mut g, bx0 + bw * 0.24, bar_y + 4.0, bx0 + bw * 0.24, bar_y + 9.0, 1.2, frame)
+    line(mut g, bx0 + bw * 0.76, bar_y + 4.0, bx0 + bw * 0.76, bar_y + 9.0, 1.2, frame)
+    let pts: Vec<(f32, f32)> = []
+    for j in 0..15u64 {
+        let u = j.to_f32() / 14.0
+        let mode = (2.0 * u - 1.0) * (2.0 * u - 1.0) - 1.0 / 3.0
+        let sample = art_wave(s, inst, u, 300u64, 2.6, 1.1) + 0.25 * (u * 3.14159265).sin()
+        pts.push((bx0 + bw * u, bar_y + mode * sample * amp * 1.8))
+    }
+    art_poly(mut g, pts.view_of(), 3.4, art_tone(hex, k, 0.16), hex, k)
+}
+
+priv fn art_skin(s: App, mut g: ui.canvas.Ctx, inst: u64, hex: u32, k: f32, a: ArtBox, big: bool, t: f32, calm: bool) {
+    let rx = a.aw * (if big { 0.27 } else { 0.33 })
+    let ry = a.ah * (if big { 0.16 } else { 0.17 })
+    let py = a.cy - 1.0
+    let frame = art_frame(hex, k)
+    if big {
+        line(mut g, a.cx - rx, py, a.cx - rx * 0.9, py + a.ah * 0.3, 1.4, frame)
+        line(mut g, a.cx + rx, py, a.cx + rx * 0.9, py + a.ah * 0.3, 1.4, frame)
+        quad(mut g, a.cx - rx * 0.9, py + a.ah * 0.3, a.cx, py + a.ah * 0.3 + ry * 1.15, a.cx + rx * 0.9, py + a.ah * 0.3, 1.4, frame)
+    }
+    ellipse_fill(mut g, a.cx, py, rx, ry, 18u64, rgb(hex, 0.035 + 0.075 * ui.clamp01(k)))
+    ellipse_line(mut g, a.cx, py, rx, ry, 22u64, 1.6, art_tone(hex, k, 0.12))
+    if !big {
+        for j in 0..8u64 {
+            let th = j.to_f32() / 8.0 * 6.283185307179586 + 0.3
+            ellipse_fill(mut g, a.cx + th.cos() * rx * 1.06, py + th.sin() * ry * 1.08, 1.15, 1.15, 8u64, frame)
+        }
+    }
+    let drive = ui.clamp01(k * 1.3)
+    for j in 0..2u64 {
+        let phase = if calm { 0.62 } else { 0.5 + 0.24 * (t * 10.5 + j.to_f32() * 1.9 + inst.to_f32()).sin() }
+        let f = ui.clamp01(phase + j.to_f32() * 0.16) * (0.35 + 0.3 * drive)
+        ellipse_line(mut g, a.cx, py + 0.5, rx * f, ry * f, 18u64, 1.2, rgb(lighten_u32(hex, 0.2), (0.25 + 0.55 * drive) * (1.0 - j.to_f32() * 0.35)))
+    }
+    let hit_age = if inst < s.live.hit.len() { s.live.hit[inst] } else { -1.0 }
+    if hit_age >= 0.0 && hit_age < 0.5 {
+        let f = 0.22 + 0.78 * (hit_age / 0.5)
+        ellipse_line(mut g, a.cx, py + 0.5, rx * f, ry * f, 18u64, 1.8, rgb(lighten_u32(hex, 0.62), (1.0 - hit_age / 0.5) * 0.85))
+    }
+}
+
+priv fn art_glass(s: App, mut g: ui.canvas.Ctx, inst: u64, hex: u32, k: f32, a: ArtBox, t: f32, calm: bool) {
+    let gy = a.ay1 - 5.0
+    line(mut g, a.ax0 + 2.0, gy + 1.0, a.ax1 - 2.0, gy + 1.0, 1.1, art_frame(hex, k))
+    let ta = if k > 0.04 && !calm { t } else { 0.0 }
+    for j in 0..5u64 {
+        let dx = a.ax0 + 10.0 + ((j.to_f32() * 0.197 + 0.07 + inst.to_f32() * 0.03) % 1.0) * (a.aw - 20.0)
+        let period = 0.85 + j.to_f32() * 0.11
+        let cyc = (ta * 1.05 / period + j.to_f32() * 0.37) % 1.0
+        if cyc < 0.42 {
+            let f = cyc / 0.42
+            let y = a.ay0 + 2.0 + (gy - a.ay0 - 4.0) * f * f
+            let wob = art_wave(s, inst, ((200.0 + j.to_f64() * 290.0 + (f * 30.0).floor().to_f64() * 7.0) / 2047.0).to_f32(), 0u64, 2.6, 1.0)
+            let x = dx + wob * 2.2 * k
+            line(mut g, x, y - 4.5, x, y, 1.25, art_tone(hex, k, 0.22))
+            ellipse_fill(mut g, x, y, 1.5, 1.5, 8u64, art_tone(hex, k, 0.3))
+        } else {
+            let f = (cyc - 0.42) / 0.58
+            let rx = 2.5 + 13.0 * f * (0.55 + 0.45 * k)
+            ellipse_line(mut g, dx, gy + 1.0, rx, rx * 0.4, 14u64, 1.15, rgb(lighten_u32(hex, 0.18), (1.0 - f) * (0.3 + 0.55 * k)))
+        }
+    }
+    let rx = 5.0 + 15.0 * ui.clamp01(k * 1.1) + (if calm { 0.0 } else { (t * 6.0).sin() * 1.4 * k })
+    ellipse_line(mut g, a.cx + 4.0, gy + 1.0, rx, rx * 0.4, 16u64, 1.3, rgb(lighten_u32(hex, 0.2), 0.2 + 0.6 * ui.clamp01(k)))
+}
+
+/// The waterphone's surface height at `u` along it: tilted by the sound, bobbing and rippling.
+priv fn water_surf(u: f32, wy: f32, w: f32, tilt_sin: f32, bob: f32, t: f32, k: f32, calm: bool) -> f32 {
+    wy + (u - 0.5) * w * tilt_sin + bob + (if calm { 0.0 } else { (u * 9.0 + t * 2.2).sin() * 1.2 * (0.35 + 0.65 * k) })
+}
+
+priv fn art_water(s: App, mut g: ui.canvas.Ctx, inst: u64, hex: u32, k: f32, a: ArtBox, t: f32, calm: bool) {
+    let x0 = a.ax0 + 4.0
+    let x1 = a.ax1 - 4.0
+    let w = x1 - x0
+    let wy = a.ay1 - 9.0
+    let tilt = std.num.clamp<f32>(art_wave(s, inst, 40.0 / 2047.0, 0u64, 3.2, 99.0) + art_wave(s, inst, 90.0 / 2047.0, 0u64, 2.2, 99.0), -1.3, 1.3) * 0.11 * (0.25 + 0.75 * ui.clamp01(k * 1.4))
+    let bob = if calm { 0.0 } else { (t * 1.6).sin() * 1.1 * (0.3 + 0.7 * k) }
+    let tilt_sin = tilt.sin()
+    let pts: Vec<(f32, f32)> = []
+    for j in 0..15u64 {
+        let u = j.to_f32() / 14.0
+        pts.push((x0 + w * u, water_surf(u, wy, w, tilt_sin, bob, t, k, calm)))
+    }
+    let body = ui.canvas.Path.at(x0, water_surf(0.0, wy, w, tilt_sin, bob, t, k, calm))
+    for p in pts.clone() { body = body.line(p.0, p.1) }
+    body = body.line(x1, a.ay1 + 3.0).line(x0, a.ay1 + 3.0)
+    g.fill(body, rgb(hex, 0.05 + 0.1 * ui.clamp01(k)))
+    art_poly(mut g, pts.view_of(), 1.5, art_tone(hex, k, 0.18), hex, k)
+    let rods: [f32; 6] = [0.2, 0.34, 0.47, 0.6, 0.72, 0.84]
+    for j in 0..6u64 {
+        let u = rods[j]
+        let x = x0 + w * u
+        let top = a.ay0 + 3.0 + (j % 2u64).to_f32() * (a.ah * 0.17) + (if j == 2u64 || j == 4u64 { a.ah * 0.08 } else { 0.0 })
+        let sway = art_wave(s, inst, ((j * 271u64 + 130u64) % 2048u64).to_f32() / 2047.0, 0u64, 3.0, 1.3) * 3.4 * (0.25 + 0.75 * ui.clamp01(k * 1.4)) + (if calm { 0.0 } else { (t * 1.3 + j.to_f32() * 1.7).sin() * 0.8 * k })
+        quad(mut g, x, water_surf(u, wy, w, tilt_sin, bob, t, k, calm) + 1.0, x, (water_surf(u, wy, w, tilt_sin, bob, t, k, calm) + top) * 0.5, x + sway, top, 1.3, art_tone(hex, k, 0.1))
+        ellipse_fill(mut g, x + sway, top, 2.1, 2.1, 10u64, art_tone(hex, k, 0.24))
+    }
+}
+
+/// What moves in instrument `inst` inside `a`: the twelve drawings and their families' shares.
+priv fn art_draw(s: App, mut g: ui.canvas.Ctx, inst: u64, hex: u32, k: f32, a: ArtBox, t: f32, calm: bool) {
+    match inst {
+        0u64 => art_piano(s, mut g, inst, hex, k, a),
+        1u64 => art_strings(s, mut g, inst, hex, k, a, t, calm),
+        2u64 => art_tube(s, mut g, inst, hex, k, a, 3.0, false, t, calm),
+        3u64 => art_tube(s, mut g, inst, hex, k, a, 2.0, true, t, calm),
+        4u64 => art_vibes(s, mut g, inst, hex, k, a, t, calm),
+        5u64 => art_harp(s, mut g, inst, hex, k, a),
+        6u64 => art_bass(s, mut g, inst, hex, k, a),
+        7u64 => art_guitar(s, mut g, inst, hex, k, a),
+        8u64 => art_glass(s, mut g, inst, hex, k, a, t, calm),
+        9u64 => art_skin(s, mut g, inst, hex, k, a, false, t, calm),
+        10u64 => art_skin(s, mut g, inst, hex, k, a, true, t, calm),
+        11u64 => art_water(s, mut g, inst, hex, k, a, t, calm),
+        12u64 => art_guitar(s, mut g, inst, hex, k, a),
+        13u64 => art_tube(s, mut g, inst, hex, k, a, 2.0, true, t, calm),
+        14u64 => art_harp(s, mut g, inst, hex, k, a),
+        15u64 => art_strings(s, mut g, inst, hex, k, a, t, calm),
+        16u64 => art_tube(s, mut g, inst, hex, k, a, 3.0, false, t, calm),
+        17u64 => art_vibes(s, mut g, inst, hex, k, a, t, calm),
+        18u64 => art_strings(s, mut g, inst, hex, k, a, t, calm),
+        19u64 => art_tube(s, mut g, inst, hex, k, a, 3.0, false, t, calm),
+        20u64 => art_strings(s, mut g, inst, hex, k, a, t, calm),
+        21u64 => art_vibes(s, mut g, inst, hex, k, a, t, calm),
+        22u64 => art_tube(s, mut g, inst, hex, k, a, 3.0, false, t, calm),
+        _ => art_water(s, mut g, inst, hex, k, a, t, calm),
+    }
+}
+
+// ---- the card ----------------------------------------------------------------------------------------------------------
+
+/// A pointed arch's outline points: straight jambs to the spring line, then two arcs meeting at the point.
+priv fn arch_points(x0: f32, x1: f32, top: f32, spring: f32, sill: f32) -> Vec<(f32, f32)> {
+    let pts: Vec<(f32, f32)> = []
+    let w = x1 - x0
+    let cx = (x0 + x1) * 0.5
+    pts.push((x0, sill))
+    pts.push((x0, spring))
+    for j in 1..7u64 {
+        let tt = j.to_f32() / 6.0
+        let u = 1.0 - tt
+        let qx = x0 + w * 0.02
+        let qy = top + (spring - top) * 0.34
+        pts.push((u * u * x0 + 2.0 * u * tt * qx + tt * tt * cx, u * u * spring + 2.0 * u * tt * qy + tt * tt * top))
+    }
+    for j in 1..7u64 {
+        let tt = j.to_f32() / 6.0
+        let u = 1.0 - tt
+        let qx = x1 - w * 0.02
+        let qy = top + (spring - top) * 0.34
+        pts.push((u * u * cx + 2.0 * u * tt * qx + tt * tt * x1, u * u * top + 2.0 * u * tt * qy + tt * tt * spring))
+    }
+    pts.push((x1, sill))
+    pts
+}
+
+/// A cut-corner rectangle's outline points (top-left and bottom-right cut at 45 degrees).
+priv fn cut_points(x: f32, y: f32, w: f32, h: f32, c: f32) -> Vec<(f32, f32)> {
+    let k = std.num.min<f32>(c, std.num.min<f32>(w / 3.0, h / 3.0))
+    [(x + k, y), (x + w, y), (x + w, y + h - k), (x + w - k, y + h), (x, y + h), (x, y + k)]
+}
+
+priv fn poly_fill(mut g: ui.canvas.Ctx, pts: [(f32, f32)], ink: ui.Color) {
+    if pts.len() < 3u64 { return }
+    let p = ui.canvas.Path.at(pts[0].0, pts[0].1)
+    for j in 1..pts.len() { p = p.line(pts[j].0, pts[j].1) }
+    g.fill(p, ink)
+}
+
+priv fn poly_stroke(mut g: ui.canvas.Ctx, pts: [(f32, f32)], width: f32, ink: ui.Color, close: bool) {
+    if pts.len() < 2u64 { return }
+    let to = if close { pts.len() } else { pts.len() - 1u64 }
+    for j in 0..to {
+        let a = pts[j]
+        let b = pts[(j + 1u64) % pts.len()]
+        line(mut g, a.0, a.1, b.0, b.1, width, ink)
+    }
+}
+
+/// One stem card as a gothic window: cut pane, lancet glass lighting from behind, tracery, the instrument's
+/// drawing, its gem, and the 18-step meter. Rests when its instrument is quiet and its peak has fallen.
+priv fn paint_stem_card(s: App, mut g: ui.canvas.Ctx, p: ui.Painted) -> bool {
+    let w = p.w
+    let h = p.h
+    if w < 8.0 || h < 8.0 { return true }
+    let inst = p.index
+    let hex = if inst < COUNT { inst_glass(inst) } else { hex_u32(s.slot_hex(inst)) }
+    let calm = s.system.look.calm
+    let k = ui.clamp01(live_level(s.live, inst) * 1.35)
+    let rms = live_rms(s.live, inst)
+    let live = rms > 0.0004
+    let compact = w < 200.0 || h < 126.0
+    let pad = std.num.clamp<f32>(w * 0.048, 9.0, 12.0)
+    // The card: a pane of dark stone, two opposite corners cut.
+    let card = cut_points(0.5, 0.5, w - 1.0, h - 1.0, 7.0)
+    poly_fill(mut g, card.view_of(), rgb(PANEL, 0.8))
+    if k > 0.02 { poly_stroke(mut g, card.view_of(), 3.2, rgb(hex, 0.24 * k), true) }
+    poly_stroke(mut g, card.view_of(), 1.0, rgb(mix_u32(LEAD, hex, 0.8 * k), 0.88 + 0.12 * k), true)
+    // The lancet window on the left.
+    let win_w = std.num.clamp<f32>(w * (if compact { 0.35 } else { 0.37 }), 56.0, 92.0)
+    let wx0 = pad - 1.0
+    let wx1 = wx0 + win_w
+    let wcx = (wx0 + wx1) * 0.5
+    let wy0 = pad - 3.0
+    let wy1 = h - pad + 2.0
+    let wh = wy1 - wy0
+    let rise = wh * 0.47
+    let spring = wy0 + rise
+    let arch = arch_points(wx0, wx1, wy0, spring, wy1)
+    poly_fill(mut g, arch.view_of(), rgb(lighten_u32(hex, 0.1), 0.028 + 0.03 * k))
+    if k > 0.004 {
+        soft_glow(mut g, wcx, wy0 + wh * 0.56, win_w * 0.52, wh * 0.44, hex, 0.62 * k, 0.45, 16u64)
+    }
+    g.set_clip(ui.Rect.new(wx0, wy0, win_w, wh))
+    let ay0 = wy0 + rise * 0.58
+    let ay1 = wy1 - 4.0
+    let art_box = ArtBox { ax0: wx0 + 7.0, ax1: wx1 - 7.0, ay0: ay0, ay1: ay1, aw: win_w - 14.0, ah: ay1 - ay0, cx: wcx, cy: (ay0 + ay1) * 0.5 }
+    art_draw(s, mut g, inst, hex, k, art_box, p.t, calm)
+    g.clear_clip()
+    // Tracery: two lancet lights under a roundel.
+    let tr = rgb(mix_u32(LEAD_HI, hex, 0.34 * k), 0.95)
+    let sub_spring = spring + rise * 0.2
+    let sub_top = wy0 + rise * 0.58
+    for side in [-1.0f32, 1.0] {
+        let edge = if side < 0.0 { wx0 } else { wx1 }
+        let apex = wcx + side * win_w * 0.25
+        quad(mut g, edge, sub_spring, edge - side * win_w * 0.01, sub_top + rise * 0.34, apex, sub_top, 1.0, tr)
+        quad(mut g, apex, sub_top, wcx + side * win_w * 0.02, sub_top + rise * 0.34, wcx, sub_spring, 1.0, tr)
+    }
+    line(mut g, wcx + 0.5, sub_spring, wcx + 0.5, wy1, 1.0, tr)
+    g.arc(pt(wcx + 0.5, wy0 + rise * 0.30), std.num.max<f32>(2.6, win_w * 0.075), 0.0, 6.283185307179586, ui.canvas.StrokeStyle { width: 1.0, ink: tr })
+    if k > 0.02 { poly_stroke(mut g, arch.view_of(), 2.8, rgb(hex, 0.22 * k), true) }
+    poly_stroke(mut g, arch.view_of(), 1.1, rgb(mix_u32(LEAD_HI, hex, 0.66 * k), 0.84 + 0.16 * k), true)
+    line(mut g, wx0 - 2.5, wy1 + 2.5, wx1 + 2.5, wy1 + 2.5, 1.0, rgb(mix_u32(LEAD_HI, hex, 0.42 * k), 0.86))
+    // The lamp: a small cut gem at the top right of the text side.
+    let tx0 = wx1 + (if compact { 7.0 } else { 9.0 })
+    let tx1 = w - pad
+    diamond_fill(mut g, tx1 - 3.5, pad + 4.0, 3.4, rgb(mix_u32(LEAD_HI, lighten_u32(hex, 0.15), ui.clamp01(k * 1.25)), 0.95))
+    if k > 0.03 { diamond_fill(mut g, tx1 - 3.5, pad + 4.0, 6.2, rgb(hex, 0.2 * k)) }
+    // Meter: 18 steps along the foot of the text side, a bone peak that holds and falls.
+    let gap = if compact { 1.7 } else { 2.2 }
+    let tw = tx1 - tx0
+    let step_w = std.num.max<f32>(1.4, (tw - gap * 17.0) / 18.0)
+    let my = h - pad - 3.0
+    let lit_steps = if live { (ui.clamp01(std.f32.pow(rms * 30.0, 0.45)) * 18.0).round() } else { 0.0 }
+    let peak = if inst < s.live.peak.len() { s.live.peak[inst] } else { 0.0 }
+    let peak_step = peak.round()
+    for si in 0..18u64 {
+        let x = tx0 + si.to_f32() * (step_w + gap)
+        let ink = if si.to_f32() == peak_step && peak_step > 0.0 { rgb(BONE, 0.96) }
+            else if si.to_f32() < lit_steps { rgb(lighten_u32(hex, 0.08), 0.96) }
+            else { rgb(mix_u32(LEAD_HI, hex, 0.16 * k), 0.6 + 0.2 * k) }
+        line(mut g, x, my + 2.0, x + step_w, my + 2.0, 4.0, ink)
+    }
+    if k <= 0.012 && peak <= 0.4 && live_level(s.live, inst) <= 0.012 { g.rest() }
+    true
+}
+
+// ---- Sound windows -------------------------------------------------------------------------------------------------------
+
+/// One sound window's waveform (painted under its tile in sounds.blood): bars in its set's glass, lit to the
+/// playhead while it plays, the light falling away after. Rests while it is not playing.
+priv fn paint_sound(s: App, mut g: ui.canvas.Ctx, p: ui.Painted) -> bool {
+    let w = p.w
+    let h = p.h
+    let idx = p.index
+    if w < 8.0 || h < 8.0 || idx >= s.sounds.len() { return true }
+    let hue = set_glass(s.sounds[idx].set.clone())
+    let k = ui.clamp01((if idx < s.live.sound_k.len() { s.live.sound_k[idx] } else { 0.0 }) * 1.35)
+    let on = idx < s.live.sound_on.len() && s.live.sound_on[idx] > 0.0
+    let prog = if idx < s.live.sound_prog.len() { s.live.sound_prog[idx] } else { 0.0 }
+    if k > 0.004 { soft_glow(mut g, w * 0.5, h * 0.5, w * 0.62, h * 0.8, hue, 0.34 * k, 0.4, 16u64) }
+    let peaks = s.sounds[idx].peaks.view_of()
+    let many = std.num.clamp<u64>((w / 4.0).floor().to_u64(), 8u64, 64u64)
+    let step = w / many.to_f32()
+    let mid = h * 0.5
+    for b in 0..many {
+        let peak = 0.0f64
+        let from = b * peaks.len() / many
+        let to = (b + 1u64) * peaks.len() / many
+        for kk in from..to { if peaks[kk] > peak { peak = peaks[kk] } }
+        let hh = std.num.max<f32>(ui.clamp01(peak.to_f32()) * (h - 2.0) * 0.5, 0.75)
+        let x = (b.to_f32() + 0.5) * step
+        let lit = on && (b.to_f32() + 0.5) / many.to_f32() <= prog
+        let ink = if lit { rgb(lighten_u32(hue, 0.42), 1.0) } else { rgb(lighten_u32(hue, 0.12), 0.45 + 0.55 * ui.clamp01(peak.to_f32())) }
+        line(mut g, x, mid - hh, x, mid + hh, 2.0, ink)
+    }
+    if on {
+        let px = prog * w
+        line(mut g, px, 2.0, px, h - 2.0, 1.2, rgb(RED, 0.9))
+    }
+    if k < 0.008 && !on { g.rest() }
+    true
+}
+

@@ -1,8 +1,8 @@
 /// The instruments of Sinew, in the order used everywhere (the engine's order), as one table: each line is one
 /// instrument — its id in scores, its name, its light (see `look.blood`: what is bowed is blood, struck and plucked is candle, sung and rung is witch, blown is ghost), its two or three controls with the words at
 /// their ends, its pads if it is played on pads, and its range. The grid, the panels, the roll, the scope and the
-/// canvases all take their number, names, colours and controls from here (the canvases through `palette()`), so
-/// adding an instrument is one line in `TABLE` (and a drawing for it in the canvases' art).
+/// painted pictures all take their number, names, colours and controls from here, so adding an instrument is
+/// one line in `TABLE` (and a drawing for it in the stem cards' art).
 namespace sinew
 
 /// One control of an instrument: its name in the score, and the words for its low, middle and high values.
@@ -53,6 +53,7 @@ pub const COMING_FROM: u64 = 23u64
 pub fn is_coming(i: u64) -> bool { i >= COMING_FROM }
 
 /// The table. One line per instrument; add new instruments here (the engine's order and ids are the same).
+/// (The browser synth keeps the same ids and control names in its own table.)
 pub const TABLE: [Instr; 23] = [
     Instr { id: "piano", name: "Concert piano", caps: "CONCERT PIANO", glass: 0xf2a23cu32, hex: "f2a23c", nctl: 2u8, c0: Ctl { name: "felt", lo: "Bare", mid: "Half felt", hi: "Felted" }, c1: Ctl { name: "pedal", lo: "Dry", mid: "Half pedal", hi: "Pedalled" }, c2: NO_CTL, pads: NO_PADS, range: "36–96 keys" , lo: 36, hi: 96 },
     Instr { id: "strings", name: "Strings", caps: "STRINGS", glass: 0xf0304au32, hex: "f0304a", nctl: 3u8, c0: Ctl { name: "bridge", lo: "Sul tasto", mid: "Ordinario", hi: "Ponticello" }, c1: Ctl { name: "pressure", lo: "Light", mid: "Even", hi: "Pressed" }, c2: Ctl { name: "vibrato", lo: "Still", mid: "Light vibrato", hi: "Vibrato" }, pads: NO_PADS, range: "G2–E6 arco" , lo: 43, hi: 88 },

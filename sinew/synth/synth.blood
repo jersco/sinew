@@ -1,14 +1,10 @@
 /// Synth: Sinew's sound engine in the browser. It renders score parts with `engine.wasm` in a pool of workers, plays
-/// them with Web Audio, draws scopes and stems from the analysers, and exports WAV files.
+/// them with Web Audio, sends the analysers' frames for Blood's painters, and exports WAV files.
 namespace synth
 
 /// What an app can ask for.
 @derive(native.Calls)
 pub enum Call {
-    /// Gives the views the page's look as JSON (colours, hairlines, type faces), so Blood and the canvases share one
-    /// set of numbers, written in `look.blood`.
-    @native.Calls(silent: true)
-    Look { palette: str }
     /// Renders every part of the plan whose content changed (the app built the plan in Blood: keys, placements,
     /// learned bodies), and answers `Ready` with the piece's length.
     Load { plan: str }
@@ -97,6 +93,10 @@ pub enum Event {
     Ready { seconds: f64 }
     /// Where playback is, about ten times a second while playing.
     At { seconds: f64 }
+    /// One frame of the analysers, packed (see live.blood in the app for the format): at most one per drawn
+    /// frame, and only while something sounds or a short tail after. The newest frame is the only one that counts.
+    @native.Events(newest: true)
+    Live { data: Vec<u8> }
     /// Playback reached the end.
     Ended
     /// A file was downloaded under this name.
@@ -107,60 +107,17 @@ pub enum Event {
     Failed(native.Error)
     /// The sounds manifest, as JSON text; `pack`: they come from an imported folder, named `source`.
     Sounds { json: str, source: str, pack: bool }
-    /// A sounds window was clicked in the browser: the `Sound` view handles its own pointer and says so.
-    Played { name: str }
-    /// A card was clicked in the browser: the `Stem` view handles its own pointer and says so; open this instrument.
-    Picked { instrument: i64 }
-    /// The timeline's bar strip was clicked or dragged: go to this second.
-    Scrubbed { seconds: f64 }
     /// A note was added, changed or deleted in the score from the song view: the whole new score text.
     Edited { score: str }
     /// A key chord while typing in the editor's text field, sent here so the app's undo reaches it: "undo" or "redo".
     Chord { name: str }
-    /// A gesture in the song view (the piano roll): add a note, set one (move, lengthen, velocity) or delete one;
-    /// kind "play" only sounds the note (the note path, no change to the score).
-    RollEdit { kind: str, index: i64, beat: f64, beats: f64, midi: i64, velocity: f64 }
-    /// A gesture on several notes at once: kind "set", "delete" or "add", with data as JSON (see `roll_changes` in the app).
-    RollMany { kind: str, data: str }
     /// A sound file was chosen (or a microphone recording stopped) and is being read and decoded now.
     Reading
-    /// A sound file was read or a microphone recording finished: its name and length in seconds.
-    Take { name: str, seconds: f64 }
-    /// The start and end cut chosen on the waveform, in seconds.
-    WaveRange { start: f64, end: f64 }
+    /// A sound file was read or a microphone recording finished: its name, its length in seconds, and its waveform
+    /// peaks (0..1 each, measured once here) for the wave view to draw.
+    Take { name: str, seconds: f64, peaks: Vec<f32> }
     /// capture_learn finished on the cut: the body's JSON text and the sure value (the app words the summary).
     Learned { summary: str, sure: f64, body: str }
-}
-
-/// What it can put in a screen, drawn on a canvas from the analysers at the screen's own rate.
-@derive(native.Views)
-pub enum View {
-    /// The big scope: grid, 72 frequency bars, both waveforms, and the scene's badge and sentence. `color` is the
-    /// scene's six hex digits.
-    Scope { color: str }
-    /// One card: a gothic window with its pointed arch and tracery, the instrument's own drawing inside, its name and
-    /// words, and the 18-step meter; it lights from the analyser while `instrument` sounds. `color` is its glass.
-    Stem { instrument: i64, color: str }
-    /// The scenes as bars with small pointed marks between them and a candle-flame playhead that wavers with the sound.
-    Timeline
-    /// The page behind everything: black with a breath of violet, the oxblood candle light at the foot that wavers
-    /// slowly, corners in pure black, and a slow drift of thin smoke.
-    Ground
-    /// One instrument's strand alone and large, across the top of its panel: a key played makes it swing. `color` is
-    /// its glass.
-    Strand { instrument: i64, color: str }
-    /// A Foundry sound as a gothic window: its waveform inside the arch, its name and key letter; it lights while it
-    /// plays and is clicked to play it. `color` is its set's glass.
-    Sound { name: str, color: str, key: str }
-    /// The song view of a score: a plain piano roll for one scene and one instrument. `data` holds the notes as
-    /// "beat,len,midi,vel;..." and `ghosts` the notes of the other instruments as "midi,beat,len,vel;..." (drawn
-    /// faintly behind); `beats`, `bpb`, `grid` (grid step in beats, 0 for off) lay out the grid; `start` and `bpm`
-    /// place the playhead. Pointer gestures add, move, lengthen and set velocity; wheel and pinch zoom and scroll;
-    /// a Shift-drag over empty space selects several notes; Delete, the arrow keys, copy and paste work on them.
-    Roll { scene: i64, instrument: i64, color: str, data: str, ghosts: str, beats: f64, bpb: f64, grid: f64, start: f64, bpm: f64 }
-    /// The take being turned into an instrument: its waveform drawn from the sound just picked or recorded, with two
-    /// handles (start at `start` seconds, end at `end`) dragged to cut it. `color` is the colour it will get.
-    Wave { start: f64, end: f64, color: str }
 }
 
 /// What the synth said, or nothing when it is another plugin's.

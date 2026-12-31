@@ -1,34 +1,63 @@
-/// The scope panel: a canvas the synth's `Scope` view draws (the nave: two slender pillars, the strands hanging
-/// between them, organ pipes of frequency behind, the badge and the scene's sentence). Its edge is a hairline in the
-/// scene's colour.
+/// The scope panel: the nave drawn by Vein painters (paint_live.blood) — two slender pillars, the strands
+/// hanging between them, organ pipes of frequency behind — with its badge, the scene's sentence and foot labels
+/// as Blood words above and below. Its edge is a hairline in the scene's colour. On the Mac synth there is no
+/// live feed, so the resting picture stands (and the count names the scene's instruments).
 namespace sinew
 
 @inline
 pub fn scope_panel(s: App, mut v: ui.View<Msg>, e: vein.Env, h: f32) {
     let sc = s.scene_now()
-    let edge = if sc.color == "" { rgb(LEAD) } else { scene_color(sc, 0.55) }
+    let scene_hex = if sc.color == "" { 0x8FA3C4u32 } else { hex_u32(sc.color.clone()) }
+    let edge = rgb(mix_u32(LEAD, scene_hex, 0.5), 0.95)
+    let narrow = v.width() < 640.0
+    let idx = s.scene_index()
+    let active = if s.local {
+        let count = 0u64
+        for i in 0..COUNT { if stem_of(sc, i).on { count += 1u64 } }
+        count
+    } else { s.live.active_shown }
+    let bpm = (sc.bpm + 0.5).floor().to_u64()
     v.stack("scope-panel", ui.Box { w: .Fill, h: .Fixed(h), style: panel_edge(mut v, ui.Insets.zero(), 0.0, edge) }) { mut v =>
-        if s.local {
-            // No synth plugin in this build: the scene's name and sentence stand where its strands would, and
-            // the instruments that sound in the scene are named along the foot of the panel in their colours.
-            v.col("scope-words", ui.Box { w: .Fill, h: .Fill, gap: 7.0, pad: ui.Insets.all(18.0) }) { mut v =>
-                display1(mut v, e, "scene", sc.name.clone(), 30.0, scene_color(sc, 0.98), 0.15)
-                if sc.about != "" { caps1(mut v, e, "about", sc.about.clone(), 11.5, ui.FACE_MEDIUM, rgb(ASH), 0.35) }
-                caps1(mut v, e, "synth", "SOUND BY THE BUILT-IN SYNTH", 10.0, ui.FACE_BOLD, rgb(RED), 1.1)
-                vein.spacer(mut v)
-                v.row("in-scene", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
-                    for i in 0..COUNT {
-                        if stem_of(sc, i).on {
-                            v.row("stem$i", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                                v.rect("dot", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: v.style(ui.Style { bg: .Some(glass(i)), rotation: 45.0, pad: ui.Insets.zero() }) })
-                                caps1(mut v, e, "nm", std.text.upper(inst_name(i)), 9.5, ui.FACE_BOLD, rgb(ASH), 0.8)
-                            }
+        v.col("scope-body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            // Badge, sentence and the active-stems line.
+            if narrow {
+                v.col("scope-head", ui.Box { w: .Fill, h: .Hug, gap: 5.0, pad: ui.Insets { left: 14.0, top: 10.0, right: 14.0, bottom: 0.0 } }) { mut v =>
+                    v.row("badge", ui.Box { w: .Hug, h: .Fixed(25.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { bg: .Some(rgb(PANEL_DEEP, 0.72)), border_w: HAIR, border: .Some(rgb(mix_u32(scene_hex, ASH, 0.35), 0.7)), pad: ui.Insets.xy(10.0, 0.0), transition: .Snap }) }) { mut v =>
+                        v.decorative()
+                        code1(mut v, e, "num", "${two(idx + 1)} //", 10.0, ui.FACE_SEMIBOLD, rgb(mix_u32(scene_hex, BONE, 0.35), 0.95))
+                        caps1(mut v, e, "name", sc.name.clone(), 16.0, ui.FACE_BOLD, rgb(BONE, 0.97), 0.1)
+                    }
+                    if sc.about != "" { caps(mut v, e, "about", sc.about.clone(), 13.5, ui.FACE_BOLD, rgb(BONE, 0.96)) }
+                    code1(mut v, e, "active", "ACTIVE STEMS: ${two(active)}/${two(COUNT)} · STEREO 48 kHz", 8.5, ui.FACE_SEMIBOLD, rgb(ASH, 0.95))
+                }
+            } else {
+                v.row("scope-head", ui.Box { w: .Fill, h: .Fixed(56.0), align: .Center, gap: 14.0, pad: ui.Insets { left: 22.0, top: 14.0, right: 22.0, bottom: 0.0 } }) { mut v =>
+                    v.row("badge", ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, gap: 7.0, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { bg: .Some(rgb(PANEL_DEEP, 0.72)), border_w: HAIR, border: .Some(rgb(mix_u32(scene_hex, ASH, 0.35), 0.7)), pad: ui.Insets.xy(10.0, 0.0), transition: .Snap }) }) { mut v =>
+                        v.decorative()
+                        code1(mut v, e, "num", "${two(idx + 1)} //", 11.5, ui.FACE_SEMIBOLD, rgb(mix_u32(scene_hex, BONE, 0.35), 0.95))
+                        caps1(mut v, e, "name", sc.name.clone(), 19.0, ui.FACE_BOLD, rgb(BONE, 0.97), 0.1)
+                    }
+                    if sc.about != "" {
+                        v.col("sent", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                            v.decorative()
+                            caps1(mut v, e, "about", sc.about.clone(), 15.0, ui.FACE_BOLD, rgb(BONE, 0.96))
                         }
                     }
+                    code1(mut v, e, "active", "ACTIVE STEMS: ${two(active)}/${two(COUNT)}  ·  STEREO 48 kHz", 10.5, ui.FACE_SEMIBOLD, rgb(ASH, 0.95))
                 }
             }
-        } else {
-            native.show(mut v, "scope", synth.View.Scope { color: sc.color.clone() }, .Fill, .Fill, 0.0) { ev => .Some(.Heard(ev)) }
+            // The nave: pipes and pillars, then the silent strands, and a box for each that sounds.
+            v.stack("nave", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.col("bands", ui.Box { w: .Fill, h: .Fill }) { mut v => v.painted(ui.Painted { painter: PAINT_SCOPE_BANDS, tint: rgb(scene_hex), moving: 60 }) }
+                for layer in 0..LIVE_STRAND_BOXES {
+                    v.col("strands$layer", ui.Box { w: .Fill, h: .Fill }) { mut v => v.painted(ui.Painted { painter: PAINT_SCOPE_STRANDS, index: layer, tint: rgb(scene_hex), moving: 60 }) }
+                }
+            }
+            v.row("scope-foot", ui.Box { w: .Fill, h: .Fixed(if narrow { 24.0 } else { 32.0 }), align: .Center, pad: ui.Insets { left: if narrow { 14.0 } else { 22.0 }, top: 0.0, right: if narrow { 14.0 } else { 22.0 }, bottom: 0.0 } }) { mut v =>
+                code1(mut v, e, "sinews", if narrow { "${COUNT} SINEWS · 72 PIPES" } else { "${COUNT} SINEWS  ·  ONE PER INSTRUMENT  ·  72 PIPES" }, if narrow { 8.5 } else { 9.5 }, ui.FACE_SEMIBOLD, rgb(ASH, 0.9))
+                vein.spacer(mut v)
+                code1(mut v, e, "tempo", if s.meta.scenes.len() == 0u64 { "NO SCORE" } else { "TEMPO $bpm BPM" }, if narrow { 8.5 } else { 9.5 }, ui.FACE_SEMIBOLD, rgb(mix_u32(ASH, scene_hex, 0.35), 0.95))
+            }
         }
     }
 }

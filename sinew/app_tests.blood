@@ -37,6 +37,62 @@ priv fn calm_app(mut p: testing.Phone<sinew.Msg>, seconds: f64 = 40.5) -> sinew.
     app
 }
 
+/// Sends the app one message of its own, as the screen would: `update` runs through the phone's scene and the
+/// frame is drawn after, so calls it makes are the phone's to count.
+priv fn send_msg(mut p: testing.Phone<sinew.Msg>, mut app: sinew.App, move msg: sinew.Msg) {
+    ui.post(mut p.w, mut app, move msg)
+    p.show(mut app)
+}
+
+/// A pointer on the roll at (`x`, `y`) in an 800 by 300 box, as the view's own input would tell it.
+priv fn roll_says(mut p: testing.Phone<sinew.Msg>, mut app: sinew.App, kind: u8, x: f32, y: f32, shift: bool) {
+    send_msg(mut p, mut app, sinew.Msg.RollInput(sinew.PointerInput { kind: kind, x: x, y: y, rect_w: 800.0, rect_h: 300.0, shift: shift }))
+}
+
+/// Clicks empty grid where a note added there would start at `beat` pitch `midi` (found through the roll's own
+/// layout and hit tests, so the click lands where a person's would), releasing where it pressed.
+priv fn roll_click_add(mut p: testing.Phone<sinew.Msg>, mut app: sinew.App, beat: f64, midi: i64) {
+    let (beats, _bpb) = app.roll_span()
+    let notes = app.roll_notes_now()
+    let l = sinew.roll_layout(800.0, 300.0, notes.view_of(), beats)
+    let x = sinew.roll_x_of(l, 0.0, beat)
+    let y = sinew.roll_y_of(l, midi) + l.row_h * 0.5
+    let done = false
+    for dx in [2.0f32, 6.0, -2.0, 10.0, 0.0] {
+        if done { break }
+        let cx = x + dx
+        let at = sinew.roll_add_at(l, 0.0, beats, app.roll_grid_now(), cx, y)
+        if y >= l.pad_t && y <= l.pad_t + l.gh && sinew.roll_hit(l, 0.0, notes.view_of(), cx, y) is .None && at.beat == beat && at.midi == midi {
+            roll_says(mut p, mut app, sinew.PI_DOWN, cx, y, false)
+            roll_says(mut p, mut app, sinew.PI_UP, cx, y, false)
+            done = true
+        }
+    }
+    assert done
+}
+
+/// A point on note `idx` of the roll as shown now, where the hit test takes that note.
+priv fn roll_note_xy(app: sinew.App, idx: u64) -> (f32, f32) {
+    let (beats, _bpb) = app.roll_span()
+    let notes = app.roll_notes_now()
+    let l = sinew.roll_layout(800.0, 300.0, notes.view_of(), beats)
+    let n = notes[idx]
+    let x0 = sinew.roll_x_of(l, 0.0, n.beat)
+    let w = std.num.max<f32>(4.0, (n.len * l.pxb.to_f64()).to_f32())
+    let y = sinew.roll_y_of(l, n.midi) + std.num.max<f32>(3.0, l.row_h - 1.0) * 0.5
+    for frac in [0.35f32, 0.1, 0.5, 0.05] {
+        let x = x0 + w * frac
+        if sinew.roll_hit(l, 0.0, notes.view_of(), x, y) is .Some((at, _mode)) && at == idx { return (x, y) }
+    }
+    (x0 + 1.0, y)
+}
+
+/// Presses the wave at the second `sec` of the take, in an 800-wide box (the nearer handle follows).
+priv fn wave_press(mut p: testing.Phone<sinew.Msg>, mut app: sinew.App, sec: f64) {
+    let x = sinew.wave_x_of(sec, 800.0, app.cap_secs)
+    send_msg(mut p, mut app, sinew.Msg.WaveInput(sinew.PointerInput { kind: sinew.PI_DOWN, x: x, rect_w: 800.0, rect_h: 84.0 }))
+}
+
 /// The same, with `Load` not answered yet.
 priv fn loading_calm(mut p: testing.Phone<sinew.Msg>) -> sinew.App {
     let app = loading(mut p)
@@ -62,12 +118,11 @@ test "first start: the default starter Blood Vigil is shown" {
     assert p.sees(testing.containing("Scene 01 / 06"))
 }
 
-test "first start: the studio boots the synth with the first starter (Blood Vigil) and its look" {
+test "first start: the studio boots the synth with the first starter (Blood Vigil)" {
     let p = testing.phone<sinew.Msg>()
     let app = studio(mut p)
     assert p.equals(p.asked("synth.load"), 0u64, "loads asked for before the app starts")
     p.says(mut app, native.Life.Started)
-    assert p.equals(p.asked("synth.look"), 1u64, "the look (palette) goes to the views before the score")
     assert p.equals(p.asked("synth.load"), 1u64, "loads asked for after Started")
     assert p.equals(app.status, "ready", "status once the synth answered Ready")
     assert p.equals(app.total, 40.5, "piece length in seconds")
@@ -333,23 +388,24 @@ test "starter songs open from the editor (the list comes from scores/), and a sc
 }
 
 test "a clicked card and a scrubbed bar strip reach the app from the views" {
+    // (The card still says so from the browser until the next piece; the strip seeks directly.)
     let p = testing.phone<sinew.Msg>()
     let app = calm_app(mut p)
     ready(mut p, mut app)
-    // In a browser the Stem canvas takes the click and says which card was picked.
-    p.says(mut app, synth.fake.picked(2))
+    // A card pressed (its pressable takes the click itself).
+    send_msg(mut p, mut app, sinew.Msg.OpenInstrument(2))
     assert p.equals(app.panel, 2i64, "the panel opened by the view's word")
     assert p.sees("Bass clarinet") && p.sees("Breath")
     p.key(mut app, "escape")
     assert app.panel == -1i64
     // The Timeline canvas says where the bar strip was clicked or dragged.
-    p.says(mut app, synth.fake.scrubbed(18.5))
+    send_msg(mut p, mut app, sinew.Msg.Seek(18.5))
     assert p.equals(app.pos, 18.5, "the playhead went where the strip said")
     assert p.equals(p.asked("synth.seek"), 1u64, "seek calls")
     // A scrub outside the looped scene turns the loop off, as a tap on another scene does.
     p.key(mut app, "l")
     assert app.loop_scene == 1i64
-    p.says(mut app, synth.fake.scrubbed(2.0))
+    send_msg(mut p, mut app, sinew.Msg.Seek(2.0))
     assert p.equals(app.loop_scene, -1i64, "loop off after scrubbing out of the scene")
     assert app.pos == 2.0
 }
@@ -595,8 +651,8 @@ test "the Sounds page shows the manifest by set, plays by tap and by key, and sa
     assert p.equals(p.asked("synth.play_sound"), 2u64, "after its key")
     p.key(mut app, "w")
     assert p.equals(p.asked("synth.play_sound"), 3u64, "the second sound's key")
-    // A click on the window itself (the Sound view speaks for the canvas).
-    p.says(mut app, synth.fake.played("spell_fire"))
+    // A click on the window itself (the tile is pressed, as by its key).
+    send_msg(mut p, mut app, sinew.Msg.PlaySound(1u64))
     assert p.equals(p.asked("synth.play_sound"), 4u64, "after the view was clicked")
     // Save one and save all.
     assert p.tap(mut app, "Save Sword clash")
@@ -809,22 +865,35 @@ test "the song view: a piano roll for the chosen scene and instrument that write
     assert p.equals(app.rec_grid, 2u8, "the roll's grid is the recording grid")
     // A gesture in the roll (add a note) is written into the draft at once.
     let steps = app.undo.len()
-    p.says(mut app, synth.fake.rolled("add", 0i64, 2.0, 0.25, 62i64, 0.8))
+    roll_click_add(mut p, mut app, 2.0, 57i64)
     assert p.equals(app.undo.len(), steps + 1u64, "a gesture is one step of undo")
     let added = app.draft.clone()
-    assert sinew.roll_data(added, 0u64, 0u64).contains("2.0,0.25,62,0.8") && app.kept.draft == added
+    assert sinew.roll_data(added, 0u64, 0u64).contains("2.0,0.25,57,0.8") && app.kept.draft == added
     assert app.editor_open && p.sees(testing.containing("Note added"))
     // Undo puts the text back; redo brings the edit again; a delete is another step.
     p.key(mut app, "cmd+z")
     assert app.draft == sinew.starter_calm() && app.editor_open
     p.key(mut app, "cmd+shift+z")
     assert app.draft == added
-    p.says(mut app, synth.fake.rolled("delete", 0i64, 0.0, 0.0, 0i64, 0.0))
+    let (dx0, dy0) = roll_note_xy(app, 0u64)
+    roll_says(mut p, mut app, sinew.PI_DOWN, dx0, dy0, false)
+    roll_says(mut p, mut app, sinew.PI_UP, dx0, dy0, false)
+    send_msg(mut p, mut app, sinew.Msg.RollInput(sinew.PointerInput { kind: sinew.PI_KEY, key: sinew.KEY_DELETE, rect_w: 800.0, rect_h: 300.0 }))
     assert sinew.roll_data(app.draft.clone(), 0u64, 0u64).split(";").len() + 1u64 == sinew.roll_data(added, 0u64, 0u64).split(";").len()
     // Apply still works from the song view: the score in play becomes the draft.
-    p.says(mut app, synth.fake.rolled("set", 0i64, 1.0, 0.5, 64i64, 0.7))
+    let before_notes = app.roll_notes_now()
+    let (beats0, _bpb0) = app.roll_span()
+    let l0 = sinew.roll_layout(800.0, 300.0, before_notes.view_of(), beats0)
+    let n0 = before_notes[0]
+    let vx = sinew.roll_x_of(l0, 0.0, n0.beat) + 1.0
+    let vy = sinew.roll_y_of(l0, n0.midi) + std.num.max<f32>(3.0, l0.row_h - 1.0) - 2.0
+    roll_says(mut p, mut app, sinew.PI_DOWN, vx, vy, false)
+    roll_says(mut p, mut app, sinew.PI_MOVE, vx, vy + 9.0, false)
+    roll_says(mut p, mut app, sinew.PI_UP, vx, vy + 9.0, false)
     let applied = app.draft.clone()
-    assert sinew.roll_data(applied, 0u64, 0u64).contains("1.0,0.5,64,0.7")
+    let after_notes = app.roll_notes_now()
+    assert after_notes.len() == before_notes.len() && (after_notes[0].vel - (before_notes[0].vel - 0.1)).abs() < 0.001
+    assert after_notes[0].beat == before_notes[0].beat && after_notes[0].len == before_notes[0].len && after_notes[0].midi == before_notes[0].midi
     assert p.tap(mut app, "Check and play the score")
     assert p.equals(p.asked("synth.load"), 2u64, "loads after Apply from the song view")
     p.answer(mut app, "synth.load", synth.fake.ready(12.0))
@@ -857,8 +926,16 @@ test "a note written with fractional beats shows in the roll as written and keep
     assert p.tap(mut app, "Grid off")
     assert p.equals(sinew.roll_data(app.draft.clone(), 0u64, 0u64), data, "the fractions are untouched")
     app.roll_inst = 0u64
-    // A velocity change is not a move: the note keeps its fractional beat and length.
-    p.says(mut app, synth.fake.rolled("set", 0i64, 0.375, 0.125, 62i64, 0.45))
+    // A velocity change is not a move: the note keeps its fractional beat and length. Dragging its bottom edge
+    // down by 13.5 points takes a sixth off its velocity (0.6 to 0.45), nothing else.
+    let frac_notes = app.roll_notes_now()
+    let (frac_beats, _fb) = app.roll_span()
+    let fl = sinew.roll_layout(800.0, 300.0, frac_notes.view_of(), frac_beats)
+    let fx = sinew.roll_x_of(fl, 0.0, 0.375) + 1.0
+    let fy = sinew.roll_y_of(fl, 62i64) + std.num.max<f32>(3.0, fl.row_h - 1.0) - 2.0
+    roll_says(mut p, mut app, sinew.PI_DOWN, fx, fy, false)
+    roll_says(mut p, mut app, sinew.PI_MOVE, fx, fy + 13.5, false)
+    roll_says(mut p, mut app, sinew.PI_UP, fx, fy + 13.5, false)
     assert p.equals(sinew.roll_data(app.draft.clone(), 0u64, 0u64), data.replace("62,0.6", "62,0.45"), "only the velocity changed")
 }
 
@@ -1004,18 +1081,25 @@ test "the song view: a click or an add sounds the note through the note path, an
     p.show(mut app)
     p.answer(mut app, "synth.load", synth.fake.ready(40.5))
     assert p.tap(mut app, "Edit score")
-    // A click on a note (the view says "play"): the instrument's note is sounded and the score text is not edited.
-    p.says(mut app, synth.fake.rolled("play", 0i64, 0.0, 0.0, 69i64, 0.55))
+    // A click on a note: the instrument's note is sounded and the score text is not edited.
+    let (px0, py0) = roll_note_xy(app, 0u64)
+    roll_says(mut p, mut app, sinew.PI_DOWN, px0, py0, false)
+    roll_says(mut p, mut app, sinew.PI_UP, px0, py0, false)
     assert p.equals(p.asked("synth.note"), 1u64, "a click sounds one note")
     assert app.draft == sinew.starter_calm()
-    // An added note is written into the score and sounds too.
-    p.says(mut app, synth.fake.rolled("add", 0i64, 2.0, 0.25, 62i64, 0.8))
+    // An added note (the grid off: a beat long) is written into the score and sounds too.
+    roll_click_add(mut p, mut app, 2.0, 57i64)
     assert p.equals(p.asked("synth.note"), 2u64, "an added note is heard")
     let added = app.draft.clone()
-    assert sinew.roll_data(added, 0u64, 0u64).contains("2.0,0.25,62,0.8")
-    // A group (delete two notes at once): one call, one answer, one step of undo.
+    assert sinew.roll_data(added, 0u64, 0u64).contains("2.0,1.0,57,0.8")
+    // A group (select two notes and delete them at once): one step of undo.
     let steps = app.undo.len()
-    p.says(mut app, synth.fake.rolled_many("delete", "[0,1]"))
+    let (gx0, gy0) = roll_note_xy(app, 0u64)
+    roll_says(mut p, mut app, sinew.PI_DOWN, gx0, gy0, false)
+    roll_says(mut p, mut app, sinew.PI_UP, gx0, gy0, false)
+    let (gx1, gy1) = roll_note_xy(app, 1u64)
+    roll_says(mut p, mut app, sinew.PI_DOWN, gx1, gy1, true)
+    send_msg(mut p, mut app, sinew.Msg.RollInput(sinew.PointerInput { kind: sinew.PI_KEY, key: sinew.KEY_DELETE, rect_w: 800.0, rect_h: 300.0 }))
     assert p.equals(app.undo.len(), steps + 1u64, "one step of undo for the group")
     assert app.draft != added && p.sees(testing.containing("Notes deleted"))
     p.key(mut app, "cmd+z")
@@ -1248,8 +1332,9 @@ test "a new instrument from a sound: pick a file, cut it, learn it, hear it, nam
     assert p.tap(mut app, "Hear the cut of the recording")
     assert p.equals(p.asked("synth.capture_hear_cut"), 1u64, "hear-cut calls")
     // Cut the take on the wave (the two handles say where in seconds).
-    p.says(mut app, synth.fake.wave_range(0.12, 1.18))
-    assert app.cap_start == 0.12 && app.cap_end == 1.18
+    wave_press(mut p, mut app, 0.12)
+    wave_press(mut p, mut app, 1.18)
+    assert (app.cap_start - 0.12).abs() < 0.001 && (app.cap_end - 1.18).abs() < 0.001
     // Learn: capture_learn on that cut; the result is said in plain words.
     assert p.tap(mut app, "Learn this sound")
     assert p.equals(p.asked("synth.capture_learn"), 1u64, "learn calls")
@@ -1263,7 +1348,8 @@ test "a new instrument from a sound: pick a file, cut it, learn it, hear it, nam
     assert p.tap(mut app, "Hear the rebuilt sound")
     assert p.equals(p.asked("synth.capture_hear_rebuilt"), 1u64, "hear-rebuilt calls")
     // An unsure sound is said so honestly.
-    p.says(mut app, synth.fake.wave_range(0.2, 1.0))
+    wave_press(mut p, mut app, 0.2)
+    wave_press(mut p, mut app, 1.0)
     assert p.check(!app.cap_learned, "a different cut has to be learned again")
     assert p.tap(mut app, "Learn this sound")
     p.answer(mut app, "synth.capture_learn", synth.fake.learned("", 0.42, "{\"kind\":\"held\",\"root\":72,\"pitch_sure\":0.42,\"hits\":2,\"held\":{\"attack\":0.02,\"release\":0.06,\"vibrato_cents\":0}}"))
@@ -1355,7 +1441,7 @@ test "with an instrument open L plays its note and does not loop the scene" {
         let p: testing.Phone<sinew.Msg> = if wide { testing.phone_of(1440, 900) } else { testing.phone() }
         let app = calm_app(mut p)
         ready(mut p, mut app)
-        p.says(mut app, synth.fake.picked(0))
+        send_msg(mut p, mut app, sinew.Msg.OpenInstrument(0))
         let (notes, loops) = (p.asked("synth.note"), p.asked("synth.loop"))
         p.key(mut app, "l")
         assert app.loop_scene == -1i64 && p.asked("synth.loop") == loops

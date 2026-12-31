@@ -1,6 +1,5 @@
-/// The look, in one place: every colour, hairline and type face the page and the canvases draw with. The
-/// canvases are handed the same numbers as JSON by `palette()` (a `synth.Call.Look` at boot), so the Blood UI and the
-/// drawings on the canvases cannot drift apart. A quiet desk made of Vein's own parts: a black that
+/// The look, in one place: every colour, hairline and type face the page and its painted pictures draw with, so
+/// they cannot drift apart. A quiet desk made of Vein's own parts: a black that
 /// leans to violet, controls one step lighter, bone-white words in one plain face. Blood red is what is live: the main
 /// button, the playhead, focus. Beside it burn three lights, the eyes and the gold of the emblems: witch violet, ghost
 /// green and candle. Every instrument, scene and set of sounds has one of the four, and nothing else is coloured.
@@ -68,38 +67,6 @@ pub const WORDMARK: str = "Grenze Gotisch"
 pub const HAIR: f32 = 1.0
 /// Panels are a touch translucent, so the glow at the foot of the page warms what stands low on it.
 pub const PANEL_ALPHA: f32 = 0.8
-
-/// What the canvases draw with: the same numbers, as JSON.
-pub fn palette() -> str {
-    let s = "{\"ground\":\"0a080d\",\"panel\":\"13101a\",\"panelDeep\":\"070509\",\"lead\":\"231d2d\",\"leadHi\":\"382f47\",\"bone\":\"f3eff6\",\"ash\":\"a9a0b5\",\"ashDim\":\"857b93\",\"accent\":\"d3182f\",\"glow\":\"1c0b22\",\"inkDark\":\"1a0d0f\",\"display\":\"Inter\",\"hair\":1.0,\"glass\":["
-    for i in 0..COUNT {
-        if i > 0u64 { s.push(",") }
-        let fresh = "\"${inst_hex(i)}\"" 
-        s.push(fresh)
-    }
-    s.push("],\"inst\":[")
-    for i in 0..COUNT {
-        if i > 0u64 { s.push(",") }
-        let it = inst(i)
-        let head = "{\"id\":\"${it.id}\",\"name\":\"${it.name}\",\"glass\":\"${it.hex}\",\"range\":\"${it.range}\",\"controls\":["
-        s.push(head)
-        for k in 0..control_count(i) {
-            if k > 0u64 { s.push(",") }
-            let c = if k == 0u64 { it.c0 } else if k == 1u64 { it.c1 } else { it.c2 }
-            let one = "{\"name\":\"${c.name}\",\"lo\":\"${c.lo}\",\"mid\":\"${c.mid}\",\"hi\":\"${c.hi}\",\"v\":0.5}"
-            s.push(one)
-        }
-        s.push("],\"pads\":[")
-        for p in 0..it.pads.count {
-            if p > 0u64 { s.push(",") }
-            let pd = "{\"key\":${it.pads.keys[p]},\"hint\":\"${it.pads.hints[p]}\",\"name\":\"${it.pads.names[p]}\",\"note\":${it.pads.notes[p]}}"
-            s.push(pd)
-        }
-        s.push("]}")
-    }
-    s.push("]}")
-    s
-}
 
 /// A colour from 0xRRGGBB and an opacity.
 pub fn rgb(hex: u32, a: f32 = 1.0) -> ui.Color { ui.Color.from_rgb(hex, a) }

@@ -1,0 +1,179 @@
+/// The piano roll's pure maths (layout, hit tests, snapping, drags, marquee, keys), checked against the numbers
+/// the old views.js canvas produced for the same inputs (probe cases kept with the port's working files).
+namespace sinew.roll_tests
+
+priv fn near(a: f64, b: f64) -> bool { (a - b).abs() <= 0.001 }
+priv fn nearf(a: f32, b: f32) -> bool { (a - b).abs() <= 0.01 }
+
+priv fn notes_a() -> Vec<sinew.RollNote> { [sinew.RollNote { beat: 0.0, len: 1.0, midi: 60i64, vel: 0.8 }, sinew.RollNote { beat: 1.0, len: 0.5, midi: 64i64, vel: 0.6 }, sinew.RollNote { beat: 2.5, len: 2.0, midi: 57i64, vel: 0.9 }, sinew.RollNote { beat: 6.0, len: 0.25, midi: 72i64, vel: 0.4 }] }
+
+test "layout: the grid hugs the notes, keys strip by width, zoom sets points per beat" {
+    let l = sinew.roll_layout(800.0, 300.0, notes_a().view_of(), 16.0)
+    assert l.pad_l == 44.0 && l.lo == 55i64 && l.hi == 74i64 && l.rows == 20u64
+    assert nearf(l.gw, 748.0) && nearf(l.gh, 274.0) && nearf(l.row_h, 13.7) && nearf(l.pxb, 46.75)
+    let l = sinew.roll_layout(800.0, 300.0, notes_a().view_of(), 4.0)
+    assert l.pad_l == 44.0 && l.lo == 55i64 && l.hi == 74i64 && l.rows == 20u64
+    assert nearf(l.gw, 748.0) && nearf(l.gh, 274.0) && nearf(l.row_h, 13.7) && nearf(l.pxb, 187.0)
+    let l = sinew.roll_layout(400.0, 200.0, notes_a().view_of(), 16.0)
+    assert l.pad_l == 34.0 && l.lo == 55i64 && l.hi == 74i64 && l.rows == 20u64
+    assert nearf(l.gw, 358.0) && nearf(l.gh, 174.0) && nearf(l.row_h, 8.7) && nearf(l.pxb, 22.375)
+    let l = sinew.roll_layout(800.0, 300.0, Vec.new<sinew.RollNote>().view_of(), 16.0)
+    assert l.pad_l == 44.0 && l.lo == 48i64 && l.hi == 72i64 && l.rows == 25u64
+    assert nearf(l.gw, 748.0) && nearf(l.gh, 274.0) && nearf(l.row_h, 10.96) && nearf(l.pxb, 46.75)
+    let l = sinew.roll_layout(1024.0, 480.0, [sinew.RollNote { beat: 0.0, len: 1.0, midi: 36i64, vel: 0.8 }], 8.0)
+    assert l.pad_l == 44.0 && l.lo == 28i64 && l.hi == 44i64 && l.rows == 17u64
+    assert nearf(l.gw, 972.0) && nearf(l.gh, 454.0) && nearf(l.row_h, 26.705882352941178) && nearf(l.pxb, 121.5)
+    let l = sinew.roll_layout(519.0, 300.0, notes_a().view_of(), 16.0)
+    assert l.pad_l == 34.0 && l.lo == 55i64 && l.hi == 74i64 && l.rows == 20u64
+    assert nearf(l.gw, 477.0) && nearf(l.gh, 274.0) && nearf(l.row_h, 13.7) && nearf(l.pxb, 29.8125)
+    let l = sinew.roll_layout(520.0, 300.0, notes_a().view_of(), 16.0)
+    assert l.pad_l == 44.0 && l.lo == 55i64 && l.hi == 74i64 && l.rows == 20u64
+    assert nearf(l.gw, 468.0) && nearf(l.gh, 274.0) && nearf(l.row_h, 13.7) && nearf(l.pxb, 29.25)
+    let l = sinew.roll_layout(800.0, 300.0, [sinew.RollNote { beat: 0.0, len: 1.0, midi: 120i64, vel: 0.8 }], 16.0)
+    assert l.pad_l == 44.0 && l.lo == 112i64 && l.hi == 127i64 && l.rows == 16u64
+    assert nearf(l.gw, 748.0) && nearf(l.gh, 274.0) && nearf(l.row_h, 17.125) && nearf(l.pxb, 46.75)
+    let l = sinew.roll_layout(800.0, 300.0, [sinew.RollNote { beat: 0.0, len: 1.0, midi: 5i64, vel: 0.8 }], 16.0)
+    assert l.pad_l == 44.0 && l.lo == 0i64 && l.hi == 13i64 && l.rows == 14u64
+    assert nearf(l.gw, 748.0) && nearf(l.gh, 274.0) && nearf(l.row_h, 19.571428571428573) && nearf(l.pxb, 46.75)
+}
+test "hits: note edges, the resize strip, the velocity strip, past the last note" {
+    let notes = notes_a()
+    let l = sinew.roll_layout(800.0, 300.0, notes.view_of(), 16.0)
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 50.0, 30.0) is .None
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 43.0, 212.0) is .None
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 793.0, 212.0) is .None
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 45.0, 218.14999999999998) is .Some((0u64, .Move))
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 47.0, 218.14999999999998) is .Some((0u64, .Move))
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 67.375, 218.14999999999998) is .Some((0u64, .Move))
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 82.75, 218.14999999999998) is .Some((0u64, .Move))
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 89.75, 218.14999999999998) is .Some((0u64, .Resize))
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 92.75, 218.14999999999998) is .Some((0u64, .Resize))
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 96.75, 218.14999999999998) is .None
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 67.375, 223.49999999999997) is .Some((0u64, .Vel))
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 67.375, 218.49999999999997) is .Some((0u64, .Move))
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 67.375, 209.79999999999998) is .None
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 91.75, 163.35) is .Some((1u64, .Move))
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 93.75, 163.35) is .Some((1u64, .Move))
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 102.4375, 163.35) is .Some((1u64, .Move))
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 106.125, 163.35) is .Some((1u64, .Move))
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 113.125, 163.35) is .Some((1u64, .Resize))
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 116.125, 163.35) is .Some((1u64, .Resize))
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 120.125, 163.35) is .None
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 102.4375, 168.7) is .Some((1u64, .Vel))
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 102.4375, 163.7) is .Some((1u64, .Move))
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 102.4375, 155.0) is .None
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 161.875, 259.25) is .Some((2u64, .Move))
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 163.875, 259.25) is .Some((2u64, .Move))
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 207.625, 259.25) is .Some((2u64, .Move))
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 246.375, 259.25) is .Some((2u64, .Move))
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 253.375, 259.25) is .Some((2u64, .Resize))
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 256.375, 259.25) is .Some((2u64, .Resize))
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 260.375, 259.25) is .None
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 207.625, 264.59999999999997) is .Some((2u64, .Vel))
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 207.625, 259.59999999999997) is .Some((2u64, .Move))
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 207.625, 250.89999999999998) is .None
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 325.5, 53.75) is .Some((3u64, .Move))
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 327.5, 53.75) is .Some((3u64, .Move))
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 330.34375, 53.75) is .Some((3u64, .Move))
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 328.1875, 53.75) is .Some((3u64, .Move))
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 335.1875, 53.75) is .Some((3u64, .Resize))
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 338.1875, 53.75) is .Some((3u64, .Resize))
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 342.1875, 53.75) is .None
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 330.34375, 59.099999999999994) is .Some((3u64, .Vel))
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 330.34375, 54.099999999999994) is .Some((3u64, .Move))
+    assert sinew.roll_hit(l, 0.0, notes.view_of(), 330.34375, 45.4) is .None
+    let lz = sinew.roll_layout(800.0, 300.0, notes.view_of(), 4.0)
+    assert sinew.roll_hit(lz, 2.0, notes.view_of(), -236.5, 218.64999999999998) is .None
+    assert sinew.roll_hit(lz, 2.0, notes.view_of(), -96.25, 163.85) is .None
+    assert sinew.roll_hit(lz, 2.0, notes.view_of(), 324.5, 259.75) is .Some((2u64, .Move))
+    assert sinew.roll_hit(lz, 2.0, notes.view_of(), 815.375, 54.25) is .None
+    assert sinew.roll_hit(lz, 2.0, notes.view_of(), 100.0, 30.0) is .None
+}
+test "add: a click snaps beat and pitch, length is the grid (one beat off)" {
+    let notes = notes_a()
+    let l = sinew.roll_layout(800.0, 300.0, notes.view_of(), 16.0)
+    let a = sinew.roll_add_at(l, 0.0, 16.0, 0.25, 200.0, 100.0)
+    assert near(a.beat, 3.25) && a.len == 0.25 && a.midi == 69i64 && a.vel == 0.8
+    let a = sinew.roll_add_at(l, 0.0, 16.0, 0.0, 201.0, 107.0)
+    assert near(a.beat, 3.375) && a.len == 1.0 && a.midi == 68i64 && a.vel == 0.8
+    let a = sinew.roll_add_at(l, 0.0, 16.0, 0.5, 790.0, 290.0)
+    assert near(a.beat, 15.5) && a.len == 0.5 && a.midi == 55i64 && a.vel == 0.8
+    let a = sinew.roll_add_at(l, 0.0, 16.0, 0.25, 44.0, 20.0)
+    assert near(a.beat, 0.0) && a.len == 0.25 && a.midi == 74i64 && a.vel == 0.8
+    let a = sinew.roll_add_at(sinew.roll_layout(800.0, 300.0, notes.view_of(), 4.0), 2.0, 16.0, 0.25, 300.0, 150.0)
+    assert near(a.beat, 3.25) && a.len == 0.25 && a.midi == 65i64 && a.vel == 0.8
+}
+test "drag: move snaps and clamps, resize keeps the step, velocity by travel" {
+    let notes = notes_a()
+    let d = sinew.roll_drag_note(sinew.roll_layout(800.0, 300.0, notes.view_of(), 16.0), 16.0, 0.25, .Move, notes[1], 37.0, -20.0)
+    assert near(d.beat, 1.75) && near(d.len, 0.5) && d.midi == 65i64 && near(d.vel, 0.6)
+    let d = sinew.roll_drag_note(sinew.roll_layout(800.0, 300.0, notes.view_of(), 16.0), 16.0, 0.25, .Move, notes[1], -500.0, 400.0)
+    assert near(d.beat, 0.0) && near(d.len, 0.5) && d.midi == 35i64 && near(d.vel, 0.6)
+    let d = sinew.roll_drag_note(sinew.roll_layout(800.0, 300.0, notes.view_of(), 16.0), 16.0, 0.0, .Move, notes[2], 0.0, 0.0)
+    assert near(d.beat, 2.5) && near(d.len, 2.0) && d.midi == 57i64 && near(d.vel, 0.9)
+    let d = sinew.roll_drag_note(sinew.roll_layout(800.0, 300.0, notes.view_of(), 16.0), 16.0, 0.25, .Resize, notes[0], 40.0, 0.0)
+    assert near(d.beat, 0.0) && near(d.len, 1.75) && d.midi == 60i64 && near(d.vel, 0.8)
+    let d = sinew.roll_drag_note(sinew.roll_layout(800.0, 300.0, notes.view_of(), 16.0), 16.0, 0.5, .Resize, notes[0], -80.0, 0.0)
+    assert near(d.beat, 0.0) && near(d.len, 0.5) && d.midi == 60i64 && near(d.vel, 0.8)
+    let d = sinew.roll_drag_note(sinew.roll_layout(800.0, 300.0, notes.view_of(), 16.0), 16.0, 0.25, .Resize, notes[3], 500.0, 0.0)
+    assert near(d.beat, 6.0) && near(d.len, 10.0) && d.midi == 72i64 && near(d.vel, 0.4)
+    let d = sinew.roll_drag_note(sinew.roll_layout(800.0, 300.0, notes.view_of(), 16.0), 16.0, 0.25, .Vel, notes[0], 0.0, -45.0)
+    assert near(d.beat, 0.0) && near(d.len, 1.0) && d.midi == 60i64 && near(d.vel, 1.0)
+    let d = sinew.roll_drag_note(sinew.roll_layout(800.0, 300.0, notes.view_of(), 16.0), 16.0, 0.25, .Vel, notes[0], 0.0, 90.0)
+    assert near(d.beat, 0.0) && near(d.len, 1.0) && d.midi == 60i64 && near(d.vel, 0.05)
+    let d = sinew.roll_drag_note(sinew.roll_layout(800.0, 300.0, notes.view_of(), 16.0), 16.0, 0.25, .Vel, notes[0], 0.0, -900.0)
+    assert near(d.beat, 0.0) && near(d.len, 1.0) && d.midi == 60i64 && near(d.vel, 1.0)
+    let items = sinew.roll_drag_items(sinew.roll_layout(800.0, 300.0, notes.view_of(), 16.0), 16.0, 0.25, .Move, [sinew.RollItem { idx: 1u64, orig: notes[1], cur: notes[1] }], 37.0, -20.0)
+    assert items.len() == 1u64 && sinew.roll_note_same(items[0].cur, sinew.RollNote { beat: 1.75, len: 0.5, midi: 65i64, vel: 0.6 })
+    let items = sinew.roll_drag_items(sinew.roll_layout(800.0, 300.0, notes.view_of(), 16.0), 16.0, 0.25, .Move, [sinew.RollItem { idx: 1u64, orig: notes[1], cur: notes[1] }], -500.0, 400.0)
+    assert items.len() == 1u64 && sinew.roll_note_same(items[0].cur, sinew.RollNote { beat: 0.0, len: 0.5, midi: 35i64, vel: 0.6 })
+    let items = sinew.roll_drag_items(sinew.roll_layout(800.0, 300.0, notes.view_of(), 16.0), 16.0, 0.0, .Move, [sinew.RollItem { idx: 2u64, orig: notes[2], cur: notes[2] }], 0.0, 0.0)
+    assert items.len() == 1u64 && sinew.roll_note_same(items[0].cur, sinew.RollNote { beat: 2.5, len: 2.0, midi: 57i64, vel: 0.9 })
+}
+test "marquee touches crossing notes; keys move, lengthen and pitch as the canvas did" {
+    let notes = notes_a()
+    let l = sinew.roll_layout(800.0, 300.0, notes.view_of(), 16.0)
+    assert sinew.roll_marquee_hit(l, 0.0, notes.view_of(), 40.0, 20.0, 300.0, 200.0) == [1u64]
+    assert sinew.roll_marquee_hit(l, 0.0, notes.view_of(), 300.0, 200.0, 40.0, 20.0) == [1u64]
+    assert sinew.roll_marquee_hit(l, 0.0, notes.view_of(), 500.0, 250.0, 700.0, 290.0) == []
+    let k = sinew.roll_key_note(16.0, 0.25, notes[1], sinew.KEY_LEFT, false) ?? sinew.RollNote {}
+    assert near(k.beat, 0.75) && near(k.len, 0.5) && k.midi == 64i64 && near(k.vel, 0.6)
+    let k = sinew.roll_key_note(16.0, 0.25, notes[3], sinew.KEY_RIGHT, false) ?? sinew.RollNote {}
+    assert near(k.beat, 6.25) && near(k.len, 0.25) && k.midi == 72i64 && near(k.vel, 0.4)
+    let k = sinew.roll_key_note(16.0, 0.25, notes[0], sinew.KEY_UP, false) ?? sinew.RollNote {}
+    assert near(k.beat, 0.0) && near(k.len, 1.0) && k.midi == 61i64 && near(k.vel, 0.8)
+    let k = sinew.roll_key_note(16.0, 0.25, notes[0], sinew.KEY_DOWN, true) ?? sinew.RollNote {}
+    assert near(k.beat, 0.0) && near(k.len, 1.0) && k.midi == 48i64 && near(k.vel, 0.8)
+    let k = sinew.roll_key_note(16.0, 0.25, notes[0], sinew.KEY_UP, true) ?? sinew.RollNote {}
+    assert near(k.beat, 0.0) && near(k.len, 1.0) && k.midi == 72i64 && near(k.vel, 0.8)
+    let k = sinew.roll_key_note(16.0, 0.25, notes[0], sinew.KEY_RIGHT, true) ?? sinew.RollNote {}
+    assert near(k.beat, 0.0) && near(k.len, 1.25) && k.midi == 60i64 && near(k.vel, 0.8)
+    let k = sinew.roll_key_note(16.0, 0.25, notes[3], sinew.KEY_LEFT, true) ?? sinew.RollNote {}
+    assert near(k.beat, 6.0) && near(k.len, 0.25) && k.midi == 72i64 && near(k.vel, 0.4)
+    let k = sinew.roll_key_note(16.0, 0.25, notes[2], sinew.KEY_RIGHT, false) ?? sinew.RollNote {}
+    assert near(k.beat, 2.75) && near(k.len, 2.0) && k.midi == 57i64 && near(k.vel, 0.9)
+}
+test "pitch names use the flat spellings; the wave's seconds and points are inverses" {
+    assert sinew.roll_pitch_name(0i64) == "C-1"
+    assert sinew.roll_pitch_name(1i64) == "C#-1"
+    assert sinew.roll_pitch_name(12i64) == "C0"
+    assert sinew.roll_pitch_name(21i64) == "A0"
+    assert sinew.roll_pitch_name(60i64) == "C4"
+    assert sinew.roll_pitch_name(61i64) == "C#4"
+    assert sinew.roll_pitch_name(69i64) == "A4"
+    assert sinew.roll_pitch_name(127i64) == "G9"
+    assert sinew.wave_x_of(0.75, 800.0, 1.5) == 400.0
+    assert near(sinew.wave_sec_at(400.0, 800.0, 1.5), 0.75) && sinew.wave_sec_at(100000.0, 800.0, 1.5) == 1.5
+    let (a1, b1) = sinew.wave_drag_cut(0.5, 1.0, 1.5, 1u8, 2.0)
+    assert near(a1, 0.97) && b1 == 1.0
+    let (a2, b2) = sinew.wave_drag_cut(0.5, 1.0, 1.5, 2u8, 0.0)
+    assert a2 == 0.5 && near(b2, 0.53)
+    let (a3, b3) = sinew.wave_drag_cut(0.5, 1.0, 1.5, 1u8, 0.25)
+    assert a3 == 0.25 && b3 == 1.0
+}
+test "selection rematch finds the edited note by its place" {
+    let notes: Vec<sinew.RollNote> = [sinew.RollNote { beat: 0.0, len: 1.0, midi: 60i64, vel: 0.8 }, sinew.RollNote { beat: 2.0, len: 0.25, midi: 62i64, vel: 0.8 }]
+    assert sinew.roll_sel_now(notes.view_of(), [], [sinew.RollNote { beat: 2.0, len: 0.25, midi: 62i64, vel: 0.8 }]) == [1u64]
+    assert sinew.roll_sel_now(notes.view_of(), [5u64, 1u64], Vec.new<sinew.RollNote>().view_of()) == [1u64]
+    assert sinew.roll_sel_now(notes.view_of(), [], [sinew.RollNote { beat: 9.0, len: 1.0, midi: 60i64, vel: 0.8 }]).len() == 0u64
+}

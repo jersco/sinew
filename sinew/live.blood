@@ -1,0 +1,376 @@
+/// The live picture, as one compact record from the synth plugin and the smoothing worked out here.
+///
+/// The plugin sends at most one `Live` event a drawn frame, and only while something sounds (or a short tail
+/// after it stops, while the glow falls away): per sounding instrument its rms and a short waveform, the mix's
+/// loudness and waveform, the mix's frequency bytes, and what sounds of the Sounds page are playing. Everything
+/// the canvases used to smooth in JavaScript — levels, the strand's adapting gain, flashes, the 72 bands and
+/// their caps, stem peaks, sound windows' light — is worked out in `take_live` below, per frame, with the
+/// frame's own dt. The painters in paint_live.blood only read the result; `live_busy` says when there is
+/// nothing moving any more and a painter may rest.
+///
+/// Packed format (version 1), all single bytes unless said:
+///   1, entry count, then per entry: instrument, rms (rms / 0.2 scaled), 128 waveform samples (signed, centred 128),
+///   mix loudness (0..1 scaled), 96 mix samples, frequency count (1024, two bytes little-endian), that many
+///   frequency bytes (one per analyser bin, dB -100..-6),
+///   playing-sound count, then per sound: index low, index high, progress (0..1 scaled), playing flag.
+namespace sinew
+
+/// Painter numbers, named so draw and `App.paint` agree: scope bands, scope strands (index is the layer), stem
+/// cards and the panel strand (index is the instrument), the timeline, the ground, and sound windows (index is
+/// the sound in the manifest).
+pub const PAINT_SCOPE_BANDS: u32 = 9101u32
+pub const PAINT_SCOPE_STRANDS: u32 = 9102u32
+pub const PAINT_STEM: u32 = 9103u32
+pub const PAINT_STRAND: u32 = 9104u32
+pub const PAINT_TIMELINE: u32 = 9105u32
+pub const PAINT_GROUND: u32 = 9106u32
+pub const PAINT_SOUND: u32 = 9107u32
+/// The ground's smoke trails on their own box (their triangles would crowd out the candle light's).
+pub const PAINT_GROUND_SMOKE: u32 = 9110u32
+/// The roll's overlay (selection, marquee, playhead), moving so the playhead runs smoothly between words.
+pub const PAINT_ROLL: u32 = 9108u32
+
+/// How many waveform samples one instrument's record carries, and how many the mix's does.
+pub const LIVE_WAVE: u64 = 128u64
+pub const LIVE_MIX: u64 = 96u64
+/// The boxes the scope's strands take: the first holds every silent one, each of the others one that sounds.
+pub const LIVE_STRAND_BOXES: u64 = 13u64
+
+/// One sounding instrument in a frame: its slot, its rms (after the mix gain, as heard) and its raw waveform.
+pub struct LiveInstFrame {
+    pub idx: u64 = 0
+    pub rms: f32 = 0.0
+    pub wave: Vec<f32> = []
+}
+
+/// One playing sound of the Sounds page in a frame: its place in the manifest, how far through it is, and whether it still plays.
+@derive(Copy)
+pub struct LiveSoundFrame {
+    pub idx: u64 = 0
+    pub prog: f32 = 0.0
+    pub on: bool = false
+}
+
+/// One decoded frame.
+pub struct LiveFrame {
+    pub ok: bool = false
+    pub insts: Vec<LiveInstFrame> = []
+    pub mix_raw: f32 = 0.0
+    pub mix_wave: Vec<f32> = []
+    pub freq: Vec<f32> = []
+    pub sounds: Vec<LiveSoundFrame> = []
+}
+
+/// Decodes one packed record; a record that does not parse (a wrong version, cut short) is not ok and ignored.
+pub fn live_decode(data: [u8]) -> LiveFrame {
+    let out = LiveFrame {}
+    if data.len() < 2u64 || data[0] != 1u8 { return out }
+    let at = 1u64
+    let n_inst = data[at].to_u64()
+    at += 1u64
+    let i = 0u64
+    while i < n_inst {
+        if at + 2u64 + LIVE_WAVE > data.len() { return LiveFrame {} }
+        let idx = data[at].to_u64()
+        let rms = data[at + 1u64].to_f32() / 255.0 * 0.2
+        let wave: Vec<f32> = Vec.with_capacity(LIVE_WAVE)
+        for k in 0..LIVE_WAVE { wave.push((data[at + 2u64 + k].to_f32() - 128.0) / 127.0) }
+        out.insts.push(LiveInstFrame { idx, rms, wave })
+        at += 2u64 + LIVE_WAVE
+        i += 1u64
+    }
+    if at + 1u64 + LIVE_MIX > data.len() { return LiveFrame {} }
+    out.mix_raw = data[at].to_f32() / 255.0
+    at += 1u64
+    for k in 0..LIVE_MIX { out.mix_wave.push((data[at + k].to_f32() - 128.0) / 127.0) }
+    at += LIVE_MIX
+    if at + 1u64 >= data.len() { return LiveFrame {} }
+    let n_freq = data[at].to_u64() + data[at + 1u64].to_u64() * 256u64
+    at += 2u64
+    if at + n_freq > data.len() { return LiveFrame {} }
+    for k in 0..n_freq { out.freq.push(data[at + k].to_f32() / 255.0) }
+    at += n_freq
+    out.ok = true
+    if at >= data.len() { return out }
+    let n_snd = data[at].to_u64()
+    at += 1u64
+    let j = 0u64
+    while j < n_snd {
+        if at + 4u64 > data.len() { break }
+        out.sounds.push(LiveSoundFrame { idx: data[at].to_u64() + data[at + 1u64].to_u64() * 256u64, prog: data[at + 2u64].to_f32() / 255.0, on: data[at + 3u64] != 0u8 })
+        at += 4u64
+        j += 1u64
+    }
+    out.ok = true
+    out
+}
+
+/// The smoothed live state the painters read: per instrument (68 slots: the table's and learned ones) its level,
+/// rms, adapting average, smoothed waveform, flash and hit ages and stem peak; the scope's 72 bands; the mix's
+/// loudness; and each manifest sound's light and place.
+pub struct LiveState {
+    pub level: Vec<f32> = []
+    pub rms: Vec<f32> = []
+    pub avg: Vec<f32> = []
+    pub wave: Vec<f32> = []
+    pub flash: Vec<f32> = []
+    pub flash_pos: Vec<f32> = []
+    pub hit: Vec<f32> = []
+    pub peak: Vec<f32> = []
+    pub peak_hold: Vec<f32> = []
+    pub band_now: Vec<f32> = []
+    pub band_cur: Vec<f32> = []
+    pub band_cap: Vec<f32> = []
+    pub band_hold: Vec<f32> = []
+    pub mix_level: f32 = 0.0
+    pub mix_wave: Vec<f32> = []
+    pub freq: Vec<f32> = []
+    pub sound_k: Vec<f32> = []
+    pub sound_prog: Vec<f32> = []
+    pub sound_on: Vec<f32> = []
+    pub scope_hit: f32 = -1.0
+    pub last_at: f64 = 0.0
+    /// When the synth last said where playback is, for the place between two of its words.
+    pub pos_at: f64 = 0.0
+    pub seen: bool = false
+    pub quiet: bool = true
+    pub gen: u64 = 1u64
+    pub active_shown: u64 = 0u64
+    /// Bumped on every `At`, seek and play change: a painter's `since` then counts from the last of them, so it
+    /// can run the playhead on by that much between words.
+    pub pos_gen: u64 = 0u64
+    /// The sound playing on the local synth, whose tile lights while it plays (-1 when none).
+    pub snd_now: i64 = -1
+}
+
+/// Grows every per-instrument and band vector to its full size (once, on the first frame).
+pub fn LiveState.ensure(mut st: LiveState) {
+    if st.level.len() >= 68u64 { return }
+    while st.level.len() < 68u64 {
+        st.level.push(0.0)
+        st.rms.push(0.0)
+        st.avg.push(0.0)
+        st.flash.push(-1.0)
+        st.flash_pos.push(0.3)
+        st.hit.push(-1.0)
+        st.peak.push(0.0)
+        st.peak_hold.push(0.0)
+    }
+    while st.wave.len() < 68u64 * LIVE_WAVE { st.wave.push(0.0) }
+    while st.band_cur.len() < 72u64 {
+        st.band_now.push(0.0)
+        st.band_cur.push(0.0)
+        st.band_cap.push(0.0)
+        st.band_hold.push(0.0)
+    }
+    while st.mix_wave.len() < LIVE_MIX { st.mix_wave.push(0.0) }
+}
+
+/// Grows the sound vectors past `idx`.
+pub fn LiveState.ensure_sound(mut st: LiveState, idx: u64) {
+    while st.sound_k.len() <= idx && st.sound_k.len() < 100000u64 {
+        st.sound_k.push(0.0)
+        st.sound_prog.push(0.0)
+        st.sound_on.push(0.0)
+    }
+}
+
+
+
+/// The instrument's smoothed waveform sample at `u` (0..1 along it), with the canvas's per-string shift.
+pub fn live_sample(st: LiveState, inst: u64, u: f32, shift: u64) -> f32 {
+    let base = inst * LIVE_WAVE
+    if inst >= 68u64 || base + LIVE_WAVE > st.wave.len() { return 0.0 }
+    let at = ((ui.clamp01(u) * (LIVE_WAVE - 1u64).to_f32()).floor().to_u64() + shift) % LIVE_WAVE
+    st.wave[base + at]
+}
+
+/// The level a painter should show for `inst` (0 when nothing has sounded there yet).
+pub fn live_level(st: LiveState, inst: u64) -> f32 { if inst < st.level.len() { st.level[inst] } else { 0.0 } }
+
+/// How loud it is there, as the card's meter reads it (the raw rms, 0 when silent).
+pub fn live_rms(st: LiveState, inst: u64) -> f32 { if inst < st.rms.len() { st.rms[inst] } else { 0.0 } }
+
+/// Whether anything is still moving: a band standing, a peak held, a level up, a flash or hit running, the mix
+/// loud, or a sound window lit. The painters rest when this is false, and are woken by the next sound.
+pub fn live_busy(st: LiveState) -> bool {
+    for b in 0..st.band_cur.len() {
+        if st.band_cur[b] > 0.004 || st.band_cap[b] > 0.004 { return true }
+    }
+    for i in 0..st.level.len() {
+        if st.peak[i] > 0.4 || st.level[i] > 0.012 || st.flash[i] >= 0.0 || st.hit[i] >= 0.0 { return true }
+    }
+    if st.mix_level > 0.01 { return true }
+    for k in st.sound_k.view_of() { if k > 0.008 { return true } }
+    for on in st.sound_on.view_of() { if on > 0.0 { return true } }
+    false
+}
+
+/// The 72 band targets from the frame's frequency bytes: log-spaced bands 30 Hz to 15 kHz, each the loudest byte
+/// in it, lifted as the scope's pipes were.
+pub fn live_bands(freq: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(72u64)
+    let n = freq.len()
+    if n == 0u64 {
+        for _ in 0..72u64 { out.push(0.0) }
+        return out
+    }
+    let hz = 24000.0 / n.to_f64()
+    for b in 0..72u64 {
+        let f0 = 30.0 * std.f64.pow(500.0, b.to_f64() / 72.0)
+        let f1 = 30.0 * std.f64.pow(500.0, (b.to_f64() + 1.0) / 72.0)
+        let i0 = std.num.clamp<f64>((f0 / hz).floor(), 0.0, (n - 1u64).to_f64()).to_u64()
+        let i1 = std.num.clamp<f64>(std.num.max<f64>(i0.to_f64() + 1.0, (f1 / hz).ceil()), 1.0, n.to_f64()).to_u64()
+        let mx = 0.0f32
+        for i in i0..i1 { if freq[i] > mx { mx = freq[i] } }
+        let db = mx * 94.0 - 100.0
+        let v = ui.clamp01((db + 88.0) / 66.0)
+        v = std.f32.pow(v, 1.45) * (1.0 + b.to_f32() * 0.012)
+        out.push(ui.clamp01(v))
+    }
+    out
+}
+
+/// Takes one frame: smooths every level, band, peak and light by the canvas's own rates over `dt` (clamped to a
+/// tenth of a second), and says whether the screen must be drawn for it (it woke from quiet, or the count of
+/// sounding instruments changed) — otherwise the caller marks it unseen and the painters move on their own.
+pub fn App.live_take(mut s: App, data: [u8], now: f64) -> bool {
+    let frame = live_decode(data)
+    if !frame.ok { return false }
+    let calm = s.system.look.calm
+    s.live.ensure()
+    let dt = if s.live.last_at == 0.0 || now < s.live.last_at { 1.0 / 60.0 } else { std.num.clamp<f64>(now - s.live.last_at, 0.0, 0.1) }
+    let dtf = dt.to_f32()
+    s.live.last_at = now
+    s.live.seen = true
+    let loud = frame.mix_raw > 0.01
+    let any_sound = false
+    // Per instrument: this frame's entries over silence, smoothed as the canvas smoothed them.
+    let present: Vec<bool> = Vec.with_capacity(68u64)
+    while present.len() < 68u64 { present.push(false) }
+    let raw_wave: Vec<f32> = Vec.with_capacity(LIVE_WAVE)
+    for ent in std.mem.take(mut frame.insts) {
+        if ent.idx >= 68u64 { continue }
+        present[ent.idx] = true
+        if ent.rms > 0.00035 { any_sound = true }
+        let prev = s.live.level[ent.idx]
+        let raw = if ent.rms > 0.00035 { ui.clamp01(std.f32.sqrt(ent.rms * 150.0)) } else { 0.0 }
+        let lv = prev
+        if calm { lv = raw } else { lv += (raw - lv) * std.num.min<f32>(1.0, dtf * (if raw > lv { 30.0 } else { 6.5 })) }
+        if !calm && raw == 0.0 && lv < 0.002 { lv = 0.0 }
+        s.live.level[ent.idx] = lv
+        s.live.rms[ent.idx] = ent.rms
+        // The strand's own slowly adapting gain (the smoothed wave's amp).
+        while raw_wave.len() < LIVE_WAVE { raw_wave.push(0.0) }
+        for k in 0..LIVE_WAVE { raw_wave[k] = if k < ent.wave.len() { ent.wave[k] } else { 0.0 } }
+        let base = ent.idx * LIVE_WAVE
+        // Two smoothing passes through a fixed scratch (128 samples), then into the instrument's slice.
+        let s1: [f32; 128] = [0.0f32; 128]
+        for k in 0..LIVE_WAVE {
+            let a = raw_wave[if k == 0u64 { 0u64 } else { k - 1u64 }]
+            let b = raw_wave[k]
+            let c = raw_wave[if k + 1u64 >= LIVE_WAVE { LIVE_WAVE - 1u64 } else { k + 1u64 }]
+            s1[k] = (a + b + c) / 3.0
+        }
+        for k in 0..LIVE_WAVE {
+            let a = s1[if k == 0u64 { 0u64 } else { k - 1u64 }]
+            let b = s1[k]
+            let c = s1[if k + 1u64 >= LIVE_WAVE { LIVE_WAVE - 1u64 } else { k + 1u64 }]
+            s.live.wave[base + k] = (a + b + c) / 3.0
+        }
+        let sq = 0.0f32
+        let kk = 0u64
+        while kk < LIVE_WAVE { let v = s.live.wave[base + kk]; sq += v * v; kk += 2u64 }
+        let amp = std.f32.sqrt(sq / (LIVE_WAVE / 2u64).to_f32())
+        s.live.avg[ent.idx] += (amp - s.live.avg[ent.idx]) * std.num.min<f32>(1.0, dtf * (if amp > s.live.avg[ent.idx] { 3.2 } else { 0.9 }))
+        if !calm && raw - prev > 0.09 && raw > 0.2 {
+            s.live.flash[ent.idx] = 0.0
+            s.live.flash_pos[ent.idx] = 0.06 + ((ent.idx * 37u64) % 7u64).to_f32() * 0.04
+            s.live.hit[ent.idx] = 0.0
+            s.live.scope_hit = 0.0
+        }
+        // The card's meter peak: held briefly, then falling.
+        let lit = if ent.rms > 0.0004 { (ui.clamp01(std.f32.pow(ent.rms * 30.0, 0.45)) * 18.0).round() } else { 0.0 }
+        if lit > s.live.peak[ent.idx] { s.live.peak[ent.idx] = lit; s.live.peak_hold[ent.idx] = 0.6 }
+        else if !calm {
+            if s.live.peak_hold[ent.idx] > 0.0 { s.live.peak_hold[ent.idx] -= dtf }
+            else { s.live.peak[ent.idx] = std.num.max<f32>(lit, s.live.peak[ent.idx] - dtf * 13.0) }
+        } else { s.live.peak[ent.idx] = lit }
+    }
+    for i in 0..68u64 {
+        if present[i] { continue }
+        let prev = s.live.level[i]
+        let lv = prev
+        if calm { lv = 0.0 } else { lv += (0.0 - lv) * std.num.min<f32>(1.0, dtf * 6.5) }
+        if !calm && lv < 0.002 { lv = 0.0 }
+        s.live.level[i] = lv
+        s.live.rms[i] = 0.0
+        let base = i * LIVE_WAVE
+        for k in 0..LIVE_WAVE { s.live.wave[base + k] = 0.0 }
+        s.live.avg[i] += (0.0 - s.live.avg[i]) * std.num.min<f32>(1.0, dtf * 0.9)
+        if calm { s.live.peak[i] = 0.0 } else if s.live.peak_hold[i] > 0.0 { s.live.peak_hold[i] -= dtf } else { s.live.peak[i] = std.num.max<f32>(0.0, s.live.peak[i] - dtf * 13.0) }
+    }
+    for i in 0..68u64 {
+        if s.live.flash[i] >= 0.0 { s.live.flash[i] += dtf; if s.live.flash[i] > 0.46 { s.live.flash[i] = -1.0 } }
+        if s.live.hit[i] >= 0.0 { s.live.hit[i] += dtf; if s.live.hit[i] > 0.56 { s.live.hit[i] = -1.0 } }
+    }
+    if s.live.scope_hit >= 0.0 { s.live.scope_hit += dtf; if s.live.scope_hit > 0.52 { s.live.scope_hit = -1.0 } }
+    // Bands: targets from the bytes, then attack, hold and fall as the scope had them.
+    s.live.freq = std.mem.take(mut frame.freq)
+    s.live.band_now = live_bands(s.live.freq.view_of())
+    for b in 0..72u64 {
+        if s.live.band_now[b] > 0.004 { any_sound = true }
+        let target = s.live.band_now[b]
+        if calm { s.live.band_cur[b] = target; s.live.band_cap[b] = target; s.live.band_hold[b] = 0.0; continue }
+        s.live.band_cur[b] += (target - s.live.band_cur[b]) * std.num.min<f32>(1.0, dtf * (if target > s.live.band_cur[b] { 22.0 } else { 9.0 }))
+        if s.live.band_cur[b] > s.live.band_cap[b] { s.live.band_cap[b] = s.live.band_cur[b]; s.live.band_hold[b] = 0.22 }
+        else if s.live.band_hold[b] > 0.0 { s.live.band_hold[b] -= dtf }
+        else { s.live.band_cap[b] = std.num.max<f32>(s.live.band_cur[b], s.live.band_cap[b] - dtf * (0.34 + s.live.band_cap[b] * 0.35)) }
+    }
+    // The mix: loudness smoothed as the timeline smoothed it, calm taking it still.
+    if calm { s.live.mix_level = 0.0 } else {
+        s.live.mix_level += (frame.mix_raw - s.live.mix_level) * std.num.min<f32>(1.0, dtf * (if frame.mix_raw > s.live.mix_level { 14.0 } else { 3.2 }))
+    }
+    for k in 0..LIVE_MIX { if k < frame.mix_wave.len() { s.live.mix_wave[k] = frame.mix_wave[k] } }
+    // Sounds of the page: each one's light rises fast while it plays and falls away after.
+    for snd in std.mem.take(mut frame.sounds) {
+        s.live.ensure_sound(snd.idx)
+        s.live.sound_prog[snd.idx] = snd.prog
+        s.live.sound_on[snd.idx] = if snd.on { 1.0 } else { 0.0 }
+        if snd.on { any_sound = true }
+    }
+    for k in 0..s.live.sound_k.len() {
+        let target = s.live.sound_on[k]
+        let rate = if target > s.live.sound_k[k] { 48.0 } else { 8.4 }
+        s.live.sound_k[k] += (target - s.live.sound_k[k]) * (1.0 - std.f32.exp(0.0 - dtf * rate))
+        if s.live.sound_k[k] < 0.002 && target == 0.0 { s.live.sound_k[k] = 0.0 }
+    }
+    let was_quiet = s.live.quiet
+    let busy = live_busy(s.live)
+    s.live.quiet = !busy
+    let active = 0u64
+    for i in 0..68u64 { if s.live.rms[i] > 0.0004 { active += 1u64 } }
+    let count_changed = active != s.live.active_shown
+    s.live.active_shown = active
+    let wake = (was_quiet && (any_sound || loud)) || count_changed
+    if was_quiet && (any_sound || loud) { s.live.gen += 1u64 }
+    wake
+}
+
+/// The playhead's place for a painter: the stored place run on by `p.since` (seconds since the draw that
+/// bumped `pos_gen` — an `At`, a seek, a play change) while playing, wrapped inside a loop and clamped to the
+/// piece. Still when paused, and still under Reduce Motion (whose painters stand at their first moment).
+pub fn live_pos_at(s: App, p: ui.Painted) -> f64 {
+    if !s.playing || s.system.look.calm { return s.pos }
+    let v = s.pos + p.since.to_f64()
+    if s.loop_scene >= 0 && s.loop_scene.to_u64() < s.meta.scenes.len() {
+        let sc = s.meta.scenes[s.loop_scene.to_u64()]
+        if sc.dur > 0.0 {
+            let rel = v - sc.start
+            return sc.start + (rel - (rel / sc.dur).floor() * sc.dur)
+        }
+    }
+    if s.total > 0.0 && v > s.total { v = s.total }
+    if v < 0.0 { 0.0 } else { v }
+}
+

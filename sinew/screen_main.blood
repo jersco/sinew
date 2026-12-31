@@ -59,7 +59,16 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
     // The ground colour stands behind everything (the Ground canvas paints over it where it lives; a build
     // without the synth plugin still has a dark desk).
     v.stack("desk", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(GROUND)), pad: ui.Insets.zero() }) }) { mut v =>
-        if w < 900.0 { native.show(mut v, "ground", synth.View.Ground, .Fill, .Fill, 0.0) { ev => .Some(.Heard(ev)) } }
+        if w < 900.0 {
+            v.col("groundc", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(GROUND)), pad: ui.Insets.zero() }) }) { mut v =>
+                v.decorative()
+                v.painted(ui.Painted { painter: PAINT_GROUND, over: true, moving: 20 })
+            }
+            v.col("smokec", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.decorative()
+                v.painted(ui.Painted { painter: PAINT_GROUND_SMOKE, moving: 20 })
+            }
+        }
         if s.page == 1u8 {
             // The Sounds page: the Foundry's sounds as a wall of tiles, in the same frame. It has no score shortcuts,
             // since its letters play sounds.

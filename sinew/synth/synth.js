@@ -3,9 +3,8 @@
 // AudioContext clock, picks and records files, and offers finished bytes as downloads. Sample sums, peaks,
 // folds, WAV and zip bytes are computed in Blood inside engine.wasm (see wasm/wasm.blood and worker.js).
 import { Failure } from 'blood'
-import { S, SR, MAXI, INSTRUMENTS, clamp, emit, audio, livePos, setLook } from './state.js'
+import { S, SR, MAXI, INSTRUMENTS, SLOTS, clamp, emit, audio, livePos } from './state.js'
 import { bootPool, runJob, stopPool, poolSize, packWorker } from './pool.js'
-import { scopeView, stemView, timelineView, groundView, strandView, soundView, rollView, waveView, soundBytes, wake, wakeSounds } from './views.js'
 
 const FADE = 0.006 // 6 ms: the fade in when playback starts and the fade out on pause and seek
 let loadSeq = 0
@@ -140,7 +139,7 @@ async function load({ plan }) {
     if (S.loop >= 0 && S.loop >= piece.scenes.length) S.loop = -1
     S.startCtx = S.audio ? S.audio.ctx.currentTime : 0
     applyMixGain(true)
-    wake()
+    liveWake()
     for (const pl of placements) placePlacement(piece, pl, false)
     let firstRemaining = jobs.reduce((n, j) => n + (j.scene === 0 ? 1 : 0), 0)
     let firstResolved = false
@@ -324,7 +323,7 @@ function tick() {
     S.playing = false
     emitAt(S.total)
     emit('ended')
-    wake()
+    liveWake()
     return
   }
   emitAt(p)
@@ -413,7 +412,7 @@ function playFrom(pos) {
   }
   startTicker()
   emitAt(S.pos)
-  wake()
+  liveWake()
 }
 
 function pause() {
@@ -423,7 +422,7 @@ function pause() {
   stopTicker()
   S.playing = false
   emitAt(p)
-  wake()
+  liveWake()
 }
 
 function seek({ at }) {
@@ -435,7 +434,7 @@ function seek({ at }) {
     } else playFrom(p)
   } else {
     emitAt(p)
-    wake()
+    liveWake()
   }
 }
 
@@ -625,7 +624,7 @@ async function updateLoopRaw(scene, instrument, rawBuf, plan) {
   S.sources.push({ src, gain: gainNode, key, frames: false, loopScale: g })
   S.liveSwaps = (S.liveSwaps || 0) + 1
   S.perf.controlSwapped = performance.now()
-  wake()
+  liveWake()
 }
 
 /** Drops one instrument's kept raw loop (its control changed while not looping): the next loop renders only it. */
@@ -661,7 +660,7 @@ function loop({ scene }) {
     S.loop = -1
     applyMixGain(true)
     if (S.playing) playFrom(S.pos)
-    wake()
+    liveWake()
     return
   }
   if (!S.piece || !S.piece.scenes[want]) { S.loop = -1; return }
@@ -680,11 +679,11 @@ function loop({ scene }) {
     S.startPos = at
     S.pos = at
     prepareLoop(want).then(() => { if (S.loop === want && S.playing) playFrom(S.pos) }).catch((e) => { if (typeof console !== 'undefined') console.warn('Sinew loop: ' + ((e && e.message) || e)) })
-    wake()
+    liveWake()
   } else {
     S.pos = clamp(S.pos, info.start, info.start + info.dur)
     emitAt(S.pos)
-    wake()
+    liveWake()
   }
 }
 
@@ -728,7 +727,7 @@ function note({ instrument, midi, velocity, seconds, a, b, c }) {
     src.start()
     S.notes.add(src)
     src.onended = () => { S.notes.delete(src); try { g.disconnect() } catch {} }
-    wake()
+    liveWake()
   }).catch(() => {})
 }
 
@@ -897,7 +896,7 @@ async function renderLiveControl(inst, ask) {
   scheduleLiveChunks(inst, info, chunks, p)
   S.liveSwaps = (S.liveSwaps || 0) + 1
   S.perf.controlSwapped = nowMs()
-  wake()
+  liveWake()
   // Once the slider rests, the whole part is rendered once in the background, so a pause, a seek or a play from the
   // start has the new setting too. It is not started while another change may be coming: the slices need the workers.
   if (liveFinalTimer) clearTimeout(liveFinalTimer)
@@ -982,7 +981,7 @@ async function decodeTake(arrayBuffer, name) {
   const res = await runJob('takePrep', { chans, rate: buf.sampleRate })
   S.capture.take = { name, samples: new Float32Array(res.samples), rate: buf.sampleRate, seconds: res.seconds, peaks: new Float32Array(res.peaks), peak: res.peak }
   S.capture.learned = null
-  return { take: { name, seconds: res.seconds } }
+  return { take: { name, seconds: res.seconds, peaks: [...new Float32Array(res.peaks)] } }
 }
 
 /** capture_learn on the chosen cut of the take; answers Learned with the body's JSON for Blood to word. */
@@ -1025,7 +1024,7 @@ async function captureNote({ slot, midi, velocity, seconds, change }) {
     src.start()
     S.notes.add(src)
     src.onended = () => { S.notes.delete(src); try { g.disconnect() } catch {} }
-    wake()
+    liveWake()
   } catch (e) { if (typeof console !== 'undefined') console.warn('Sinew capture note: ' + ((e && e.message) || e)) }
 }
 
@@ -1095,7 +1094,7 @@ async function captureRender({ plan }) {
       S.loops.delete(p.scene); S.loopAll.delete(p.scene)
       if (S.loop === p.scene && S.playing) playFrom(S.pos)
     }
-    wake()
+    liveWake()
   } catch (e) { if (typeof console !== 'undefined') console.warn('Sinew capture render: ' + ((e && e.message) || e)) }
 }
 
@@ -1301,17 +1300,16 @@ async function builtinText() {
 function setManifest(text) {
   S.sounds = null
   S.soundByName = new Map()
-  S.soundPeaks = new Map()
-  S.soundPeaksBusy = new Set()
+  S.soundIndex = new Map()
   S.soundBytes = new Map()
   S.soundBuffers = new Map()
   S.soundNow = new Map()
   try {
     const j = JSON.parse(text)
     S.sounds = j
-    for (const e of j.sounds || []) S.soundByName.set(e.name, e)
+    ;(j.sounds || []).forEach((e, i) => { S.soundByName.set(e.name, e); S.soundIndex.set(e.name, i) })
   } catch {}
-  wakeSounds()
+  liveWake()
 }
 
 let pendingPack = null
@@ -1453,10 +1451,18 @@ function installEditorKeys() {
   }, true)
 }
 
-/** Fetches one sound file: from the imported pack when it has it, else from assets/sounds/. */
-async function soundArrayBuffer(file) {
-  if (S.pack && S.pack.files && S.pack.files.has(file)) return await S.pack.files.get(file).arrayBuffer()
-  return await soundBytes(file)
+/** Fetches one sound file under assets/sounds/, once (or from the imported pack's files). */
+async function soundBytes(file) {
+  if (S.soundBytes.has(file)) return S.soundBytes.get(file)
+  let buf
+  if (S.pack && S.pack.files && S.pack.files.has(file)) buf = await S.pack.files.get(file).arrayBuffer()
+  else {
+    const res = await fetch(new URL('assets/sounds/' + encodeURIComponent(file), document.baseURI).href)
+    if (!res.ok) throw new Error('Sound file ' + file + ' could not be loaded (' + res.status + ').')
+    buf = await res.arrayBuffer()
+  }
+  S.soundBytes.set(file, buf)
+  return buf
 }
 
 const OGG_WORDS = 'This browser cannot decode OGG sounds (older Safari cannot). Use a current browser, or Import pack with WAV files.'
@@ -1480,7 +1486,7 @@ async function decodeSound48(bytes) {
 
 /** The bytes of one manifest sound file made into a 24-bit WAV by the worker (sinew_wav_data), with its name. */
 async function soundAsWav(file, wav) {
-  const bytes = await soundArrayBuffer(file)
+  const bytes = await soundBytes(file)
   if (/\.wav$/i.test(String(file))) return { name: wav, bytes: new Uint8Array(bytes) }
   const ab = await decodeSound48(bytes)
   const chans = []
@@ -1509,7 +1515,7 @@ async function playSound({ name, dry }) {
     const pick = files.length > 1 ? files[1 + Math.floor(Math.random() * (files.length - 1))] : files[0]
     let buf = S.soundBuffers.get(pick)
     if (!buf) {
-      const bytes = await soundArrayBuffer(pick)
+      const bytes = await soundBytes(pick)
       buf = await au.ctx.decodeAudioData(bytes.slice(0))
       S.soundBuffers.set(pick, buf)
     }
@@ -1519,7 +1525,7 @@ async function playSound({ name, dry }) {
     src.start()
     S.soundNow.set(entry.name, { at: typeof performance !== 'undefined' ? performance.now() : Date.now(), dur: buf.duration * 1000, file: pick, dry: !!(dry && dr.length) })
     S.perf.soundsPlayed = (S.perf.soundsPlayed || 0) + 1
-    wakeSounds()
+    liveWake()
   } catch (e) {
     const msg = String((e && e.message) || e)
     if (typeof console !== 'undefined') console.warn('Sinew sound: ' + msg)
@@ -1558,6 +1564,104 @@ async function exportSounds({ plan }) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// Live frames: the analysers packed once a frame for Blood's painters (see sinew/live.blood for the format).
+// One compact Live event at most per drawn frame, only while something sounds or a short tail after it stops
+// (3.5 s, while the glow Blood works out falls away).
+// ---------------------------------------------------------------------------------------------------------------
+
+let liveRaf = 0
+let liveLastLoud = -1e9
+const liveBuf = new Float32Array(2048)
+const liveFreq = new Float32Array(1024)
+
+function liveByte(v) { return Math.round(Math.min(255, Math.max(0, v))) }
+function liveSampleByte(s) { return liveByte((Math.min(1, Math.max(-1, s)) * 0.5 + 0.5) * 255) }
+
+function liveDownsample(buf, out, n) {
+  // n samples over the 2048 window, each the mean of five at its stride centre (picking-down; the smoothing
+  // of levels, waves and bands happens in Blood).
+  for (let i = 0; i < n; i++) {
+    const c = Math.min(2046, Math.floor(((i + 0.5) / n) * 2048))
+    let sum = 0
+    for (let k = -2; k <= 2; k++) sum += buf[Math.min(2047, Math.max(0, c + k))]
+    out.push(liveSampleByte(sum / 5))
+  }
+}
+
+function livePack(now) {
+  const a = S.audio
+  if (!a) return null
+  const out = []
+  const instAt = out.length
+  out.push(1, 0) // version, entry count (filled below)
+  let entries = 0
+  let loud = false
+  const slots = SLOTS()
+  for (let i = 0; i < slots; i++) {
+    const an = a.inst[i] && a.inst[i].analyser
+    if (!an) continue
+    an.getFloatTimeDomainData(liveBuf)
+    let sum = 0
+    for (let k = 0; k < 2048; k++) sum += liveBuf[k] * liveBuf[k]
+    const rms = Math.sqrt(sum / 2048) * S.liveGain
+    if (rms <= 0.00035) continue
+    loud = true
+    out.push(i, liveByte((rms / 0.2) * 255))
+    liveDownsample(liveBuf, out, 128)
+    entries++
+  }
+  out[instAt + 1] = entries
+  a.scopeL.getFloatTimeDomainData(liveBuf)
+  let msum = 0
+  for (let k = 0; k < 2048; k++) msum += liveBuf[k] * liveBuf[k]
+  const mixRms = Math.sqrt(msum / 2048)
+  if (mixRms * 5.5 > 0.01) loud = true
+  out.push(liveByte(Math.min(1, mixRms * 5.5) * 255))
+  liveDownsample(liveBuf, out, 96)
+  a.scopeL.getFloatFrequencyData(liveFreq)
+  out.push(1024 & 255, (1024 >> 8) & 255)
+  for (let g = 0; g < 1024; g++) {
+    const byte = liveByte(((liveFreq[g] + 100) / 94) * 255)
+    if (byte > 2) loud = true
+    out.push(byte)
+  }
+  const sndAt = out.length
+  out.push(0)
+  let sndEntries = 0
+  for (const [name, s] of S.soundNow) {
+    const idx = S.soundIndex && S.soundIndex.get(name)
+    if (idx === undefined) continue
+    const age = now - s.at
+    if (age < 0 || age >= s.dur + 400) continue
+    const on = age < s.dur
+    if (on) loud = true
+    out.push(idx & 255, (idx >> 8) & 255, liveByte(Math.min(1, age / Math.max(1, s.dur)) * 255), on ? 1 : 0)
+    sndEntries++
+  }
+  out[sndAt] = sndEntries
+  if (loud) liveLastLoud = now
+  return new Uint8Array(out)
+}
+
+function liveFrame(now) {
+  liveRaf = 0
+  if (!S.audio) return
+  const sounding = S.playing || S.notes.size > 0
+  if (!sounding && now - liveLastLoud >= 3500) return
+  const packed = livePack(now)
+  if (packed) emit({ live: { data: packed } })
+  if (S.playing || S.notes.size > 0 || now - liveLastLoud < 3500) liveRaf = requestAnimationFrame(liveFrame)
+}
+
+function liveWake() {
+  if (!S.audio) return
+  // A wake means something may sound now (a note, a sound of the page): prime the tail so the first frame packs.
+  liveLastLoud = Math.max(liveLastLoud, typeof performance !== 'undefined' ? performance.now() : Date.now())
+  if (liveRaf) return
+  liveRaf = requestAnimationFrame(liveFrame)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // The plugin object
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -1590,18 +1694,4 @@ export default {
   captureRender,
   captureHearCut,
   captureHearRebuilt,
-  look({ palette }) {
-    S.look = setLook(palette)
-    wake()
-  },
-  views: {
-    scope() { return scopeView() },
-    stem(opts) { return stemView(opts) },
-    timeline(opts) { return timelineView(opts) },
-    ground() { return groundView() },
-    strand(args) { return strandView(args) },
-    sound(args) { return soundView(args) },
-    roll(args) { return rollView(args) },
-    wave(args) { return waveView(args) },
-  },
 }

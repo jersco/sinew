@@ -52,7 +52,7 @@ pub fn cap_swatch(s: App, mut v: ui.View<Msg>, e: vein.Env, i: u8) {
 
 /// The New instrument from a sound panel inside the Add instrument window.
 @inline
-pub fn new_sound_panel(s: App, mut v: ui.View<Msg>, e: vein.Env, wide: bool) {
+pub fn new_sound_panel(s: App, mut v: ui.View<Msg>, e: vein.Env, wide: bool, wave_w: f32) {
     let box = v.style(ui.Style { bg: .Some(rgb(PANEL_DEEP, 0.72)), radius: 8.0, corners: .Rounded, border_w: HAIR, border: .Some(rgb(LEAD_HI, 0.9)), pad: ui.Insets.all(if wide { 12.0 } else { 9.0 }), transition: .Snap })
     v.col("cap-panel", ui.Box { w: .Fill, h: .Hug, gap: if wide { 8.0 } else { 6.0 }, style: box }) { mut v =>
         v.row("cap-head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
@@ -75,9 +75,7 @@ pub fn new_sound_panel(s: App, mut v: ui.View<Msg>, e: vein.Env, wide: bool) {
             }
         } else {
             let wv_h = if wide { 84.0 } else { 72.0 }
-            v.col("wavebox", ui.Box { w: .Fill, h: .Fixed(wv_h), style: v.style(ui.Style { bg: .Some(rgb(PANEL_DEEP)), pad: ui.Insets.zero(), border_w: HAIR, border: .Some(rgb(LEAD_HI)) }) }) { mut v =>
-                native.show(mut v, "wave", synth.View.Wave { start: s.cap_start, end: s.cap_end, color: cap_colour_hex(s.cap_color) }, .Fill, .Fill, 0.0, { ev => .Some(.Heard(ev)) }, true)
-            }
+            wave_view(s, mut v, e, wv_h, wave_w)
             v.row("take-row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                 mono1(mut v, e, "take", "${s.cap_take} · ${fmt_secs(s.cap_secs)} s · CUT ${fmt_secs(s.cap_start)}–${fmt_secs(s.cap_end)} s", 9.5, ui.FACE_MEDIUM, rgb(ASH), 0.4)
                 vein.spacer(mut v)
@@ -178,7 +176,7 @@ pub fn add_layer(s: App, mut v: ui.View<Msg>, e: vein.Env, w: f32, h: f32) {
                     v.col("add-body", ui.Box { w: .Fill, h: .Hug, gap: if wide { 12.0 } else { 9.0 }, pad: ui.Insets { left: 0.0, top: 0.0, right: 6.0, bottom: 6.0 } }) { mut v =>
                         // Learning an instrument from a sound is the web synth's: without it the panel would only refuse.
                         if !s.local {
-                        new_sound_panel(s, mut v, e, wide)
+                        new_sound_panel(s, mut v, e, wide, pw - (if wide { 44.0 } else { 24.0 }) - (if wide { 24.0 } else { 18.0 }) - 8.0)
                         v.row("or", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
                             mono1(mut v, e, "lab", "OR AN INSTRUMENT OF THE TABLE", if wide { 9.0 } else { 8.0 }, ui.FACE_BOLD, rgb(ASH), 0.7)
                             v.rect("rule", ui.Box { w: .Fill, h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(rgb(LEAD)), pad: ui.Insets.zero() }) })

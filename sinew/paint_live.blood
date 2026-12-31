@@ -1,0 +1,479 @@
+/// The living pictures, painted by `App.paint` from the smoothed live state (live.blood): the ground behind the
+/// phone page, the timeline's bars and candle flame, the scope's pillars, pipes and strands, the panel's strand,
+/// and a sound window's light. Each is a painted box that moves only while `live_busy` (or its own clock) says
+/// something moves; a painter that has arrived calls `g.rest()` and is asked for nothing until the next draw.
+/// Within one canvas's room: 256 strokes and 128 triangles, so the scope's strands take three boxes and the
+/// ground glows are fans, not gradients.
+namespace sinew
+
+/// What `App.paint` draws: one painter per number (see live.blood), reading the app as it stands now.
+pub fn App.paint_live(s: App, mut g: ui.canvas.Ctx, p: ui.Painted) -> bool {
+    if p.painter == PAINT_GROUND { return paint_ground(s, mut g, p) }
+    if p.painter == PAINT_GROUND_SMOKE { return paint_smoke(s, mut g, p) }
+    if p.painter == PAINT_TIMELINE { return paint_timeline(s, mut g, p) }
+    if p.painter == PAINT_SCOPE_BANDS { return paint_scope_bands(s, mut g, p) }
+    if p.painter == PAINT_SCOPE_STRANDS { return paint_scope_strands(s, mut g, p) }
+    if p.painter == PAINT_STRAND { return paint_strand(s, mut g, p) }
+    if p.painter == PAINT_STEM { return paint_stem_card(s, mut g, p) }
+    if p.painter == PAINT_ROLL { return paint_roll_overlay(s, mut g, p) }
+    if p.painter == PAINT_SOUND { return paint_sound(s, mut g, p) }
+    false
+}
+
+// ---- little canvas helpers -----------------------------------------------------------------------------------------
+
+priv fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
+
+priv fn line(mut g: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, ink: ui.Color) {
+    g.line(pt(x0, y0), pt(x1, y1), ui.canvas.StrokeStyle { width, ink })
+}
+
+priv fn quad(mut g: ui.canvas.Ctx, x0: f32, y0: f32, cx: f32, cy: f32, x1: f32, y1: f32, width: f32, ink: ui.Color) {
+    g.quad_bezier(pt(x0, y0), pt(cx, cy), pt(x1, y1), ui.canvas.StrokeStyle { width, ink })
+}
+
+/// A filled rectangle as two triangles.
+priv fn rect_fill(mut g: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, ink: ui.Color) {
+    if w <= 0.0 || h <= 0.0 { return }
+    let a = pt(x, y)
+    let b = pt(x + w, y)
+    let c = pt(x + w, y + h)
+    let d = pt(x, y + h)
+    g.tri_solid(a, b, c, ink, 0u32)
+    g.tri_solid(a, c, d, ink, 0u32)
+}
+
+/// A filled ellipse as a fan of `seg` triangles from its centre.
+priv fn ellipse_fill(mut g: ui.canvas.Ctx, cx: f32, cy: f32, rx: f32, ry: f32, seg: u64, ink: ui.Color) {
+    if rx <= 0.0 || ry <= 0.0 || seg < 3u64 { return }
+    let flags = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA
+    let px = cx + rx
+    let py = cy
+    for i in 1..seg + 1u64 {
+        let a = 6.283185307179586 * i.to_f32() / seg.to_f32()
+        let nx = cx + rx * a.cos()
+        let ny = cy + ry * a.sin()
+        g.tri_solid(pt(cx, cy), pt(px, py), pt(nx, ny), ink, flags)
+        px = nx
+        py = ny
+    }
+}
+
+/// An ellipse outline as `seg` short strokes.
+priv fn ellipse_line(mut g: ui.canvas.Ctx, cx: f32, cy: f32, rx: f32, ry: f32, seg: u64, width: f32, ink: ui.Color) {
+    if rx <= 0.0 || ry <= 0.0 || seg < 3u64 { return }
+    let px = cx + rx
+    let py = cy
+    for i in 1..seg + 1u64 {
+        let a = 6.283185307179586 * i.to_f32() / seg.to_f32()
+        let nx = cx + rx * a.cos()
+        let ny = cy + ry * a.sin()
+        line(mut g, px, py, nx, ny, width, ink)
+        px = nx
+        py = ny
+    }
+}
+
+/// A soft radial glow: triangles from the centre at full `alpha` through a middle ring (`mid_frac` of it) to a rim
+/// at nothing, so the falloff is a true gradient with no edge. `hex` is unpremultiplied 0xRRGGBB.
+priv fn soft_glow(mut g: ui.canvas.Ctx, cx: f32, cy: f32, rx: f32, ry: f32, hex: u32, alpha: f32, mid_frac: f32, seg: u64) {
+    if rx <= 0.0 || ry <= 0.0 || seg < 4u64 || alpha <= 0.0 { return }
+    let centre = rgb(hex, alpha)
+    let mid = rgb(hex, alpha * mid_frac)
+    let rim = rgb(hex, 0.0)
+    let c = pt(cx, cy)
+    let px = cx + rx * 0.55
+    let py = cy
+    let qx = cx + rx
+    let qy = cy
+    for i in 1..seg + 1u64 {
+        let a = 6.283185307179586 * i.to_f32() / seg.to_f32()
+        let ca = a.cos()
+        let sa = a.sin()
+        let nx = cx + rx * 0.55 * ca
+        let ny = cy + ry * 0.55 * sa
+        let mx = cx + rx * ca
+        let my = cy + ry * sa
+        g.tri(c, pt(px, py), pt(nx, ny), centre, mid, mid, 0u32)
+        g.tri(pt(px, py), pt(qx, qy), pt(nx, ny), mid, rim, mid, 0u32)
+        g.tri(pt(qx, qy), pt(mx, my), pt(nx, ny), rim, rim, mid, 0u32)
+        px = nx
+        py = ny
+        qx = mx
+        qy = my
+    }
+}
+
+/// A diamond (a square stood on its corner) filled.
+priv fn diamond_fill(mut g: ui.canvas.Ctx, cx: f32, cy: f32, r: f32, ink: ui.Color) {
+    if r <= 0.0 { return }
+    let p = ui.canvas.Path.at(cx, cy - r).line(cx + r, cy).line(cx, cy + r).line(cx - r, cy)
+    g.fill(p, ink)
+}
+
+/// A colour lightened toward white by `t`.
+pub fn lighten_u32(hex: u32, t: f32) -> u32 { mix_u32(hex, 0xFFFFFFu32, t) }
+
+// ---- Ground ----------------------------------------------------------------------------------------------------------
+
+/// The page behind everything: a breath of violet and the oxblood candle light at the foot, wavering slowly
+/// (three slow waves of unrelated periods). Soft glows only — no edge anywhere. Under Reduce Motion it stands still.
+priv fn paint_ground(s: App, mut g: ui.canvas.Ctx, p: ui.Painted) -> bool {
+    let w = p.w
+    let h = p.h
+    if w < 8.0 || h < 8.0 { return true }
+    let t = p.t
+    soft_glow(mut g, w * 0.5, h * 0.44, w * 0.5, h * 0.42, 0x140E19u32, 0.5, 0.4, 18u64)
+    let gx = w * (0.5 + 0.04 * (t * 0.17 + 0.6).sin() + 0.026 * (t * 0.31 + 2.2).sin() + 0.014 * (t * 0.47 + 4.0).sin())
+    let strength = 0.34 + 0.055 * (t * 0.43 + 1.1).sin() + 0.03 * (t * 0.71 + 0.3).sin() + 0.015 * (t * 1.13 + 2.6).sin()
+    let rad = std.num.min<f32>(std.num.min<f32>(w * 0.62, h * 0.98), 860.0) * (1.0 + 0.035 * (t * 0.23 + 0.4).sin())
+    soft_glow(mut g, gx, h, rad * 1.9, rad * 0.66, mix_u32(GLOW, RED, 0.32), std.num.min<f32>(0.94, strength * 1.7), 0.42, 20u64)
+    true
+}
+
+/// Thin smoke drifting up behind the panels: each trail a soft ribbon of triangles, alpha at its centre falling
+/// to nothing at both edges (no round caps, nothing round to see). Still under Reduce Motion.
+priv fn paint_smoke(s: App, mut g: ui.canvas.Ctx, p: ui.Painted) -> bool {
+    let w = p.w
+    let h = p.h
+    if w < 8.0 || h < 8.0 || s.system.look.calm { return true }
+    let t = p.t
+    let centre = rgb(0x9C8D99u32, 0.045)
+    let rim = rgb(0x9C8D99u32, 0.0)
+    let xs: [f32; 4] = [0.14, 0.38, 0.58, 0.82]
+    let segs: u64 = 8u64
+    let step = (h + 40.0) / segs.to_f32()
+    for k in 0..4u64 {
+        let speed = 0.028 + (k % 3u64).to_f32() * 0.011
+        let base_x = w * xs[k] + w * 0.05 * (t * 0.031 + k.to_f32() * 1.7).sin()
+        let amp = 26.0 + 18.0 * ((k * 7u64) % 5u64).to_f32() / 5.0 + 8.0 * (t * 0.05 + k.to_f32()).sin()
+        let ph = t * speed + k.to_f32() * 1.9
+        let pts: Vec<(f32, f32)> = []
+        for j in 0..segs + 1u64 {
+            let y = h + 20.0 - step * j.to_f32()
+            let up = (h - y) / h
+            let x = base_x + (y * 0.0085 + ph).sin() * amp + (y * 0.021 - ph * 1.6 + k.to_f32()).sin() * amp * 0.35 + up * 30.0 * (k.to_f32() * 2.1 + t * 0.02).sin()
+            pts.push((x, y))
+        }
+        for j in 0..segs {
+            let (x0, y0) = pts[j]
+            let (x1, y1) = pts[j + 1u64]
+            let hw = 30.0f32
+            g.tri(pt(x0 - hw, y0), pt(x1 - hw, y1), pt(x0, y0), rim, rim, centre, 0u32)
+            g.tri(pt(x0, y0), pt(x1 - hw, y1), pt(x1, y1), centre, rim, centre, 0u32)
+            g.tri(pt(x0, y0), pt(x1 + hw, y1), pt(x0 + hw, y0), centre, rim, rim, 0u32)
+            g.tri(pt(x0, y0), pt(x1, y1), pt(x1 + hw, y1), centre, centre, rim, 0u32)
+        }
+    }
+    true
+}
+
+// ---- Timeline ----------------------------------------------------------------------------------------------------------
+
+/// One channel of the HSL wheel at `tt`, between the light's low (`p0`) and high (`q`) ends.
+priv fn dusty_hue(tt: f32, p0: f32, q: f32) -> f32 {
+    let x = tt % 1.0
+    if x < 0.0 { x += 1.0 }
+    if x < 1.0 / 6.0 { p0 + (q - p0) * 6.0 * x } else if x < 0.5 { q } else if x < 2.0 / 3.0 { p0 + (q - p0) * (2.0 / 3.0 - x) * 6.0 } else { p0 }
+}
+
+/// A scene colour brought down to dusty stained glass: quiet saturation, low light, a little ash.
+pub fn dusty_glass(c: u32) -> u32 {
+    let r = (((c >> 16u32) & 255u32).to_f32()) / 255.0
+    let gr = (((c >> 8u32) & 255u32).to_f32()) / 255.0
+    let b = ((c & 255u32).to_f32()) / 255.0
+    let mx = std.num.max<f32>(r, std.num.max<f32>(gr, b))
+    let mn = std.num.min<f32>(r, std.num.min<f32>(gr, b))
+    let d = mx - mn
+    let l0 = (mx + mn) * 0.5
+    let hue = 0.0f32
+    let sat = 0.0f32
+    if d > 0.000001 {
+        sat = if l0 > 0.5 { d / (2.0 - mx - mn) } else { d / (mx + mn) }
+        hue = if mx == r { (gr - b) / d + (if gr < b { 6.0 } else { 0.0 }) } else if mx == gr { (b - r) / d + 2.0 } else { (r - gr) / d + 4.0 }
+        hue /= 6.0
+    }
+    let sat = std.num.min<f32>(sat, 0.34)
+    let li = std.num.min<f32>(l0, 0.58)
+    let q = if li < 0.5 { li * (1.0 + sat) } else { li + sat - li * sat }
+    let p0 = 2.0 * li - q
+    let (hr, hg, hb) = if sat == 0.0 { (li, li, li) } else { (dusty_hue(hue + 1.0 / 3.0, p0, q), dusty_hue(hue, p0, q), dusty_hue(hue - 1.0 / 3.0, p0, q)) }
+    let hsl = (((hr * 255.0 + 0.5).floor().to_u32() & 255u32) << 16u32) | (((hg * 255.0 + 0.5).floor().to_u32() & 255u32) << 8u32) | ((hb * 255.0 + 0.5).floor().to_u32() & 255u32)
+    mix_u32(hsl, ASH, 0.24)
+}
+
+/// The scene bars with pointed marks and the candle-flame playhead, wavering with the mix's loudness.
+priv fn paint_timeline(s: App, mut g: ui.canvas.Ctx, p: ui.Painted) -> bool {
+    let w = p.w
+    let h = p.h
+    if w < 8.0 || h < 8.0 || s.meta.scenes.len() == 0u64 { return true }
+    let calm = s.system.look.calm
+    let top = 7.0f32
+    let bottom = h - 7.0
+    let cy = h * 0.5
+    let gap = 7.0f32
+    let cut = 4.0f32
+    let n = s.meta.scenes.len()
+    let usable = w - gap * (n - 1u64).to_f32()
+    let total = std.num.max<f64>(0.001, if s.meta.seconds > 0.0 { s.meta.seconds } else { s.total })
+    let pos = std.num.clamp<f64>(live_pos_at(s, p), 0.0, total)
+    let cur = if s.loop_scene >= 0 { s.loop_scene.to_u64() } else { scene_at(s.meta, pos) }
+    let x = 0.0f32
+    for i in 0..n {
+        let sc = s.meta.scenes[i].clone()
+        let bw = std.num.max<f32>(6.0, usable * (sc.dur / total).to_f32())
+        let c = dusty_glass(hex_u32(sc.color.clone()))
+        let x0 = x
+        let x1 = x + bw
+        let lc = if i == 0u64 { 0.0 } else { cut }
+        let rc = if i + 1u64 >= n { 0.0 } else { cut }
+        let bar = ui.canvas.Path.at(x0 + lc, top).line(x1 - rc, top).line(x1, cy).line(x1 - rc, bottom).line(x0 + lc, bottom).line(x0, cy)
+        g.fill(bar, rgb(mix_u32(c, PANEL, 0.6), 0.86))
+        let played = ui.clamp01(((pos - sc.start) / std.num.max<f64>(0.001, sc.dur)).to_f32())
+        if played > 0.0 {
+            let xe = x0 + bw * played
+            let top_r = std.num.min<f32>(x1 - rc, xe)
+            let bot_r = std.num.min<f32>(x1 - rc, xe)
+            let part = ui.canvas.Path.at(x0 + lc, top).line(top_r, top).line(xe, cy).line(bot_r, bottom).line(x0 + lc, bottom).line(x0, cy)
+            g.fill(part, rgb(mix_u32(c, BONE, 0.06), if i == cur { 0.92 } else { 0.8 }))
+        }
+        let outline = if i == cur { 0.8 } else { 0.32 }
+        let ink = rgb(mix_u32(c, BONE, 0.12), outline)
+        line(mut g, x0 + lc, top, x1 - rc, top, 1.0, ink)
+        if rc > 0.0 {
+            line(mut g, x1 - rc, top, x1, cy, 1.0, ink)
+            line(mut g, x1, cy, x1 - rc, bottom, 1.0, ink)
+        } else {
+            line(mut g, x1 - rc, top, x1 - rc, bottom, 1.0, ink)
+        }
+        line(mut g, x1 - rc, bottom, x0 + lc, bottom, 1.0, ink)
+        if lc > 0.0 {
+            line(mut g, x0 + lc, bottom, x0, cy, 1.0, ink)
+            line(mut g, x0, cy, x0 + lc, top, 1.0, ink)
+        } else {
+            line(mut g, x0 + lc, bottom, x0 + lc, top, 1.0, ink)
+        }
+        if i + 1u64 < n {
+            let mx = x1 + gap * 0.5
+            let mark = rgb(mix_u32(ASH, c, 0.3), 0.9)
+            line(mut g, mx - 2.2, cy - 4.2, mx + 2.2, cy, 1.2, mark)
+            line(mut g, mx + 2.2, cy, mx - 2.2, cy + 4.2, 1.2, mark)
+        }
+        x += bw + gap
+    }
+    let px = (pos / total).to_f32() * w
+    let loud = if calm { 0.25 } else { s.live.mix_level }
+    let t = if calm { 0.0 } else { p.t }
+    let flick = 1.0 + 0.1 * (t * 11.3).sin() + 0.06 * (t * 17.1 + 1.2).sin()
+    let sway = if calm { 0.0 } else { (0.9 + 1.6 * loud) * (t * 7.3 + 0.6).sin() + 0.8 * (t * 13.7 + 2.0).sin() }
+    let fh = (13.0 + 8.0 * loud) * flick
+    let fw = 4.6 + 1.6 * loud
+    let by = cy + 8.5
+    let candle = RED
+    soft_glow(mut g, px, cy + 1.0, 17.0 + 11.0 * loud, 17.0 + 11.0 * loud, candle, 0.34 + 0.25 * loud, 0.4, 16u64)
+    let flame = ui.canvas.Path.at(px + sway, by - fh)
+        .curve(px + fw * 0.5 + sway * 0.4, by - fh * 0.55, px + fw, by - fh * 0.22, px + fw * 0.72, by - 1.0)
+        .curve(px + fw * 0.6, by + 1.4, px + fw * 0.36, by + 2.4, px, by + 2.4)
+        .curve(px - fw * 0.36, by + 2.4, px - fw * 0.6, by + 1.4, px - fw * 0.72, by - 1.0)
+        .curve(px - fw, by - fh * 0.22, px - fw * 0.5 + sway * 0.4, by - fh * 0.55, px + sway, by - fh)
+    g.fill(flame, rgb(mix_u32(candle, BONE, 0.25), 0.97))
+    ellipse_fill(mut g, px, by - 0.8, fw * 0.22, 1.2, 10u64, rgb(0x28120Au32, 0.7))
+    if !calm && !s.playing && s.live.mix_level <= 0.01 { g.rest() }
+    true
+}
+
+// ---- Scope ---------------------------------------------------------------------
+
+/// Where instrument `i`'s strand lies across the scope, for `count` instruments: the twelve named places when
+/// there are twelve or fewer, spread evenly through the nave otherwise (as the canvas spread them).
+pub fn strand_of(i: u64, count: u64) -> (f32, f32) {
+    let table: [(f32, f32); 12] = [(0.605, 1.7), (0.41, 1.45), (0.475, 1.55), (0.15, 0.95), (0.215, 1.05), (0.28, 1.15), (0.865, 2.5), (0.54, 1.3), (0.67, 0.95), (0.735, 1.95), (0.80, 2.7), (0.345, 1.0)]
+    if i < 12u64 && count <= 12u64 { return table[i] }
+    (0.07 + i.to_f32() / std.num.max<u64>(1, count - 1u64).to_f32() * 0.86, 1.3 + (i % 3u64).to_f32() * 0.22)
+}
+
+/// The scope's ground picture: hairline ledges, the two pillars, and 72 organ pipes behind the strands with
+/// their caps held and falling (the bands themselves are smoothed in live.blood).
+priv fn paint_scope_bands(s: App, mut g: ui.canvas.Ctx, p: ui.Painted) -> bool {
+    let w = p.w
+    let h = p.h
+    if w < 8.0 || h < 8.0 { return true }
+    let scene_hex = hex_u32(s.scene_now().color.clone())
+    let scene = if s.scene_now().color == "" { 0x8FA3C4u32 } else { scene_hex }
+    let narrow = w < 640.0
+    let pillar_pad = if narrow { 9.0 } else { 16.0 }
+    let gx0 = pillar_pad + 10.0
+    let gx1 = w - pillar_pad - 10.0
+    let grid_top = 10.0f32
+    let grid_bottom = h
+    let grid_h = h - grid_top
+    for i in 1..4u64 {
+        let y = (grid_top + grid_h * i.to_f32() / 4.0).round() + 0.5
+        line(mut g, gx0 + 4.0, y, gx1 - 4.0, y, 1.0, rgb(LEAD_HI, 0.34))
+    }
+    let pcol = mix_u32(LEAD_HI, scene, 0.22)
+    for px in [pillar_pad, w - pillar_pad] {
+        let ink = rgb(pcol, 0.9)
+        line(mut g, px - 2.6, grid_top + 5.0, px - 2.6, grid_bottom - 4.0, 1.0, ink)
+        line(mut g, px + 2.6, grid_top + 5.0, px + 2.6, grid_bottom - 4.0, 1.0, ink)
+        line(mut g, px - 5.5, grid_top + 5.0, px + 5.5, grid_top + 5.0, 1.0, ink)
+        line(mut g, px - 5.0, grid_top - 3.0, px, grid_top - 8.0, 1.0, ink)
+        line(mut g, px, grid_top - 8.0, px + 5.0, grid_top - 3.0, 1.0, ink)
+        line(mut g, px - 6.0, grid_bottom - 4.0, px + 6.0, grid_bottom - 4.0, 1.0, ink)
+        line(mut g, px - 4.0, grid_bottom + 1.0, px + 4.0, grid_bottom + 1.0, 1.0, ink)
+    }
+    let slot_w = (gx1 - gx0) / 72.0
+    let pw = std.num.max<f32>(1.4, slot_w * 0.56)
+    for b in 0..72u64 {
+        let x = gx0 + b.to_f32() * slot_w + (slot_w - pw) * 0.5
+        let cur = if b < s.live.band_cur.len() { s.live.band_cur[b] } else { 0.0 }
+        let cap = if b < s.live.band_cap.len() { s.live.band_cap[b] } else { 0.0 }
+        let ph = std.num.max<f32>(2.5, cur * grid_h * 0.58 + 2.5)
+        let top = grid_bottom - ph
+        let pipe_in = rgb(lighten_u32(scene, 0.1), 0.05 + 0.075 * cur)
+        g.line(pt(x + pw * 0.5, grid_bottom - 1.0), pt(x + pw * 0.5, top + pw * 0.5), ui.canvas.StrokeStyle { width: pw, ink: pipe_in, caps: ui.CAP_ROUND })
+        if cap > 0.02 {
+            let cap_top = grid_bottom - (cap * grid_h * 0.58 + 2.5)
+            line(mut g, x - 0.5, cap_top - 0.75, x + pw + 0.5, cap_top - 0.75, 1.5, rgb(lighten_u32(scene, 0.2), 0.16))
+        }
+    }
+    if !s.system.look.calm && s.live.scope_hit >= 0.0 {
+        let age = s.live.scope_hit
+        if age < 0.52 {
+            let d = std.f32.pow(1.0 - age / 0.52, 1.3)
+            soft_glow(mut g, w * 0.5, grid_h * 0.5, std.num.max<f32>(w * 0.36, 240.0), grid_h * 0.5, RED, 0.075 * d, 0.4, 18u64)
+        }
+    }
+    if !live_busy(s.live) { g.rest() }
+    true
+}
+
+/// One pass along a strand's points as smooth quadratic strokes through their midpoints, `widen` times the
+/// fibre's half-thickness plus `grow` on each side, kept to the span `lo`..1`hi` of its length.
+priv fn strand_pass(mut g: ui.canvas.Ctx, pts: [(f32, f32, f32)], segs: u64, widen: f32, grow: f32, ink: ui.Color, lo: f32, hi: f32) {
+    for j in 0..segs {
+        let u0 = j.to_f32() / segs.to_f32()
+        let u1 = (j + 1u64).to_f32() / segs.to_f32()
+        if u1 < lo || u0 > hi { continue }
+        let (ax, ay, ah) = pts[j]
+        let (bx, by, bh) = pts[j + 1u64]
+        let (sx, sy) = if j == 0u64 { (ax, ay) } else { ((pts[j - 1u64].0 + ax) * 0.5, (pts[j - 1u64].1 + ay) * 0.5) }
+        let (ex, ey) = if j + 2u64 <= segs { ((bx + pts[j + 2u64].0) * 0.5, (by + pts[j + 2u64].1) * 0.5) } else { (bx, by) }
+        let width = std.num.max<f32>(1.0, (ah + bh) * widen + grow * 2.0)
+        quad(mut g, sx, sy, ax, ay, ex, ey, width, ink)
+    }
+}
+
+/// The light round a strand: a ribbon brightest on the fibre and nothing at `reach` above and below it. It has no
+/// edge to see, which a wide stroke would have. Four triangles a segment, so thirty segments fill one canvas.
+priv fn strand_glow(mut g: ui.canvas.Ctx, pts: [(f32, f32, f32)], reach: f32, hex: u32, alpha: f32) {
+    let rim = rgb(hex, 0.0)
+    let last = (pts.len() - 1u64).to_f32()
+    let flags = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA
+    for j in 1..pts.len() {
+        let (ax, ay, _) = pts[j - 1u64]
+        let (bx, by, _) = pts[j]
+        // It gathers from nothing at the pegs, so the ends are not cut off.
+        let from = rgb(hex, alpha * ui.clamp01((3.14159265 * (j - 1u64).to_f32() / last).sin() * 2.4))
+        let to = rgb(hex, alpha * ui.clamp01((3.14159265 * j.to_f32() / last).sin() * 2.4))
+        for side in [-reach, reach] {
+            g.tri(pt(ax, ay), pt(bx, by), pt(bx, by + side), from, to, rim, flags)
+            g.tri(pt(ax, ay), pt(bx, by + side), pt(ax, ay + side), from, rim, rim, flags)
+        }
+    }
+}
+
+/// One strand as smooth strokes through its sample points: a wide soft glow under the fibre when it sounds, a
+/// candle flash running along it after a hard hit. `large` is the panel strand (bigger, two glows).
+priv fn paint_strand_line(s: App, mut g: ui.canvas.Ctx, inst: u64, x0: f32, x1: f32, base_y: f32, grid_top: f32, grid_bottom: f32, glass: u32, large: bool, glows: bool) {
+    let calm = s.system.look.calm
+    let level = live_level(s.live, inst)
+    let k = ui.clamp01(level * 1.3)
+    let grid_h = grid_bottom - grid_top
+    let scale = std.num.clamp<f32>(grid_h / 250.0, 0.8, 1.35)
+    let room = std.num.min<f32>(base_y - grid_top - 4.0, grid_bottom - base_y - 4.0)
+    let amp = std.num.min<f32>(grid_h * (if large { 0.36 } else { 0.17 }), room * (if large { 0.56 } else { 0.58 }))
+    let avg = if inst < s.live.avg.len() { s.live.avg[inst] } else { 0.0 }
+    let gate = ui.clamp01((avg - 0.0005) / 0.0022)
+    let norm = 1.0 / std.num.max<f32>(0.0045, avg * 1.25)
+    let (sy, sw) = strand_of(inst, COUNT)
+    let base_w = sw * scale
+    let segs: u64 = if large { 30u64 } else { 28u64 }
+    let _ = sy
+    // Sample points first.
+    let pts: Vec<(f32, f32, f32)> = []
+    for j in 0..segs + 1u64 {
+        let u = j.to_f32() / segs.to_f32()
+        let env = std.f32.pow((3.14159265 * u).sin().max(0.0), if large { 0.85 } else { 1.05 })
+        let sample = live_sample(s.live, inst, u, 0u64)
+        let sv = 1.5 * ((sample * norm) / 1.5).tanh()
+        let disp = if calm { 0.0 } else { sv * env * amp * (if large { 0.04 + 0.96 * gate } else { 0.06 + 0.94 * gate }) }
+        let half_w = if large { 0.55 + 0.8 * env * (0.5 + 0.5 * k) } else { std.num.max<f32>(0.32, base_w * (0.2 + 0.8 * env) * (0.8 + 0.6 * k)) * 0.5 }
+        pts.push((x0 + (x1 - x0) * u, base_y + disp, half_w))
+    }
+    let lit = ui.clamp01(k * 1.15)
+    if glows && k > 0.02 && !calm {
+        strand_glow(mut g, pts.view_of(), (if large { 9.0 } else { 6.0 }) + 5.0 * k, glass, (0.16 + 0.34 * k) * (if large { 0.8 } else { 1.0 }))
+    }
+    let core_base = mix_u32(0x3A3637u32, lighten_u32(glass, 0.06), lit)
+    strand_pass(mut g, pts.view_of(), segs, 1.3, 0.0, rgb(core_base, if large { 0.55 + 0.42 * lit } else { 0.5 + 0.46 * lit }), 0.0, 1.0)
+    let flash_age = if inst < s.live.flash.len() { s.live.flash[inst] } else { -1.0 }
+    if flash_age >= 0.0 && !calm {
+        let fpos = if inst < s.live.flash_pos.len() { s.live.flash_pos[inst] } else { 0.3 }
+        let pp = ui.clamp01(flash_age / 0.42)
+        let at = fpos + (1.02 - fpos) * pp
+        let bright = std.f32.pow(1.0 - pp, 1.1)
+        strand_pass(mut g, pts.view_of(), segs, 3.4, 2.6, rgb(RED, 0.3 * bright), at - 0.11, at + 0.11)
+        strand_pass(mut g, pts.view_of(), segs, 1.0, 1.2, rgb(mix_u32(RED, BONE, 0.45), 0.95 * bright), at - 0.06, at + 0.06)
+    }
+}
+
+/// Whether instrument `i`'s strand swings enough to have a box and a glow of its own.
+priv fn strand_sounds(s: App, i: u64) -> bool { live_level(s.live, i) > 0.02 && !s.system.look.calm }
+
+/// The scope's strands. Box 0 draws those at rest as still lines, for they need next to no room; box `n` draws the
+/// `n`th one that sounds, with a glow. Strands past the last box still swing, in box 0 and without a glow.
+priv fn paint_scope_strands(s: App, mut g: ui.canvas.Ctx, p: ui.Painted) -> bool {
+    let w = p.w
+    let h = p.h
+    if w < 8.0 || h < 8.0 { return true }
+    if !live_busy(s.live) { g.rest() }
+    let gx0 = if w < 640.0 { 22.0f32 } else { 29.0 }
+    let gx1 = w - gx0
+    let nth = 0u64
+    for i in 0..COUNT {
+        let sounds = strand_sounds(s, i)
+        if sounds { nth += 1u64 }
+        let own_box = sounds && nth < LIVE_STRAND_BOXES
+        if p.index != (if own_box { nth } else { 0u64 }) { continue }
+        let (sy, sw) = strand_of(i, COUNT)
+        let base_y = 10.0 + sy * (h - 10.0)
+        let glass = inst_glass(i)
+        if sounds { paint_strand_line(s, mut g, i, gx0, gx1, base_y, 10.0, h, glass, false, own_box) }
+        else { line(mut g, gx0, base_y, gx1, base_y, std.num.max<f32>(0.9, sw * 0.6), rgb(0x3A3637u32, 0.5)) }
+        let lit = ui.clamp01(live_level(s.live, i) * 1.5)
+        let bead = rgb(mix_u32(0x4A4046u32, lighten_u32(glass, 0.22), lit), 0.65 + 0.3 * lit)
+        diamond_fill(mut g, gx0 + 1.5, base_y, 2.1, bead)
+        diamond_fill(mut g, gx1 - 1.5, base_y, 2.1, bead)
+    }
+    true
+}
+
+/// One instrument's strand alone and large, across the top of its panel.
+priv fn paint_strand(s: App, mut g: ui.canvas.Ctx, p: ui.Painted) -> bool {
+    let w = p.w
+    let h = p.h
+    if w < 8.0 || h < 8.0 { return true }
+    let inst = p.index
+    let glass = if inst < COUNT { inst_glass(inst) } else { hex_u32(s.slot_hex(inst)) }
+    let x0 = 8.0f32
+    let x1 = w - 8.0
+    let base_y = h * 0.52
+    let k = ui.clamp01(live_level(s.live, inst) * 1.3)
+    line(mut g, x0, base_y.round() + 0.5, x1, base_y.round() + 0.5, 1.0, rgb(mix_u32(LEAD, glass, 0.25 + 0.35 * k), 0.7))
+    paint_strand_line(s, mut g, inst, x0, x1, base_y, 0.0, h, glass, true, true)
+    let busy = k > 0.01 || (inst < s.live.flash.len() && s.live.flash[inst] >= 0.0)
+    if !busy { g.rest() }
+    true
+}
+

@@ -1,0 +1,121 @@
+/// The take being turned into an instrument: its waveform from the peaks the plugin sent once, with two handles
+/// (start and end) dragged to cut it. The cut goes straight to the app's `cap_start` and `cap_end`.
+namespace sinew
+
+/// The wave view's kept state: the take's peaks (sent once by the plugin) and which handle a drag holds.
+pub struct WaveState {
+    pub peaks: Vec<f32> = []
+    pub drag: u8 = 0u8
+}
+
+/// The points of one second of the take in a box `w` wide (ten points of margin each side), and back.
+pub fn wave_x_of(sec: f64, w: f32, total: f64) -> f32 {
+    10.0 + ((sec / std.num.max<f64>(0.001, total)) * (w.to_f64() - 20.0)).to_f32()
+}
+
+/// The second under `x` points, clamped to the take.
+pub fn wave_sec_at(x: f32, w: f32, total: f64) -> f64 {
+    std.num.clamp<f64>((x.to_f64() - 10.0) / std.num.max<f64>(1.0, w.to_f64() - 20.0) * total, 0.0, total)
+}
+
+/// The cut after dragging to second `sec` (span 1 is the start handle, 2 the end): at least thirty thousandths
+/// of a second long, inside the take.
+pub fn wave_drag_cut(start: f64, end: f64, total: f64, span: u8, sec: f64) -> (f64, f64) {
+    let whole = std.num.max<f64>(0.01, total)
+    let min_len = std.num.min<f64>(0.03, whole)
+    if span == 1u8 { (std.num.clamp<f64>(sec, 0.0, end - min_len), end) }
+    else if span == 2u8 { (start, std.num.clamp<f64>(sec, start + min_len, whole)) }
+    else { (start, end) }
+}
+
+/// A finger on the wave: the nearer handle is taken hold of and follows, the cut lands in the app at once.
+pub fn App.wave_pointer(mut s: App, p: PointerInput, mut _cmds: ui.Cmds<Msg>) {
+    if s.cap_take == "" { return }
+    let total = std.num.max<f64>(0.01, s.cap_secs)
+    if p.kind == PI_CANCEL || p.kind == PI_UP { s.capwave.drag = 0u8; return }
+    if p.kind == PI_DOWN {
+        let ds = (p.x - wave_x_of(s.cap_start, p.rect_w, total)).abs()
+        let de = (p.x - wave_x_of(s.cap_end, p.rect_w, total)).abs()
+        s.capwave.drag = if ds <= de { 1u8 } else { 2u8 }
+    }
+    if p.kind == PI_DOWN || p.kind == PI_MOVE {
+        if s.capwave.drag == 0u8 { return }
+        let sec = wave_sec_at(p.x, p.rect_w, total)
+        let (a, b) = wave_drag_cut(s.cap_start, s.cap_end, total, s.capwave.drag, sec)
+        s.cap_start = a
+        s.cap_end = b
+        if s.cap_learned { s.cap_learned = false; s.cap_summary = ""; s.cap_sure = -1.0 }
+        s.cap_busy = ""
+    }
+}
+
+/// The wave box: peaks inside the cut in the take's colour, dimmer outside, candle handles at the cut with their
+/// second labels at the foot, and words where there is no sound yet.
+@inline
+pub fn wave_view(s: App, mut v: ui.View<Msg>, e: vein.Env, h: f32, box_w: f32) {
+    let total = std.num.max<f64>(0.01, s.cap_secs)
+    let hue = hex_u32(cap_colour_hex(s.cap_color))
+    v.col("wavebox", ui.Box { w: .Fill, h: .Fixed(h), style: v.style(ui.Style { bg: .Some(rgb(PANEL_DEEP)), pad: ui.Insets.zero(), border_w: HAIR, border: .Some(rgb(LEAD_HI)) }) }) { mut v =>
+        let size = ui.Size { w: box_w, h: h }
+        let peaks = s.capwave.peaks.clone()
+        let a = s.cap_start
+        let b = s.cap_end
+        v.stack("wave-stack", ui.Box { w: .Fill, h: .Fixed(h) }) { mut v =>
+            v.canvas_static("wave", size) { mut g =>
+                let pad = 10.0f32
+                let mid = h * 0.5
+                let half = h * 0.5 - 12.0
+                if peaks.len() > 0u64 && s.cap_take != "" {
+                    let stride = std.num.max<u64>(1, peaks.len() / 200u64)
+                    let at = 0u64
+                    while at < peaks.len() {
+                        let peak = 0.0f32
+                        let k = at
+                        while k < std.num.min<u64>(peaks.len(), at + stride) {
+                            if peaks[k] > peak { peak = peaks[k] }
+                            k += 1u64
+                        }
+                        let centre = at + stride / 2u64
+                        let t = (centre.to_f64() + 0.5) / peaks.len().to_f64() * total
+                        let inside = t >= a - 0.000001 && t <= b + 0.000001
+                        let hh = std.num.max<f32>(1.0, peak * half)
+                        let bw = (size.w - 2.0 * pad) / peaks.len().to_f32() * stride.to_f32()
+                        let x = pad + at.to_f32() / peaks.len().to_f32() * (size.w - 2.0 * pad)
+                        let ink = if inside { rgb(mix_u32(hue, 0xFFFFFFu32, 0.12), 0.95) } else { rgb(mix_u32(ASH, PANEL_DEEP, 0.45), 0.55) }
+                        g.line(ui.canvas.Pt.new(x + bw * 0.5, mid - hh), ui.canvas.Pt.new(x + bw * 0.5, mid + hh), ui.canvas.StrokeStyle { width: std.num.max<f32>(1.0, bw - 0.6), ink })
+                        at += stride
+                    }
+                    for (sx, _which) in [(wave_x_of(a, size.w, total), 1u8), (wave_x_of(b, size.w, total), 2u8)] {
+                        let rx = sx.round()
+                        g.line(ui.canvas.Pt.new(rx + 0.5, 3.0), ui.canvas.Pt.new(rx + 0.5, h - 3.0), ui.canvas.StrokeStyle { width: 1.6, ink: rgb(RED, 0.95) })
+                        roll_rect(mut g, rx - 4.0, mid - 9.0, 8.0, 5.0, rgb(RED, 0.98))
+                        roll_rect(mut g, rx - 4.0, mid + 4.0, 8.0, 5.0, rgb(RED, 0.98))
+                    }
+                }
+            }
+            if s.cap_take != "" {
+                let sx = wave_x_of(a, size.w, total)
+                let ex = wave_x_of(b, size.w, total)
+                v.row("wlabels", ui.Box { w: .Fill, h: .Fixed(h), align: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 4.0 } }) { mut v =>
+                    v.decorative()
+                    v.col("lab-l", ui.Box { w: .Fixed(sx + 78.0), h: .Hug, pad: ui.Insets { left: sx + 6.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                        v.decorative()
+                        code1(mut v, e, "t", "START ${fmt_secs(a)} s", 8.5, ui.FACE_SEMIBOLD, rgb(RED, 0.9))
+                    }
+                    vein.spacer(mut v)
+                    v.col("lab-r", ui.Box { w: .Fixed(size.w - ex + 78.0), h: .Hug, align: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: size.w - ex + 6.0, bottom: 0.0 } }) { mut v =>
+                        v.decorative()
+                        code1(mut v, e, "t", "END ${fmt_secs(b)} s", 8.5, ui.FACE_SEMIBOLD, rgb(RED, 0.9))
+                    }
+                }
+            } else {
+                v.col("wempty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.decorative()
+                    caps1(mut v, e, "t", "No sound yet. Pick a wav, mp3 or ogg file, or record from the microphone.", 10.0, ui.FACE_MEDIUM, rgb(ASH, 0.8))
+                }
+            }
+        }
+        let live = s.capwave.drag != 0u8
+        v.on_input({ move ev => match pointer_input(ev, live) { .Some(p) => if p.x >= 0.0 { .Send(Msg.WaveInput(p)) } else { .Pass }, .None => .Pass } })
+    }
+}

@@ -23,28 +23,14 @@ pub fn opened(name: str = "village.json", score: str = "") -> synth.Event { .Ope
 /// The sounds manifest.
 pub fn sounds(json: str = "{\"sets\":[],\"sounds\":[]}", source: str = "", pack: bool = false) -> synth.Event { .Sounds { json: json.clone(), source: source.clone(), pack } }
 
-/// A sounds window was clicked in the browser.
-pub fn played(name: str = "sword_clash") -> synth.Event { .Played { name: name.clone() } }
-
-/// A card was clicked in the browser.
-pub fn picked(instrument: i64 = 0) -> synth.Event { .Picked { instrument } }
-
-/// The bar strip was clicked or dragged to `seconds`.
-pub fn scrubbed(seconds: f64 = 0.0) -> synth.Event { .Scrubbed { seconds } }
+/// One frame of the analysers (see live.blood for the packed format).
+pub fn live(data: Vec<u8> = []) -> synth.Event { .Live { data: data.clone() } }
 
 /// A note was added, changed or deleted in the song view; answers with the new score text.
 pub fn edited(score: str = "") -> synth.Event { .Edited { score: score.clone() } }
 
-/// A gesture on several notes in the song view: "set", "delete" or "add" with JSON data.
-pub fn rolled_many(kind: str = "delete", data: str = "[]") -> synth.Event { .RollMany { kind: kind.clone(), data: data.clone() } }
-
 /// A key chord in the editor's text field ("undo" or "redo").
 pub fn chord(name: str = "undo") -> synth.Event { .Chord { name: name.clone() } }
-
-/// A gesture in the song view: "add", "set" or "delete".
-pub fn rolled(kind: str = "add", index: i64 = 1, beat: f64 = 1.0, beats: f64 = 0.5, midi: i64 = 62, velocity: f64 = 0.8) -> synth.Event {
-    .RollEdit { kind: kind.clone(), index, beat, beats, midi, velocity }
-}
 
 /// A sound file was chosen and is being read.
 pub fn reading() -> synth.Event { .Reading }
@@ -52,11 +38,8 @@ pub fn reading() -> synth.Event { .Reading }
 /// The file picker was closed with nothing chosen.
 pub fn cancelled() -> synth.Event { .Failed(native.Error { code: "cancelled", words: "No file was chosen." }) }
 
-/// A sound file was read or a recording finished.
-pub fn take(name: str = "recorder-1-original.wav", seconds: f64 = 1.5) -> synth.Event { .Take { name: name.clone(), seconds } }
-
-/// The cut chosen on the waveform.
-pub fn wave_range(start: f64 = 0.0, end: f64 = 1.5) -> synth.Event { .WaveRange { start, end } }
+/// A sound file was read or a recording finished, with its waveform peaks.
+pub fn take(name: str = "recorder-1-original.wav", seconds: f64 = 1.5, peaks: Vec<f32> = []) -> synth.Event { .Take { name: name.clone(), seconds, peaks: peaks.clone() } }
 
 /// capture_learn finished.
 pub fn learned(summary: str = "a held sound, about F4, quite sure", sure: f64 = 0.8, body: str = "{}") -> synth.Event { .Learned { summary: summary.clone(), sure, body: body.clone() } }

@@ -1,6 +1,6 @@
 /// Stem cards: only the instruments the song uses, each a pressable in its stained-glass colour; the face of the card
 /// (a gothic window: frame, pointed arch, tracery, glass, name in the plain face, words, the instrument's own drawing
-/// and the 18-step meter) is drawn by the synth's `Stem` view at the screen's own rate. After the cards of the used
+/// and the 18-step meter) is painted by Vein's painter at the screen's own rate. After the cards of the used
 /// instruments comes the Add instrument card, which opens the window over the rest of the instrument table.
 namespace sinew
 
@@ -71,25 +71,34 @@ pub fn cards_grid(s: App, mut v: ui.View<Msg>, e: vein.Env, card_h: f32, cols: u
     }
 }
 
-/// One stem card: the hit area and the dark pane seen before the view arrives; the `Stem` view covers it on the web.
+/// One stem card: a pressable whose face is painted underneath its words (paint_stem.blood) — the gothic
+/// window, its drawing, gem and meter — so the card looks the same with or without the synth plugin, lit from
+/// the live state while the instrument sounds.
 @inline
-pub fn stem_card(s: App, mut v: ui.View<Msg>, e: vein.Env, cw: f32, i: u64, _compact: bool, sc: SceneInfo) {
-    // The box has no ground of its own: the Stem view lies over the page (`over: true`) and paints the whole face, so
-    // clicks fall through it to this pressable, and the cut corners show the page behind.
+pub fn stem_card(s: App, mut v: ui.View<Msg>, e: vein.Env, cw: f32, i: u64, compact: bool, sc: SceneInfo) {
     let st = v.style(ui.Style { pad: ui.Insets.zero(), transition: .Snap })
     let key = "card$i"
+    let hex = hex_u32(s.slot_hex(i))
+    let pad = std.num.clamp<f32>(cw * 0.048, 9.0, 12.0)
+    let win_w = std.num.clamp<f32>(cw * (if compact { 0.35 } else { 0.37 }), 56.0, 92.0)
+    let tx0 = pad - 1.0 + win_w + (if compact { 7.0 } else { 9.0 })
+    let kk = ui.clamp01(live_level(s.live, i) * 1.35)
+    let card_name = s.slot_name(i)
+    let base_pt = if compact { 14.6 } else { 17.5 }
+    // The gem in the corner keeps its own room beside the name.
+    let tw = cw - pad - tx0 - 11.0
+    let name_pt = if card_name.len().to_f32() * base_pt * 0.58 > tw - 6.0 { if card_name.len().to_f32() * 13.0 * 0.58 > tw - 6.0 { 10.0 } else { 13.0 } } else { base_pt }
     vein.bare.press(mut v, e, key, "${s.slot_name(i)}, ${stem_words(sc, i)}", ui.Box { w: .Fixed(cw), h: .Fill, style: st }, Msg.OpenInstrument(i.to_i64()), vein.bare.PressSpec { give: 0.012 }) { mut v, move _p =>
-        if s.local {
-            // No synth plugin in this build: the card's face is drawn here instead of by its Stem view.
-            let face = panel(mut v, ui.Insets.all(12.0), 6.0)
-            let hex = hex_u32(s.slot_hex(i))
-            v.col("face", ui.Box { w: .Fill, h: .Fill, gap: 6.0, justify: .Center, style: face }) { mut v =>
-                display1(mut v, e, "name", s.slot_name(i), 21.0, rgb(hex), 0.15)
-                caps1(mut v, e, "words", stem_words(sc, i), 10.0, ui.FACE_MEDIUM, rgb(ASH), 0.3)
-                v.rect("rule", ui.Box { w: .Fixed(34.0), h: .Fixed(2.0), style: v.style(ui.Style { bg: .Some(rgb(hex, 0.55)), pad: ui.Insets.zero() }) })
+        v.col("face", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.painted(ui.Painted { painter: PAINT_STEM, index: i, tint: rgb(hex), moving: 30 })
+            v.row("words", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: tx0, top: pad - 1.0, right: pad, bottom: 0.0 } }) { mut v =>
+                v.decorative()
+                v.col("tx", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                    v.decorative()
+                    v.col("named", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 11.0, bottom: 0.0 } }) { mut v => caps1(mut v, e, "name", card_name.clone(), name_pt, ui.FACE_BOLD, rgb(mix_u32(ASH, BONE, ui.clamp01(kk * 1.35))), 0.1) }
+                    caps1(mut v, e, "words", stem_words(sc, i), if compact { 8.6 } else { 9.6 }, ui.FACE_SEMIBOLD, rgb(mix_u32(ASH_DIM, mix_u32(ASH, hex, 0.35), ui.clamp01(kk * 1.2))))
+                }
             }
-        } else {
-            native.show(mut v, "stem", synth.View.Stem { instrument: i.to_i64(), color: s.slot_hex(i) }, .Fill, .Fill, 0.0, { ev => .Some(.Heard(ev)) }, true)
         }
     }
 }

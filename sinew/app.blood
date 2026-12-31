@@ -144,6 +144,14 @@ pub enum Msg {
     LocalTick
     /// The playhead moves on between two words of the player, which come only twice a second.
     PlayTick
+    /// A finger, wheel or key on the song view's roll.
+    RollInput(PointerInput)
+    /// Two fingers on the song view's roll: zoom around their middle.
+    RollPanned(ui.PanEvent)
+    /// A finger on the take wave's handles in the New instrument panel.
+    WaveInput(PointerInput)
+    /// What the sound plugin answered, in a build on the local synth (a tile's light while it plays).
+    LocalSound(sound.Event)
     /// What the player plugin answered, in a build on the local synth.
     LocalPlayer(player.Event)
     /// What the files plugin answered, in a build on the local synth.
@@ -238,6 +246,9 @@ pub struct App {
     pub roll_inst: u64 = 0u64
     /// What the last song-view edit did, for the notice under the roll.
     roll_said: str = ""
+    /// The song view's and the wave view's kept state (roll.blood, wave_view.blood).
+    pub roll: RollState = RollState {}
+    pub capwave: WaveState = WaveState {}
     /// The Add instrument window is open, and an add is on its way to the score text.
     pub add_open: bool = false
     add_pending: bool = false
@@ -299,6 +310,8 @@ pub struct App {
     loc_again: bool = false
     /// Panel controls moved on the local synth, by instrument, until another score is loaded.
     loc_ctl: Vec<LocCtl> = []
+    /// The smoothed live picture (live.blood): levels, waves, bands and lights from the synth's frames.
+    pub live: LiveState = LiveState {}
     /// Files on the Mac synth: a name being saved, a sound asset being read for it, an opened score's name and
     /// copy being read, and the sounds pack being gathered file by file.
     loc_save: str = ""
@@ -313,6 +326,7 @@ pub struct App {
 
 impl ui.App<Msg> for App {
     fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn paint(s: Self, mut g: ui.canvas.Ctx, p: ui.Painted) -> bool { s.paint_live(mut g, p) }
     fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) { s.update(msg, mut cmds) }
     fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
     /// The phone's answers, on a device and in tests.
@@ -646,6 +660,7 @@ pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
     if synth.heard(mut r) is .Some(e) { return .Some(.Heard(e)) }
     if files.heard(mut r) is .Some(e) { return .Some(.LocalFiles(e)) }
     if player.heard(mut r) is .Some(e) { return .Some(.LocalPlayer(e)) }
+    if sound.heard(mut r) is .Some(e) { return .Some(.LocalSound(e)) }
     .None
 }
 
@@ -681,8 +696,6 @@ pub fn App.boot(mut s: App, mut cmds: ui.Cmds<Msg>) {
     s.resume_panel = -1
     s.resume_editor = false
     s.resume_loop = -1
-    // The look first: every colour, hairline and type face the canvases draw with comes from look.blood.
-    let _ = native.send(mut cmds, synth.Call.Look { palette: palette() })
     let _ = native.send(mut cmds, synth.Call.LoadSounds)
     send_load(mut cmds, s.score.clone())
 }
@@ -705,6 +718,7 @@ pub fn App.turn_solo(mut s: App, i: u64, mut cmds: ui.Cmds<Msg>) {
 
 /// Play becomes pause and pause becomes play. Asked for before the score is ready, it is remembered until it is.
 pub fn App.toggle_play(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    s.live.pos_gen += 1u64
     if s.local { s.local_toggle_play(mut cmds); return }
     if s.status != "ready" {
         s.want_play = !s.want_play
@@ -734,6 +748,7 @@ pub fn App.seek_to(mut s: App, at: f64, mut cmds: ui.Cmds<Msg>) {
         }
     }
     s.pos = p
+    s.live.pos_gen += 1u64
     if s.local { s.local_seek(mut cmds) } else { let _ = native.send(mut cmds, synth.Call.Seek { at: p }) }
 }
 
@@ -801,6 +816,7 @@ pub fn App.open_editor(mut s: App) {
     s.editor_open = true
     s.editor_view = 0u8
     s.roll_said = ""
+    s.roll = RollState {}
     // The song view opens on the scene under the playhead and the first instrument that sounds there.
     s.roll_scene = s.scene_index()
     s.roll_inst = 0u64
@@ -919,6 +935,7 @@ pub fn App.heard_from(mut s: App, e: synth.Event, mut cmds: ui.Cmds<Msg>) {
                 if rplay {
                     let at = std.num.min<f64>(std.num.max<f64>(rpos, 0.0), seconds)
                     s.pos = at
+                    s.live.pos_gen += 1u64
                     s.playing = true
                     s.notice = if s.pending_notice != "" { s.pending_notice.clone() } else { s.notice.clone() }
                     let _ = native.send(mut cmds, synth.Call.Play { from: at })
@@ -935,11 +952,15 @@ pub fn App.heard_from(mut s: App, e: synth.Event, mut cmds: ui.Cmds<Msg>) {
                 s.toggle_play(mut cmds)
             }
         }
-        .At { seconds } => if s.playing { s.pos = seconds }
+        .Live { data } => {
+            // One frame of the analysers: smoothed into the live state in live.blood. Unseen unless it wakes
+            // the painters or changes the sounding count, so playing paints without redrawing the page.
+            let wake = s.live_take(data.view_of(), cmds.now())
+            if !wake { cmds.unseen() }
+        }
+        .At { seconds } => if s.playing { s.pos = seconds; s.live.pos_gen += 1u64; s.live.pos_at = cmds.now() }
         .Ended => { s.playing = false }
         .Exported { name } => { s.notice = "Saved $name" }
-        .Picked { instrument } => s.open_panel(instrument)
-        .Scrubbed { seconds } => s.seek_to(seconds, mut cmds)
         .Sounds { json, source, pack } => {
             // Only a pack that can be read is remembered by the browser.
             if s.hear_sounds(json, source, pack) && pack { let _ = native.send(mut cmds, synth.Call.KeepPack) }
@@ -951,10 +972,9 @@ pub fn App.heard_from(mut s: App, e: synth.Event, mut cmds: ui.Cmds<Msg>) {
             else if name == "redo" || name == "meta+shift+z" || name == "meta+y" { s.redo(mut cmds) }
             else if name == "undo" || name == "meta+z" { s.undo(mut cmds) }
         }
-        .RollEdit { kind, index, beat, beats, midi, velocity } => s.roll_edit(kind.clone(), index, beat, beats, midi, velocity, mut cmds)
-        .RollMany { kind, data } => s.roll_many(kind.clone(), data.clone(), mut cmds)
         .Reading => { s.cap_busy = "reading" }
-        .Take { name, seconds } => {
+        .Take { name, seconds, peaks } => {
+            s.capwave.peaks = peaks.clone()
             s.cap_take = name.clone()
             s.cap_secs = seconds
             s.cap_start = 0.0
@@ -971,13 +991,6 @@ pub fn App.heard_from(mut s: App, e: synth.Event, mut cmds: ui.Cmds<Msg>) {
                 s.cap_name = base.replace("_", " ")
             }
         }
-        .WaveRange { start, end } => {
-            s.cap_start = std.num.clamp<f64>(start, 0.0, std.num.max<f64>(0.0, s.cap_secs))
-            s.cap_end = std.num.clamp<f64>(end, s.cap_start, std.num.max<f64>(0.0, s.cap_secs))
-            // A different cut is a different sound: learn it again.
-            if s.cap_learned { s.cap_learned = false; s.cap_summary = ""; s.cap_sure = -1.0 }
-            s.cap_busy = ""
-        }
         .Learned { sure, body, .. } => {
             s.cap_summary = learned_summary(body.clone(), sure)
             s.cap_body = body.clone()
@@ -986,7 +999,6 @@ pub fn App.heard_from(mut s: App, e: synth.Event, mut cmds: ui.Cmds<Msg>) {
             s.cap_learned = true
             s.cap_busy = ""
         }
-        .Played { name } => s.play_named_sound(name, mut cmds)
         .Opened { name, score } => s.heard_opened(name.clone(), score.clone(), mut cmds)
         .Failed(err) => {
             if err.code == "missing" && !s.local {
@@ -1256,29 +1268,6 @@ pub fn App.roll_play(mut s: App, midi: i64, velocity: f64, mut cmds: ui.Cmds<Msg
     let _ = native.send(mut cmds, synth.Call.Note { instrument: s.roll_inst.to_i64(), midi: midi.to_f64(), velocity, seconds: note_seconds(s.roll_inst), a: st.c0, b: st.c1, c: st.c2 })
 }
 
-/// The song view changed a note: the engine writes it into the score text (`edits.blood`).
-/// Each gesture is one step of undo. Kind "play" only sounds a note (a click on it); "add" adds it and sounds it.
-pub fn App.roll_edit(mut s: App, kind: str, index: i64, beat: f64, beats: f64, midi: i64, velocity: f64, mut cmds: ui.Cmds<Msg>) {
-    if !s.editor_open || s.meta.scenes.len() == 0u64 { return }
-    if kind == "play" { s.roll_play(midi, velocity, mut cmds); return }
-    s.run = 0u8
-    s.remember(0u8)
-    s.roll_said = if kind == "add" { "Note added" } else if kind == "delete" { "Note deleted" } else { "Note changed" }
-    s.write_roll(roll_change(kind, index, engine.edit.Played { beat, beats, midi: midi.to_f64(), velocity }), .Some(s.panel_controls()), mut cmds)
-    if kind == "add" { s.roll_play(midi, velocity, mut cmds) }
-}
-
-/// Several notes at once in the song view (a group moved, lengthened, made louder or quieter, deleted or pasted):
-/// one change, one step of undo.
-pub fn App.roll_many(mut s: App, kind: str, data: str, mut cmds: ui.Cmds<Msg>) {
-    if !s.editor_open || s.meta.scenes.len() == 0u64 { return }
-    s.run = 0u8
-    s.remember(0u8)
-    s.roll_said = if kind == "delete" { if s.editor_open { "" } else { "" } } else { "" }
-    s.roll_said = if kind == "delete" { "Notes deleted" } else if kind == "add" { "Notes pasted" } else { "Notes changed" }
-    s.write_roll(roll_changes(kind, data), .None, mut cmds)
-}
-
 /// The song view's edit (or an added instrument) came back as the whole new score text.
 pub fn App.heard_edited(mut s: App, text: str, mut cmds: ui.Cmds<Msg>) {
     if s.add_pending {
@@ -1363,9 +1352,13 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .OpenSettings => { s.settings_open = true; s.export_open = false }
         .CloseSettings => { s.settings_open = false }
         .ZoomWindow => cmds.fullscreen()
+        .RollInput(p) => s.roll_pointer(p, mut cmds)
+        .RollPanned(ev) => s.roll_panned(ev, mut cmds)
+        .WaveInput(p) => s.wave_pointer(p, mut cmds)
         .LocalTick => s.local_step(mut cmds)
         .PlayTick => s.play_tick(mut cmds)
         .LocalPlayer(ev) => s.local_player(ev, mut cmds)
+        .LocalSound(ev) => s.local_sound_ev(ev)
         .LocalFiles(ev) => s.local_files(ev, mut cmds)
         .PanelMute => if s.panel >= 0 { s.turn_mute(s.panel.to_u64(), mut cmds) }
         .PanelSolo => if s.panel >= 0 { s.turn_solo(s.panel.to_u64(), mut cmds) }

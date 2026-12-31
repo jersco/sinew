@@ -42,9 +42,9 @@ pub fn instrument_layer(s: App, mut v: ui.View<Msg>, e: vein.Env, w: f32, h: f32
                 panel_head(s, mut v, e, inst, col, wide, sc)
                 // The instrument's own strand, large, across the panel's top: playing a key makes it swing. (On a
                 // phone the panel has no room for it and the keys come straight under the name.)
-                if wide && !s.local {
+                if wide {
                     v.col("strand-box", ui.Box { w: .Fill, h: .Fixed(58.0), style: v.style(ui.Style { pad: ui.Insets.zero() }) }) { mut v =>
-                        native.show(mut v, "strand", synth.View.Strand { instrument: inst.to_i64(), color: hex6(hex) }, .Fill, .Fill, 0.0) { ev => .Some(.Heard(ev)) }
+                        v.painted(ui.Painted { painter: PAINT_STRAND, index: inst, tint: col, moving: 60 })
                     }
                 }
                 panel_keys(s, mut v, e, inst, col, hex, wide, pw)

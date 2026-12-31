@@ -41,31 +41,20 @@ pub fn App.write_part(mut s: App, score: str, scene: i64, inst: i64, mut cmds: u
     }
 }
 
+/// A roll note as the engine takes it.
+pub fn roll_played(n: RollNote) -> engine.edit.Played {
+    engine.edit.Played { beat: n.beat, beats: n.len, midi: n.midi.to_f64(), velocity: n.vel }
+}
+
+/// Several dragged notes set anew at once, as one typed change.
+pub fn roll_set_change(items: [RollItem]) -> engine.edit.Change {
+    let set: Vec<(i64, engine.edit.Played)> = []
+    for it in items { set.push((it.idx.to_i64(), roll_played(it.cur))) }
+    .Set(set)
+}
+
 /// One gesture of the song view as a change: "add", "delete", or else the note set anew.
 pub fn roll_change(kind: str, index: i64, note: engine.edit.Played) -> engine.edit.Change {
     if kind == "add" { .Add([note]) } else if kind == "delete" { .Delete([index]) } else { .Set([(index, note)]) }
 }
 
-/// A gesture on several notes: "set" has [[index, beat, beats, midi, velocity], ...], "delete" [index, ...] and "add"
-/// [[beat, beats, midi, velocity], ...].
-pub fn roll_changes(kind: str, data: str) -> engine.edit.Change {
-    let rows = match try engine.edit.read(data) { .Ok(v) => v, .Err(_) => engine.edit.list([]) }
-    if kind == "delete" {
-        let gone: Vec<i64> = []
-        for x in engine.edit.numbers(rows) { gone.push(x.to_i64()) }
-        return .Delete(gone)
-    }
-    let places: Vec<i64> = []
-    let notes: Vec<engine.edit.Played> = []
-    for row in engine.edit.items(.Some(rows)) {
-        let n = engine.edit.numbers(row)
-        let first: u64 = if kind == "add" { 0 } else { 1 }
-        if n.len() < first + 4u64 { continue }
-        places.push(n[0].to_i64())
-        notes.push(engine.edit.Played { beat: n[first], beats: n[first + 1u64], midi: n[first + 2u64], velocity: n[first + 3u64] })
-    }
-    if kind == "add" { return .Add(notes) }
-    let set: Vec<(i64, engine.edit.Played)> = []
-    for i in 0..notes.len() { set.push((places[i], notes[i])) }
-    .Set(set)
-}

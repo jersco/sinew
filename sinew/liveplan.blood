@@ -113,9 +113,13 @@ pub fn control_plan(score: str, scene: u64, inst: u64, k: u64, value: f64, rel: 
 pub fn App.send_live_control(mut s: App, inst: i64, k: i64, value: f64, mut cmds: ui.Cmds<Msg>) {
     if s.local || inst < 0 || inst >= COUNT.to_i64() || k < 0 || s.meta.scenes.len() == 0u64 { return }
     let looping = s.loop_scene >= 0 && s.loop_scene.to_u64() < s.meta.scenes.len()
-    let scene = if looping { s.loop_scene.to_u64() } else { scene_at(s.meta, s.pos) }
+    // The synth says where it is ten times a second; the time since counts too, or a change just past the start of
+    // a scene would go to the one before.
+    let since = cmds.now() - s.live.pos_at
+    let pos = if s.playing && !looping && since > 0.0 && since < 0.2 { s.pos + since } else { s.pos }
+    let scene = if looping { s.loop_scene.to_u64() } else { scene_at(s.meta, pos) }
     let start = s.meta.scenes[scene].start
-    let plan = control_plan(s.score.clone(), scene, inst.to_u64(), k.to_u64(), value, s.pos - start, looping, s.playing)
+    let plan = control_plan(s.score.clone(), scene, inst.to_u64(), k.to_u64(), value, pos - start, looping, s.playing)
     if plan != "" {
         let _ = native.send(mut cmds, synth.Call.Control { plan })
     }

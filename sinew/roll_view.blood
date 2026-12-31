@@ -1,0 +1,633 @@
+/// The song view: the piano roll drawn with Vein's canvas, taking its gestures itself. A click on empty grid adds
+/// a note, a drag moves, lengthens or sets velocity, Shift toggles and marquee-selects, the wheel scrolls and
+/// Cmd/Ctrl-wheel zooms, two fingers pinch, and Delete, the arrows and copy/paste work on the selection. Every
+/// gesture ends as one typed `engine.edit.Change` written by `write_roll` in edits.blood, one step of undo each.
+namespace sinew
+
+/// The beats in the scene the roll shows, and its beats per bar.
+pub fn App.roll_span(s: App) -> (f64, f64) {
+    let sc = if s.meta.scenes.len() > s.roll_scene { s.meta.scenes[s.roll_scene].clone() } else { SceneInfo {} }
+    (std.num.max<f64>(1.0, sc.bars * sc.beats_per_bar), std.num.max<f64>(1.0, sc.beats_per_bar))
+}
+
+/// The grid the roll snaps to, the same choice as recording's.
+pub fn App.roll_grid_now(s: App) -> f64 { if s.rec_grid == 1u8 { 0.5 } else if s.rec_grid == 2u8 { 0.25 } else { 0.0 } }
+
+/// The learned part's id when the roll shows one, else "".
+pub fn App.roll_cap_id(s: App, inst: u64) -> str {
+    if inst < COUNT { return "" }
+    let at = inst - COUNT
+    if at < s.meta.caps.len() { s.meta.caps[at].id.clone() } else { "" }
+}
+
+/// The roll's instrument, clamped like the pickers clamp it.
+pub fn App.roll_inst_now(s: App) -> u64 { std.num.min<u64>(s.roll_inst, COUNT + s.meta.caps.len() - 1u64) }
+
+/// The notes the roll shows, from the draft (the text the JSON view edits).
+pub fn App.roll_notes_now(s: App) -> Vec<RollNote> {
+    roll_notes_of(s.draft.clone(), s.roll_scene, s.roll_inst_now(), s.roll_cap_id(s.roll_inst_now()))
+}
+
+/// The other instruments' notes in the roll's scene, faint behind.
+pub fn App.roll_ghosts_now(s: App) -> Vec<RollNote> {
+    roll_ghosts_of(s.draft.clone(), s.roll_scene, s.roll_inst_now(), s.roll_cap_id(s.roll_inst_now()))
+}
+
+/// The zoom as shown: the whole scene when the scene, instrument or its length changed since it was set (or it was
+/// never set), else the kept span clamped inside the scene.
+pub fn App.roll_view_eff(s: App, beats: f64) -> (f64, f64) {
+    let key = "${s.roll_scene}/${s.roll_inst_now()}/$beats"
+    if s.roll.fit_key != key || !(s.roll.view_beats > 0.0) { return (0.0, beats) }
+    roll_clamp_view(beats, s.roll.view_start, s.roll.view_beats)
+}
+
+/// Fits the zoom to the scene when it changed, and forgets selection, drag and waiting edits with it.
+pub fn App.roll_fit(mut s: App, beats: f64) {
+    let key = "${s.roll_scene}/${s.roll_inst_now()}/$beats"
+    if s.roll.fit_key != key {
+        s.roll.fit_key = key
+        s.roll.view_beats = beats
+        s.roll.view_start = 0.0
+        s.roll.sel = []
+        s.roll.want = []
+        s.roll.over = []
+        s.roll.drag = .None
+        s.roll.marquee = .None
+    }
+}
+
+/// The notes as shown now (a drag over them, then edits waiting for their answer).
+pub fn App.roll_eff_now(s: App) -> Vec<RollNote> {
+    roll_effective(s.roll_notes_now(), s.roll.over.clone(), s.roll.drag.clone())
+}
+
+/// The selection as shown now.
+pub fn App.roll_sel_eff(s: App) -> Vec<u64> { roll_sel_now(s.roll_notes_now(), s.roll.sel.clone(), s.roll.want.clone()) }
+
+/// Whether two notes are the same note.
+pub fn roll_note_same(a: RollNote, b: RollNote) -> bool { a.beat == b.beat && a.len == b.len && a.midi == b.midi && a.vel == b.vel }
+
+// ---- gestures ------------------------------------------------------------------------------------
+
+/// One gesture on the roll, from `View.on_input`: pointer, wheel or key (see roll.blood's `PointerInput`).
+pub fn App.roll_pointer(mut s: App, p: PointerInput, mut cmds: ui.Cmds<Msg>) {
+    if !s.editor_open || s.meta.scenes.len() == 0u64 { return }
+    let (beats, _bpb) = s.roll_span()
+    s.roll_fit(beats)
+    let grid = s.roll_grid_now()
+    if p.kind == PI_KEY { s.roll_key(p, beats, grid, mut cmds); return }
+    if p.kind == PI_WHEEL { s.roll_wheel(p, beats); return }
+    let (vs, vb) = roll_clamp_view(beats, s.roll.view_start, s.roll.view_beats)
+    let l = roll_layout(p.rect_w, p.rect_h, s.roll_notes_now(), vb)
+    if p.kind == PI_CANCEL {
+        s.roll.drag = .None
+        s.roll.marquee = .None
+        s.roll.pinch_on = false
+        return
+    }
+    if p.kind == PI_DOWN {
+        if !(p.x >= l.pad_l && p.x <= l.pad_l + l.gw && p.y >= l.pad_t && p.y <= l.pad_t + l.gh) { return }
+        let eff = s.roll_eff_now()
+        let hit = roll_hit(l, vs, eff.view_of(), p.x, p.y)
+        if hit is .Some((idx, mode)) {
+            let sel = s.roll_sel_eff()
+            if p.shift {
+                let next: Vec<u64> = []
+                if sel.contains(idx) {
+                    for i in sel { if i != idx { next.push(i) } }
+                } else {
+                    for i in sel { next.push(i) }
+                    next.push(idx)
+                    next.sort()
+                }
+                s.roll.sel = next
+                s.roll.want = []
+                return
+            }
+            if !sel.contains(idx) { s.roll.sel = [idx]; s.roll.want = [] }
+            let order: Vec<u64> = [idx]
+            for i in s.roll_sel_eff() { if i != idx { order.push(i) } }
+            let items: Vec<RollItem> = []
+            for i in order {
+                if i < eff.len() { items.push(RollItem { idx: i, orig: eff[i], cur: eff[i] }) }
+            }
+            if items.len() > 0u64 {
+                let first = items[0].orig
+                s.roll.drag = .Some(RollDrag { mode: if mode is .Resize { 1u8 } else if mode is .Vel { 2u8 } else { 0u8 }, sx: p.x, sy: p.y, items })
+                s.roll_play(first.midi, first.vel, mut cmds)
+            }
+            return
+        }
+        s.roll.marquee = .Some(RollMarquee { sx: p.x, sy: p.y, x: p.x, y: p.y, moved: false, additive: p.shift, base: s.roll_sel_eff(), hit: [] })
+        return
+    }
+    if p.kind == PI_MOVE {
+        if s.roll.marquee is .Some(mq) {
+            let mq = mq.clone()
+            let moved = mq.moved || (p.x - mq.sx).abs() > 3.0 || (p.y - mq.sy).abs() > 3.0
+            let hit = if moved { roll_marquee_hit(l, vs, s.roll_eff_now().view_of(), mq.sx, mq.sy, p.x, p.y) } else { mq.hit.clone() }
+            s.roll.marquee = .Some(RollMarquee { x: p.x, y: p.y, moved, hit, ..mq })
+            return
+        }
+        if s.roll.drag is .Some(d) {
+            let d = d.clone()
+            let mode = if d.mode == 1u8 { RollMode.Resize } else if d.mode == 2u8 { RollMode.Vel } else { RollMode.Move }
+            let items = roll_drag_items(l, beats, grid, mode, d.items.view_of(), p.x - d.sx, p.y - d.sy)
+            s.roll.drag = .Some(RollDrag { items, ..d })
+        }
+        return
+    }
+    if p.kind == PI_UP {
+        if s.roll.marquee is .Some(mq) {
+            let mq = mq.clone()
+            s.roll.marquee = .None
+            if !mq.moved {
+                if mq.sx >= l.pad_l && mq.sx <= l.pad_l + l.gw && mq.sy >= l.pad_t && mq.sy <= l.pad_t + l.gh {
+                    let note = roll_add_at(l, vs, beats, grid, mq.sx, mq.sy)
+                    s.run = 0u8
+                    s.remember(0u8)
+                    s.roll_said = "Note added"
+                    s.roll.over = []
+                    s.roll.sel = []
+                    s.roll.want = [note]
+                    s.write_roll(.Add([roll_played(note)]), .Some(s.panel_controls()), mut cmds)
+                    s.roll_play(note.midi, note.vel, mut cmds)
+                }
+            } else if mq.additive {
+                let next: Vec<u64> = []
+                for i in mq.base { if !next.contains(i) { next.push(i) } }
+                for i in mq.hit { if !next.contains(i) { next.push(i) } }
+                next.sort()
+                s.roll.sel = next
+                s.roll.want = []
+            } else {
+                s.roll.sel = mq.hit.clone()
+                s.roll.want = []
+            }
+            return
+        }
+        if s.roll.drag is .Some(d) {
+            let d = d.clone()
+            s.roll.drag = .None
+            let changed = false
+            for it in d.items { if !roll_note_same(it.orig, it.cur) { changed = true } }
+            if !changed { return }
+            s.run = 0u8
+            s.remember(0u8)
+            for it in d.items {
+                let kept: Vec<(u64, RollNote)> = []
+                for (at, n) in s.roll.over.clone() { if at != it.idx { kept.push((at, n)) } }
+                kept.push((it.idx, it.cur))
+                s.roll.over = kept
+            }
+            s.roll.want = []
+            for it in d.items { s.roll.want.push(it.cur) }
+            if d.items.len() == 1u64 {
+                s.roll_said = "Note changed"
+                s.write_roll(roll_change("set", d.items[0].idx.to_i64(), roll_played(d.items[0].cur)), .Some(s.panel_controls()), mut cmds)
+            } else {
+                s.roll_said = "Notes changed"
+                s.write_roll(roll_set_change(d.items.view_of()), .None, mut cmds)
+            }
+            if d.mode == 0u8 { s.roll_play(d.items[0].cur.midi, d.items[0].cur.vel, mut cmds) }
+        }
+    }
+}
+
+/// The wheel on the roll: plain scrolls through time, Cmd/Ctrl zooms around the pointer keeping its beat in place.
+pub fn App.roll_wheel(mut s: App, p: PointerInput, beats: f64) {
+    let (vs, vb) = roll_clamp_view(beats, s.roll.view_start, s.roll.view_beats)
+    let l = roll_layout(p.rect_w, p.rect_h, s.roll_notes_now(), vb)
+    if p.cmd || p.ctrl {
+        let cx = std.num.clamp<f32>(p.x - l.pad_l, 0.0, l.gw)
+        let beat = vs + cx.to_f64() / l.pxb.to_f64()
+        let f = std.f64.exp(-p.wheel_dy.to_f64() * 0.0022)
+        let nvb = std.num.clamp<f64>(vb / f, roll_min_view(beats), beats)
+        let pxb = l.gw.to_f64() / nvb
+        let (nvs, _) = roll_clamp_view(beats, beat - cx.to_f64() / pxb, nvb)
+        s.roll.view_beats = nvb
+        s.roll.view_start = nvs
+        return
+    }
+    let shift = if p.wheel_dx.abs() > p.wheel_dy.abs() { p.wheel_dx } else { p.wheel_dy }
+    let (nvs, _) = roll_clamp_view(beats, vs + shift.to_f64() * 2.2 / l.pxb.to_f64(), vb)
+    s.roll.view_start = nvs
+}
+
+/// Two fingers on the roll: zoom around their middle, keeping the beat that was under it there; a drag or marquee
+/// in progress is let go.
+pub fn App.roll_panned(mut s: App, ev: ui.PanEvent, mut _cmds: ui.Cmds<Msg>) {
+    if !s.editor_open || s.meta.scenes.len() == 0u64 { return }
+    let (beats, _bpb) = s.roll_span()
+    s.roll_fit(beats)
+    let (_vs, vb) = roll_clamp_view(beats, s.roll.view_start, s.roll.view_beats)
+    let rel_x = ev.x - ev.rect.x
+    let l = roll_layout(ev.rect.w, ev.rect.h, s.roll_notes_now(), vb)
+    match ev.kind {
+        .Start => {
+            s.roll.drag = .None
+            s.roll.marquee = .None
+            s.roll.pinch_on = true
+            s.roll.pinch_vb = vb
+            s.roll.pinch_beat = roll_beat_at(l, roll_clamp_view(beats, s.roll.view_start, vb).0, rel_x)
+        },
+        .Move => {
+            if !s.roll.pinch_on || !(ev.scale > 0.0) { return }
+            let nvb = std.num.clamp<f64>(s.roll.pinch_vb / ev.scale.to_f64(), roll_min_view(beats), beats)
+            let pxb = l.gw.to_f64() / nvb
+            let (nvs, _) = roll_clamp_view(beats, s.roll.pinch_beat - (rel_x.to_f64() - l.pad_l.to_f64()) / pxb, nvb)
+            s.roll.view_beats = nvb
+            s.roll.view_start = nvs
+        },
+        _ => { s.roll.pinch_on = false }
+    }
+}
+
+/// Keys on the roll while it holds the keyboard: chords to the app (undo, redo, close, play), copy and paste, and
+/// Delete and the arrows on the selection, each edit one typed change and one step of undo.
+pub fn App.roll_key(mut s: App, p: PointerInput, beats: f64, grid: f64, mut cmds: ui.Cmds<Msg>) {
+    if p.cmd || p.ctrl {
+        if p.opt { return }
+        let ch = if p.key >= KEY_CHAR { p.key - KEY_CHAR } else { 0u32 }
+        if ch == 122u32 || (ch == 121u32 && !p.shift) {
+            if ch == 122u32 && !p.shift { s.undo(mut cmds) } else { s.redo(mut cmds) }
+            return
+        }
+        if ch == 99u32 {
+            let eff = s.roll_eff_now()
+            let sel = s.roll_sel_eff()
+            if sel.len() == 0u64 { return }
+            let clip: Vec<RollClipNote> = []
+            let min_b = f64_max_a(eff, sel)
+            let max_end = f64_max_end(eff, sel)
+            for i in sel {
+                let n = eff[i]
+                clip.push(RollClipNote { db: n.beat - min_b, len: n.len, midi: n.midi, vel: n.vel })
+            }
+            s.roll.clip = clip
+            s.roll.paste_next = max_end + if grid > 0.0 { grid } else { 0.25 }
+            return
+        }
+        if ch == 118u32 {
+            if s.roll.clip.len() == 0u64 { return }
+            let step = roll_snap_step(grid)
+            let span = f64_max_span(s.roll.clip.clone())
+            let anchor = std.num.clamp<f64>(((s.roll.paste_next / step) + 0.5).floor() * step, 0.0, std.num.max<f64>(0.0, beats - 0.25))
+            let placed: Vec<RollNote> = []
+            for c in s.roll.clip.clone() {
+                let b = roll_round6(anchor + c.db)
+                if b >= 0.0 && b < beats { placed.push(RollNote { beat: b, len: c.len, midi: c.midi, vel: c.vel }) }
+            }
+            if placed.len() == 0u64 { return }
+            let notes: Vec<engine.edit.Played> = []
+            for n in placed.clone() { notes.push(roll_played(n)) }
+            s.run = 0u8
+            s.remember(0u8)
+            s.roll_said = "Notes pasted"
+            s.roll.over = []
+            s.roll.want = placed
+            s.roll.paste_next = anchor + span
+            s.write_roll(.Add(notes), .None, mut cmds)
+            return
+        }
+        return
+    }
+    if p.key == KEY_ESCAPE { s.update(Msg.EditorClose, mut cmds); return }
+    if p.key == KEY_SPACE { s.toggle_play(mut cmds); return }
+    let eff = s.roll_eff_now()
+    let sel = s.roll_sel_eff()
+    if sel.len() == 0u64 { return }
+    if p.key == KEY_DELETE || p.key == KEY_BACK {
+        let gone: Vec<i64> = []
+        for i in sel.clone() { gone.push(i.to_i64()) }
+        s.run = 0u8
+        s.remember(0u8)
+        s.roll_said = "Notes deleted"
+        s.roll.sel = []
+        s.roll.want = []
+        s.roll.over = []
+        s.write_roll(.Delete(gone), .None, mut cmds)
+        return
+    }
+    let is_arrow = p.key == KEY_LEFT || p.key == KEY_RIGHT || p.key == KEY_UP || p.key == KEY_DOWN
+    if !is_arrow { return }
+    let shift_len = p.shift && (p.key == KEY_LEFT || p.key == KEY_RIGHT)
+    let items: Vec<RollItem> = []
+    let first_new: Option<RollNote> = .None
+    for i in sel.clone() {
+        if i >= eff.len() { continue }
+        let orig = eff[i]
+        let moved = roll_key_note(beats, grid, orig, p.key, p.shift) ?? orig
+        if shift_len && moved.len == orig.len { continue }
+        let it = RollItem { idx: i, orig, cur: moved }
+        if first_new is .None { first_new = .Some(moved) }
+        items.push(it)
+    }
+    if items.len() == 0u64 { return }
+    s.run = 0u8
+    s.remember(0u8)
+    for it in items.clone() {
+        let kept: Vec<(u64, RollNote)> = []
+        for (at, n) in s.roll.over.clone() { if at != it.idx { kept.push((at, n)) } }
+        kept.push((it.idx, it.cur))
+        s.roll.over = kept
+    }
+    s.roll.want = []
+    for it in items.clone() { s.roll.want.push(it.cur) }
+    if items.len() == 1u64 {
+        s.roll_said = "Note changed"
+        s.write_roll(roll_change("set", items[0].idx.to_i64(), roll_played(items[0].cur)), .Some(s.panel_controls()), mut cmds)
+    } else {
+        s.roll_said = "Notes changed"
+        s.write_roll(roll_set_change(items.view_of()), .None, mut cmds)
+    }
+    if roll_key_pitches(p.key) {
+        if first_new is .Some(n) { s.roll_play(n.midi, n.vel, mut cmds) }
+    }
+}
+
+priv fn f64_max_a(eff: [RollNote], sel: [u64]) -> f64 {
+    let out = if eff.len() > 0u64 { eff[0].beat } else { 0.0 }
+    for i in sel { if i < eff.len() && eff[i].beat < out { out = eff[i].beat } }
+    out
+}
+
+priv fn f64_max_end(eff: [RollNote], sel: [u64]) -> f64 {
+    let out = 0.0
+    for i in sel { if i < eff.len() && eff[i].beat + eff[i].len > out { out = eff[i].beat + eff[i].len } }
+    out
+}
+
+priv fn f64_max_span(clip: [RollClipNote]) -> f64 {
+    let out = 0.25
+    for c in clip { if c.db + c.len > out { out = c.db + c.len } }
+    out
+}
+
+// ---- drawing -----------------------------------------------------------------------------------
+
+/// A line of `width` points in `ink`.
+priv fn roll_line(mut g: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, ink: ui.Color) {
+    g.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), ui.canvas.StrokeStyle { width, ink })
+}
+
+/// A filled rectangle as a path.
+pub fn roll_rect(mut g: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, ink: ui.Color) {
+    if w <= 0.0 || h <= 0.0 { return }
+    let p = ui.canvas.Path.at(x, y).line(x + w, y).line(x + w, y + h).line(x, y + h)
+    g.fill(p, ink)
+}
+
+/// A rectangle's outline.
+priv fn roll_frame(mut g: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, width: f32, ink: ui.Color) {
+    roll_line(mut g, x, y, x + w, y, width, ink)
+    roll_line(mut g, x + w, y, x + w, y + h, width, ink)
+    roll_line(mut g, x + w, y + h, x, y + h, width, ink)
+    roll_line(mut g, x, y + h, x, y, width, ink)
+}
+
+/// Two decimals with a trailing part, as the canvas wrote beats ("2.50").
+priv fn fmt_beat2(x: f64) -> str {
+    let n = (x * 100.0 + 0.5).floor().to_i64()
+    let sign = if n < 0 { "-" } else { "" }
+    let a = if n < 0 { -n } else { n }
+    "$sign${a / 100i64}.${two((a % 100i64).to_u64())}"
+}
+
+/// One decimal, as the canvas wrote the visible span ("1.0–5.0").
+priv fn fmt_beat1(x: f64) -> str {
+    let n = (x * 10.0 + 0.5).floor().to_i64()
+    let sign = if n < 0 { "-" } else { "" }
+    let a = if n < 0 { -n } else { n }
+    "$sign${a / 10i64}.${a % 10i64}"
+}
+
+/// The grid layer: pitch rows and key strip, the vertical bar and beat lines, and the hairline round the grid.
+priv fn roll_draw_grid(mut g: ui.canvas.Ctx, l: RollLayout, view_start: f64, beats: f64, bpb: f64, grid: f64) {
+    for r in 0..l.rows {
+        let m = l.hi - r.to_i64()
+        let pc = (((m % 12i64) + 12i64) % 12i64).to_u64()
+        let y = l.pad_t + r.to_f32() * l.row_h
+        let black = roll_is_black(pc)
+        let tint = if black { rgb(0x000000u32, 0.36) } else if pc == 0u64 { rgb(0xFFFFFFu32, 0.04) } else { rgb(0xFFFFFFu32, 0.014) }
+        roll_line(mut g, l.pad_l, y + l.row_h * 0.5, l.pad_l + l.gw, y + l.row_h * 0.5, l.row_h, tint)
+        let key_ink = if black { rgb(mix_u32(LEAD, 0x000000u32, 0.4), 0.9) } else { rgb(mix_u32(LEAD_HI, BONE, 0.32), 0.45) }
+        roll_line(mut g, 2.0, y + l.row_h * 0.5, l.pad_l - 5.0, y + l.row_h * 0.5, std.num.max<f32>(1.0, l.row_h - 0.8), key_ink)
+    }
+    let total = std.num.max<f64>(1.0, beats)
+    let bar = std.num.max<f64>(1.0, bpb)
+    let view_beats = roll_beat_at(l, view_start, l.pad_l + l.gw) - view_start
+    let b_end = std.num.min<f64>(total, view_start + (l.gw.to_f64() / l.pxb.to_f64()))
+    let _ = view_beats
+    let step = if grid > 0.0 { grid } else { 0.25 }
+    while step * l.pxb.to_f64() < 5.0 && step < 1.0 { step *= 2.0 }
+    if step < 0.25 { step = 0.25 }
+    let b = (view_start / step).floor() * step
+    let guard = 0u64
+    while b <= b_end + 0.000001 && guard < 2000u64 {
+        guard += 1u64
+        if b >= -0.000001 {
+            let ratio = b / bar
+            let is_bar = (ratio - ratio.round()).abs() < 0.000001
+            let is_beat = (b - b.round()).abs() < 0.000001
+            let x = (roll_x_of(l, view_start, b)).round() + 0.5
+            let ink = if is_bar { rgb(mix_u32(LEAD_HI, BONE, 0.22), 0.9) } else if is_beat { rgb(LEAD_HI, 0.5) } else { rgb(LEAD, 0.3) }
+            roll_line(mut g, x, l.pad_t, x, l.pad_t + l.gh, 1.0, ink)
+        }
+        b += step
+    }
+    roll_frame(mut g, l.pad_l + 0.5, l.pad_t + 0.5, l.gw - 1.0, l.gh - 1.0, 1.0, rgb(LEAD_HI, 0.9))
+}
+
+/// One note as a thick stroke (its height, clamped to the grid), with its velocity track at its foot.
+priv fn roll_draw_note(mut g: ui.canvas.Ctx, l: RollLayout, view_start: f64, n: RollNote, hue: u32, selected: bool, panel_deep: u32) {
+    let x0 = roll_x_of(l, view_start, n.beat)
+    let x1_raw = roll_x_of(l, view_start, n.beat + n.len)
+    let w = std.num.max<f32>(4.0, x1_raw - x0)
+    let x1 = x0 + w
+    let y = roll_y_of(l, n.midi)
+    let h = std.num.max<f32>(3.0, l.row_h - 1.0)
+    let lo_x = std.num.max<f32>(x0, l.pad_l)
+    let hi_x = std.num.min<f32>(x1, l.pad_l + l.gw)
+    if hi_x <= lo_x { return }
+    let ink = if selected { rgb(mix_u32(hue, BONE, 0.5), 0.98) } else { rgb(mix_u32(hue, 0xFFFFFFu32, 0.08), std.num.min<f32>(1.0, (0.42 + 0.56 * n.vel).to_f32())) }
+    roll_line(mut g, lo_x, y + h * 0.5, hi_x, y + h * 0.5, h, ink)
+    if h >= 6.0 {
+        let vy = y + h - 2.4
+        let vw = std.num.max<f32>(0.0, w - 4.0)
+        let vx0 = std.num.max<f32>(x0 + 2.0, l.pad_l)
+        let vx1 = std.num.min<f32>(x0 + 2.0 + vw, l.pad_l + l.gw)
+        if vx1 > vx0 {
+            roll_line(mut g, vx0, vy, vx1, vy, 1.6, rgb(panel_deep, 0.6))
+            let fill_end = std.num.min<f32>(vx0 + vw * ui.clamp01(n.vel.to_f32()), vx1)
+            if fill_end > vx0 { roll_line(mut g, vx0, vy, fill_end, vy, 1.6, rgb(if selected { RED } else { BONE }, 0.8)) }
+        }
+    }
+}
+
+/// The song view proper: the roll box with its layers (grid, ghosts, notes in sheets, the overlay of selection,
+/// marquee and playhead) and its words over them. The box takes the pointer and the keyboard itself.
+@inline
+pub fn roll_view(s: App, mut v: ui.View<Msg>, e: vein.Env, wide: bool, dh: f32, dw: f32) {
+    let inst = s.roll_inst_now()
+    let (beats, bpb) = s.roll_span()
+    let grid = s.roll_grid_now()
+    let hue = hex_u32(s.slot_hex(inst))
+    let notes = s.roll_notes_now()
+    let ghosts = s.roll_ghosts_now()
+    let (vs, vb) = s.roll_view_eff(beats)
+    let eff = roll_effective(notes.view_of(), s.roll.over.clone(), s.roll.drag.clone())
+    let sel = s.roll_sel_eff()
+    let rh = std.num.max<f32>(if wide { 220.0 } else { 170.0 }, dh - if wide { 276.0 } else { 306.0 })
+    v.col("rollbox", ui.Box { w: .Fill, h: .Fixed(rh), style: v.style(ui.Style { bg: .Some(rgb(PANEL_DEEP)), pad: ui.Insets.zero(), border_w: HAIR, border: .Some(rgb(LEAD_HI)), transition: .Snap }) }) { mut v =>
+        let size = ui.Size { w: dw - (if wide { 44.0 } else { 24.0 }), h: rh }
+        let l = roll_layout(size.w, size.h, notes.view_of(), vb)
+        v.stack("roll-stack", ui.Box { w: .Fill, h: .Fixed(rh) }) { mut v =>
+            v.canvas_static("grid", size) { mut g => roll_draw_grid(mut g, l, vs, beats, bpb, grid) }
+            if ghosts.len() > 0u64 {
+                v.canvas_static("ghosts", size) { mut g =>
+                    for gh in ghosts.clone() {
+                        if gh.beat + gh.len < vs || gh.beat > vs + vb { continue }
+                        let x0 = std.num.max<f32>(roll_x_of(l, vs, gh.beat), l.pad_l)
+                        let x1 = std.num.min<f32>(roll_x_of(l, vs, gh.beat + gh.len), l.pad_l + l.gw)
+                        if x1 <= x0 { continue }
+                        let y = roll_y_of(l, gh.midi) + std.num.max<f32>(1.0, l.row_h * 0.28) + std.num.max<f32>(1.5, l.row_h * 0.44) * 0.5
+                        roll_line(mut g, x0, y, x1, y, std.num.max<f32>(1.5, l.row_h * 0.44), rgb(mix_u32(ASH, PANEL_DEEP, 0.45), 0.22))
+                    }
+                }
+            }
+            let sheets = (eff.len() + 59u64) / 60u64
+            for k in 0..sheets {
+                v.canvas_static("notes$k", size) { mut g =>
+                    let to = std.num.min<u64>(eff.len(), (k + 1u64) * 60u64)
+                    for i in k * 60u64..to {
+                        let n = eff[i]
+                        if n.beat + n.len < vs - 0.1 || n.beat > vs + vb + 0.1 { continue }
+                        roll_draw_note(mut g, l, vs, n, hue, sel.contains(i), PANEL_DEEP)
+                    }
+                }
+            }
+            v.col("overlay", ui.Box { w: .Fill, h: .Fill }) { mut v => v.painted(ui.Painted { painter: PAINT_ROLL, index: s.live.pos_gen, moving: 60 }) }
+            // The key strip's C labels.
+            v.col("keys", ui.Box { w: .Fixed(l.pad_l), h: .Fill, pad: ui.Insets { left: 0.0, top: l.pad_t, right: 0.0, bottom: 0.0 } }) { mut v =>
+                for r in 0..l.rows {
+                    let m = l.hi - r.to_i64()
+                    let pc = (((m % 12i64) + 12i64) % 12i64).to_u64()
+                    if pc == 0u64 && l.row_h >= 5.5 {
+                        v.col("k$r", ui.Box { w: .Fill, h: .Fixed(l.row_h), align: .End, justify: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 7.0, bottom: 0.0 } }) { mut v =>
+                            v.decorative()
+                            code1(mut v, e, "n", "C${m / 12i64 - 1i64}", std.num.min<f32>(9.0, l.row_h + 2.5), ui.FACE_SEMIBOLD, rgb(BONE, 0.8))
+                        }
+                    } else {
+                        v.spacer("k$r", .Fill, .Fixed(l.row_h))
+                    }
+                }
+            }
+            // Bar numbers along the top of the grid.
+            v.col("bars", ui.Box { w: .Fill, h: .Fixed(l.pad_t), pad: ui.Insets { left: l.pad_l, top: 3.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.decorative()
+                v.row("barrow", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    let cur: f32 = 0.0
+                    let b = (vs / bpb).floor() * bpb
+                    let guard = 0u64
+                    while b < beats - 0.000001 && b <= vs + vb + 0.000001 && guard < 400u64 {
+                        guard += 1u64
+                        if b >= 0.0 {
+                            let x = roll_x_of(l, vs, b) - l.pad_l
+                            if x > cur { v.spacer("g$guard", .Fixed(x - cur), .Fixed(1.0)) }
+                            code1(mut v, e, "bar$guard", "BAR ${(b / bpb).round().to_i64() + 1i64}", 8.5, ui.FACE_SEMIBOLD, rgb(ASH, 0.95))
+                            cur = x + 34.0
+                        }
+                        b += bpb
+                    }
+                }
+            }
+            // What a drag is doing, or which beats are on screen when zoomed, at the top right.
+            let readout: Option<(str, bool)> = if s.roll.drag is .Some(d) && d.items.len() > 0u64 {
+                let n = d.items[0].cur
+                let head = if d.items.len() > 1u64 { "${d.items.len()} NOTES · " } else { "" }
+                if d.mode == 2u8 { .Some(("${head}VELOCITY ${((n.vel * 100.0) + 0.5).floor().to_i64()}%", true)) }
+                else if d.mode == 1u8 { .Some(("${head}LENGTH ${fmt_beat2(n.len)}", true)) }
+                else { .Some(("${head}${roll_pitch_name(n.midi)} · BEAT ${fmt_beat2(n.beat + 1.0)}", true)) }
+            } else if beats > vb + 0.01 {
+                .Some(("BEATS ${fmt_beat1(vs + 1.0)}–${fmt_beat1(std.num.min<f64>(beats, vs + vb) + 1.0)}", false))
+            } else { .None }
+            if readout is .Some((txt, hot)) {
+                v.row("readout", ui.Box { w: .Fill, h: .Fixed(l.pad_t), justify: .End, align: .Start, pad: ui.Insets { left: 0.0, top: 4.0, right: size.w - (l.pad_l + l.gw) + 6.0, bottom: 0.0 } }) { mut v =>
+                    v.decorative()
+                    code1(mut v, e, "txt", txt.clone(), 9.0, ui.FACE_SEMIBOLD, rgb(if hot { RED } else { ASH }, 0.95))
+                }
+            }
+            // Pitch names inside notes big enough to hold them.
+            v.stack("nlabels", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                for i in 0..eff.len() {
+                    let n = eff[i]
+                    let w = (n.len * l.pxb.to_f64()).to_f32()
+                    let h = std.num.max<f32>(3.0, l.row_h - 1.0)
+                    if w > 26.0 && h >= 11.0 && n.beat + n.len >= vs && n.beat <= vs + vb {
+                        v.stack_at("nlab", i, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                            v.shift(roll_x_of(l, vs, n.beat) + 4.0, roll_y_of(l, n.midi) + h * 0.5 - std.num.min<f32>(9.0, h - 4.0) * 0.5)
+                            v.decorative()
+                            code1(mut v, e, "t", roll_pitch_name(n.midi), std.num.min<f32>(9.0, h - 4.0), ui.FACE_SEMIBOLD, rgb(PANEL_DEEP, 0.88))
+                        }
+                    }
+                }
+            }
+            if eff.len() == 0u64 {
+                v.col("empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 4.0 }) { mut v =>
+                    v.decorative()
+                    caps1(mut v, e, "t1", "No notes for this instrument in this scene", 11.0, ui.FACE_SEMIBOLD, rgb(ASH))
+                    code1(mut v, e, "t2", "CLICK THE GRID TO ADD ONE", 9.0, ui.FACE_SEMIBOLD, rgb(ASH, 0.85))
+                }
+            }
+        }
+        let live = s.roll.drag is .Some(_) || s.roll.marquee is .Some(_) || s.roll.pinch_on
+        v.on_input({ move ev => match pointer_input(ev, live) { .Some(p) => .Send(Msg.RollInput(p)), .None => .Pass } })
+        if v.pan(.Pinch) is .Some(ev) { v.answer(Msg.RollPanned(ev)) }
+    }
+}
+
+/// The roll's overlay (selection frames, marquee, playhead), painted at the screen's rate while playing so the
+/// playhead runs smoothly between the synth's words (`live_pos_at`); at rest it draws once and rests.
+priv fn paint_roll_overlay(s: App, mut g: ui.canvas.Ctx, p: ui.Painted) -> bool {
+    let (beats, _bpb) = s.roll_span()
+    let (vs, vb) = s.roll_view_eff(beats)
+    let notes = s.roll_notes_now()
+    let l = roll_layout(p.w, p.h, notes.view_of(), vb)
+    let eff = s.roll_eff_now()
+    let sel = s.roll_sel_eff()
+    g.set_clip(ui.Rect.new(l.pad_l, l.pad_t, l.gw, l.gh))
+    for i in sel.clone() {
+        if i >= eff.len() { continue }
+        let n = eff[i]
+        let x0 = roll_x_of(l, vs, n.beat)
+        let w = std.num.max<f32>(4.0, (n.len * l.pxb.to_f64()).to_f32())
+        let y = roll_y_of(l, n.midi)
+        let h = std.num.max<f32>(3.0, l.row_h - 1.0)
+        roll_frame(mut g, x0 + 0.5, y + 1.0, std.num.max<f32>(1.0, w - 1.0), std.num.max<f32>(1.0, h - 1.0), 1.4, rgb(RED, 0.95))
+    }
+    if s.roll.marquee is .Some(mq) && mq.moved {
+        let x = std.num.min<f32>(mq.sx, mq.x)
+        let y = std.num.min<f32>(mq.sy, mq.y)
+        let w = (mq.x - mq.sx).abs()
+        let h = (mq.y - mq.sy).abs()
+        roll_rect(mut g, x, y, w, h, rgb(RED, 0.08))
+        let dash = ui.canvas.StrokeStyle { width: 1.0, ink: rgb(RED, 0.85), dash_period: 7.0, dash_duty: 0.57 }
+        g.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(x + w, y), dash)
+        g.line(ui.canvas.Pt.new(x + w, y), ui.canvas.Pt.new(x + w, y + h), dash)
+        g.line(ui.canvas.Pt.new(x + w, y + h), ui.canvas.Pt.new(x, y + h), dash)
+        g.line(ui.canvas.Pt.new(x, y + h), ui.canvas.Pt.new(x, y), dash)
+    }
+    if roll_head_beat(s.meta, live_pos_at(s, p), s.loop_scene, s.roll_scene, beats) is .Some(hb) {
+        if hb >= vs - 0.000001 && hb <= vs + vb + 0.000001 {
+            let live = s.playing && (s.loop_scene < 0 || s.loop_scene == s.roll_scene.to_i64())
+            let px = (roll_x_of(l, vs, hb)).round() + 0.5
+            roll_line(mut g, px, l.pad_t, px, l.pad_t + l.gh, if live { 1.6 } else { 1.0 }, rgb(RED, if live { 0.92 } else { 0.6 }))
+            let head = ui.canvas.Path.at(px, l.pad_t - 1.0).line(px - 4.0, l.pad_t - 10.0).line(px, l.pad_t - 7.0).line(px + 4.0, l.pad_t - 10.0)
+            g.fill(head, rgb(RED, if live { 0.98 } else { 0.7 }))
+        }
+    }
+    g.clear_clip()
+    if !s.playing { g.rest() }
+    true
+}

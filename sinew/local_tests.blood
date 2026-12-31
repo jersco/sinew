@@ -39,11 +39,40 @@ priv fn loc_render_done(mut p: testing.Phone<sinew.Msg>, mut app: sinew.App, pat
     p.says(mut app, files.Event.Done(path.clone()))
 }
 
+/// Sends the app one message of its own through the phone's scene, as the screen would.
+priv fn send_msg(mut p: testing.Phone<sinew.Msg>, mut app: sinew.App, move msg: sinew.Msg) {
+    ui.post(mut p.w, mut app, move msg)
+    p.show(mut app)
+}
+
+/// Clicks empty roll grid where an added note would start at `beat` pitch `midi`, through the roll's own layout.
+priv fn roll_click_add(mut p: testing.Phone<sinew.Msg>, mut app: sinew.App, beat: f64, midi: i64) {
+    let (beats, _bpb) = app.roll_span()
+    let notes = app.roll_notes_now()
+    let l = sinew.roll_layout(800.0, 300.0, notes.view_of(), beats)
+    let x = sinew.roll_x_of(l, 0.0, beat)
+    let y = sinew.roll_y_of(l, midi) + l.row_h * 0.5
+    let done = false
+    for dx in [2.0f32, 6.0, -2.0, 10.0, 0.0] {
+        if done { break }
+        let cx = x + dx
+        let at = sinew.roll_add_at(l, 0.0, beats, app.roll_grid_now(), cx, y)
+        if y >= l.pad_t && y <= l.pad_t + l.gh && sinew.roll_hit(l, 0.0, notes.view_of(), cx, y) is .None && at.beat == beat && at.midi == midi {
+            ui.post(mut p.w, mut app, sinew.Msg.RollInput(sinew.PointerInput { kind: sinew.PI_DOWN, x: cx, y: y, rect_w: 800.0, rect_h: 300.0 }))
+            p.show(mut app)
+            ui.post(mut p.w, mut app, sinew.Msg.RollInput(sinew.PointerInput { kind: sinew.PI_UP, x: cx, y: y, rect_w: 800.0, rect_h: 300.0 }))
+            p.show(mut app)
+            done = true
+        }
+    }
+    assert done
+}
+
 test "local 1: a key pressed while a render runs is played when the render ends" {
     let p = testing.phone<sinew.Msg>()
     let app = loc_boot(mut p, tiny_score())
     assert app.local && app.loc_job != 0u8
-    p.says(mut app, synth.fake.picked(0))
+    send_msg(mut p, mut app, sinew.Msg.OpenInstrument(0))
     assert app.panel == 0i64
     p.key(mut app, "a")
     assert app.loc_notes.len() == 1u64
@@ -56,7 +85,7 @@ test "local 1: a key pressed while a render runs is played when the render ends"
 test "local 2: a change during a render renders once more, and a change after Ended reaches the next play" {
     let p = testing.phone<sinew.Msg>()
     let app = loc_boot(mut p, tiny_score())
-    p.says(mut app, synth.fake.picked(0))
+    send_msg(mut p, mut app, sinew.Msg.OpenInstrument(0))
     // Two changes while the render runs: level, then mute.
     p.less(mut app, "Level")
     assert p.tap(mut app, "Mute")
@@ -77,7 +106,7 @@ test "local 3: a moved panel control is in the next render, undo brings it back,
     let app = loc_boot(mut p, tiny_score())
     loc_render_done(mut p, mut app, "tmp:local_mix.wav")
     assert app.loc_job == 0u8
-    p.says(mut app, synth.fake.picked(0))
+    send_msg(mut p, mut app, sinew.Msg.OpenInstrument(0))
     assert app.controls[0] == 0.5f32
     p.less(mut app, "felt")
     assert app.controls[0] < 0.5f32
@@ -123,7 +152,7 @@ test "local 4: a loop render leaves the song length and the playhead in song tim
     p.says(mut app, files.Event.Done("tmp:local_loop.wav"))
     assert app.total == 25.0 && app.pos == 15.0
     // A seek inside the later looped scene stays inside it, at the song's own seconds.
-    p.says(mut app, synth.fake.scrubbed(15.0))
+    send_msg(mut p, mut app, sinew.Msg.Seek(15.0))
     assert app.loop_scene == 1i64 && app.pos == 15.0 && app.total == 25.0
     assert p.equals(p.asked("player.seek"), 1u64, "the seek reaches the player inside the loop file")
 }
@@ -151,15 +180,16 @@ test "local 6: notes are written, and calls the Mac cannot do are refused before
     assert app.undo.len() == steps
     p.says(mut app, files.Event.Done("tiny.json"))
     assert app.notice == "Saved tiny.json"
-    // A note is written as anywhere else, for the engine does that itself.
-    p.says(mut app, synth.fake.rolled("add", 0i64, 2.0, 0.25, 62i64, 0.8))
+    // A note is written as anywhere else, for the engine does that itself (grid 1/16: a quarter beat long).
+    assert p.tap(mut app, "Grid 1/16")
+    roll_click_add(mut p, mut app, 2.0, 62i64)
     assert sinew.roll_data(app.draft.clone(), 0u64, 0u64).contains("2.0,0.25,62,0.8")
     assert app.undo.len() == steps + 1u64
     p.key(mut app, "cmd+z")
     assert p.tap(mut app, "Close the editor without playing")
     loc_render_done(mut p, mut app, "tmp:local_mix.wav")
     // Notes are recorded into the score too.
-    p.says(mut app, synth.fake.picked(0))
+    send_msg(mut p, mut app, sinew.Msg.OpenInstrument(0))
     assert p.tap(mut app, "Record")
     assert app.recording
     p.key(mut app, "a")
@@ -179,7 +209,7 @@ test "local 7: a failed add takes its undo step back, and a refused local score 
     // A draft that is no score takes no note, and the undo step is given back.
     assert p.tap(mut app, "Edit score")
     app.draft = "{ not json"
-    p.says(mut app, synth.fake.rolled("add", 0i64, 2.0, 0.25, 62i64, 0.8))
+    roll_click_add(mut p, mut app, 2.0, 62i64)
     assert !app.add_pending && !app.pending_cap_panel
     assert app.undo.len() == before
     assert app.notice.starts_with("The score is not valid JSON")
@@ -209,7 +239,7 @@ test "local 8: reopening the editor keeps an unsaved draft, and only Close throw
     assert p.type(mut app, "Score JSON", other_score())
     assert app.draft == other_score() && app.kept.draft == other_score()
     // Opening a panel closes the editor without saving: the draft is kept, not overwritten.
-    p.says(mut app, synth.fake.picked(0))
+    send_msg(mut p, mut app, sinew.Msg.OpenInstrument(0))
     assert !app.editor_open && app.panel == 0i64
     assert p.tap(mut app, "Close")
     assert p.tap(mut app, "Edit score")
@@ -229,7 +259,7 @@ test "local 9: a change at the end of the song leaves Play at the beginning, and
     assert app.playing
     app.pos = app.total
     p.says(mut app, player.Event.Ended)
-    p.says(mut app, synth.fake.picked(0))
+    send_msg(mut p, mut app, sinew.Msg.OpenInstrument(0))
     p.less(mut app, "Level")
     loc_render_done(mut p, mut app, "tmp:local_mix.wav")
     let seeks = p.asked("player.seek")
@@ -237,9 +267,9 @@ test "local 9: a change at the end of the song leaves Play at the beginning, and
     assert p.tap(mut app, "Play")
     assert app.playing && app.pos < 0.1
     assert p.asked("player.seek") == seeks + 1u64
-    p.says(mut app, synth.fake.picked(0))
+    send_msg(mut p, mut app, sinew.Msg.OpenInstrument(0))
     p.less(mut app, "Level")
     assert app.loc_job != 0u8
-    p.says(mut app, synth.fake.scrubbed(12.0))
+    send_msg(mut p, mut app, sinew.Msg.Seek(12.0))
     assert app.loc_pos == 12.0
 }

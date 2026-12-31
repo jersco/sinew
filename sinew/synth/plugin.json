@@ -1,4 +1,4 @@
 {
-  "web": ["state.js", "pool.js", "art.js", "views.js"],
+  "web": ["state.js", "pool.js"],
   "web_later": ["worker.js", "engine.wasm", "capture.wasm"]
 }

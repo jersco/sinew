@@ -380,6 +380,7 @@ pub fn App.local_player(mut s: App, ev: player.Event, mut cmds: ui.Cmds<Msg>) {
 
 /// Play becomes pause and pause becomes play, in the player. Before the first render lands, the play is remembered.
 pub fn App.local_toggle_play(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    s.live.pos_gen += 1u64
     if s.status != "ready" && s.loc_job == 0u8 {
         s.want_play = !s.want_play
         s.notice = if s.want_play { "Will start when the score is ready" } else { "" }
@@ -470,7 +471,29 @@ pub fn App.local_sound(mut s: App, i: u64, mut cmds: ui.Cmds<Msg>) {
     let dry = s.is_dry(i)
     let file = if dry { s.sounds[i].dry[0].clone() } else if s.sounds[i].files.len() > 0u64 { s.sounds[i].files[0].clone() } else { return }
     let stem = if file.ends_with(".ogg") { file[0..file.len() - 4u64].clone() } else { return }
+    s.live.snd_now = i.to_i64()
     let _ = sound.play(mut cmds, "asset:sounds/$stem.wav", 1.0)
+}
+
+/// The sound plugin answering on the local synth: the playing tile's light and place, from what it has.
+pub fn App.local_sound_ev(mut s: App, ev: sound.Event) {
+    if s.live.snd_now < 0 { return }
+    let idx = s.live.snd_now.to_u64()
+    s.live.ensure_sound(idx)
+    match ev {
+        .At { seconds, length, level: _ } => {
+            s.live.sound_on[idx] = 1.0
+            s.live.sound_k[idx] = 1.0
+            s.live.sound_prog[idx] = if length > 0.0 { ui.clamp01((seconds / length).to_f32()) } else { 0.0 }
+        },
+        .Finished => {
+            s.live.sound_on[idx] = 0.0
+            s.live.sound_k[idx] = 0.0
+            s.live.sound_prog[idx] = 0.0
+            s.live.snd_now = -1
+        },
+        _ => (),
+    }
 }
 
 /// One tick spent on a queued note instead of a render: the note is rendered, written, and played when it lands.

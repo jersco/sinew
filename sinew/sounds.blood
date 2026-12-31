@@ -289,17 +289,6 @@ pub fn App.sets_with_sounds(s: App) -> u64 {
     n
 }
 
-/// Plays the sound named `name` (a `Sound` window was clicked in the browser).
-pub fn App.play_named_sound(mut s: App, name: str, mut cmds: ui.Cmds<Msg>) {
-    for i in 0..s.sounds.len() {
-        if s.sounds[i].name == name {
-            let dry = s.is_dry(i)
-            let _ = native.send(mut cmds, synth.Call.PlaySound { name: name.clone(), dry })
-            return
-        }
-    }
-}
-
 /// Whether the sound at `i` is played in its dry version.
 pub fn App.is_dry(s: App, i: u64) -> bool { i < s.sounds.len() && s.sounds[i].dry.len() > 0u64 && s.dry_on.contains(i) }
 
@@ -446,8 +435,7 @@ pub fn sound_window(s: App, mut v: ui.View<Msg>, e: vein.Env, idx: u64, wide: bo
                     v.col("t", ui.Box { w: .Fill, h: .Hug }) { mut v => caps1(mut v, e, "title", entry.title.clone(), 13.0, ui.FACE_MEDIUM, rgb(BONE)) }
                     if wide && idx < SOUND_KEYS.len() { caps1(mut v, e, "key", sound_key_letter(idx), 11.0, ui.FACE_MEDIUM, rgb(ASH_DIM)) }
                 }
-                let size = ui.Size { w: std.num.max<f32>(across - 24.0, 20.0), h: 42.0 }
-                v.canvas_static("wave", size) { mut g => wave_strokes(mut g, entry.peaks, size, hue) }
+                v.col("wave", ui.Box { w: .Fill, h: .Fixed(42.0) }) { mut v => v.painted(ui.Painted { painter: PAINT_SOUND, index: idx, tint: rgb(hue), moving: 60 }) }
             }
         }
         v.row("info", ui.Box { w: .Fill, h: .Fixed(26.0), align: .Center, gap: 5.0, pad: ui.Insets { left: 4.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
@@ -472,17 +460,3 @@ fn quiet_key(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, label: str,
     }
 }
 
-/// A sound's waveform as fine strokes round a middle line.
-fn wave_strokes(mut g: ui.canvas.Ctx, peaks: Vec<f64>, size: ui.Size, hue: u32) {
-    let many = std.num.clamp<u64>((size.w / 4.0).floor().to_u64(), 8u64, 64u64)
-    let step = size.w / many.to_f32()
-    for i in 0..many {
-        let peak: f64 = 0.0
-        let from = i * peaks.len() / many
-        let to = (i + 1u64) * peaks.len() / many
-        for k in from..to { if peaks[k] > peak { peak = peaks[k] } }
-        let half = std.num.max<f32>(ui.clamp01(peak.to_f32()) * (size.h - 2.0) * 0.5, 0.75)
-        let x = (i.to_f32() + 0.5) * step
-        g.line(ui.canvas.Pt.new(x, size.h * 0.5 - half), ui.canvas.Pt.new(x, size.h * 0.5 + half), ui.canvas.StrokeStyle { width: 2.0, ink: rgb(mix_u32(hue, 0xFFFFFFu32, 0.12), 0.45 + 0.55 * ui.clamp01(peak.to_f32())) })
-    }
-}

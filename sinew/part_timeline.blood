@@ -58,18 +58,10 @@ pub fn timeline_panel(s: App, mut v: ui.View<Msg>, e: vein.Env, h: f32, full_w: 
                 }
             }
             v.spacer("g1", .Fill, .Fixed(4.0))
-            // The strip lies over the page (so its clicks reach this panel's tap and drag) and paints only the bars and flame.
-            // In a build with no synth plugin, the bars are drawn here instead, in the scenes' colours.
-            if s.local {
-                v.row("strip", ui.Box { w: .Fill, h: .Fixed(strip_h), gap: bar_gap }) { mut v =>
-                    for i in 0..n {
-                        let sc = s.meta.scenes[i].clone()
-                        let seg = v.style(ui.Style { bg: .Some(scene_color(sc, if i == now { 0.95 } else { 0.45 })), pad: ui.Insets.zero() })
-                        v.rect("seg$i", ui.Box { w: .Fixed(usable * share(sc.dur, total)), h: .Fill, style: seg })
-                    }
-                }
-            } else {
-                native.show(mut v, "timeline", synth.View.Timeline, .Fill, .Fixed(strip_h), 0.0, { ev => .Some(.Heard(ev)) }, true)
+            // The strip paints only the bars and flame (paint_live.blood); taps and drags fall through it to
+            // this panel, which seeks by position.
+            v.col("strip", ui.Box { w: .Fill, h: .Fixed(strip_h) }) { mut v =>
+                v.painted(ui.Painted { painter: PAINT_TIMELINE, index: s.live.pos_gen, moving: 60 })
             }
             v.spacer("g2", .Fill, .Fixed(5.0))
             v.row("foot", ui.Box { w: .Fill, h: .Fixed(footer_h), align: .Center, gap: 8.0 }) { mut v =>

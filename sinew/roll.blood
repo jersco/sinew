@@ -1,0 +1,550 @@
+/// The song view's piano roll as pure maths: layout, hit tests, snapping, drags, marquee and keys. These were the
+/// gestures of views.js's `Roll` canvas; here they are plain functions a test can call, and the view in
+/// `roll_view.blood` only draws what they decide and sends the resulting `engine.edit.Change` to the app.
+namespace sinew
+
+/// One note of the roll: where it starts and how long it is in beats, its pitch and how hard it is played.
+@derive(Copy)
+pub struct RollNote {
+    pub beat: f64 = 0.0
+    pub len: f64 = 0.25
+    pub midi: i64 = 60
+    pub vel: f64 = 0.8
+}
+
+/// The roll's geometry in points, exactly as the canvas laid it out: key strip at the left, bar numbers on top, grid
+/// inside the hairline. `pxb` is the points one beat takes at the current zoom.
+@derive(Copy)
+pub struct RollLayout {
+    pub pad_l: f32 = 44.0
+    pub pad_r: f32 = 8.0
+    pub pad_t: f32 = 20.0
+    pub pad_b: f32 = 6.0
+    pub lo: i64 = 48
+    pub hi: i64 = 72
+    pub rows: u64 = 25
+    pub gw: f32 = 40.0
+    pub gh: f32 = 40.0
+    pub row_h: f32 = 10.0
+    pub pxb: f32 = 10.0
+}
+
+/// How a note is taken hold of: moved, lengthened by its right edge, or its velocity by its bottom edge.
+@derive(Copy, Eq)
+pub enum RollMode { Move, Resize, Vel }
+
+/// JS Math.round for the non-negative values a note takes (half up), here in six places.
+pub fn roll_round6(x: f64) -> f64 {
+    if x >= 0.0 { ((x * 1000000.0 + 0.5).floor()) / 1000000.0 } else { -roll_round6(0.0 - x) }
+}
+
+/// The grid step a gesture snaps to: the chosen grid, or a twenty-fourth of a beat with the grid off.
+pub fn roll_snap_step(grid: f64) -> f64 { if grid > 0.0 { grid } else { 1.0 / 24.0 } }
+
+/// The smallest span the zoom allows: an eighth of the scene.
+pub fn roll_min_view(beats: f64) -> f64 { std.num.max<f64>(0.5, beats / 8.0) }
+
+/// Keeps the visible span and its start inside the scene.
+pub fn roll_clamp_view(beats: f64, view_start: f64, view_beats: f64) -> (f64, f64) {
+    let vb = std.num.clamp<f64>(view_beats, roll_min_view(beats), beats)
+    let vs = std.num.clamp<f64>(view_start, 0.0, std.num.max<f64>(0.0, beats - vb))
+    (vs, vb)
+}
+
+/// Layout for a box `w` by `h` points showing `view_beats` beats: the pitch range hugs the notes with two rows to
+/// spare, at least sixteen rows around their middle.
+pub fn roll_layout(w: f32, h: f32, notes: [RollNote], view_beats: f64) -> RollLayout {
+    let pad_l = if w < 520.0 { 34.0 } else { 44.0 }
+    let lo: i64 = 48
+    let hi: i64 = 72
+    if notes.len() > 0u64 {
+        let mn: i64 = 127
+        let mx: i64 = 0
+        for n in notes { if n.midi < mn { mn = n.midi }; if n.midi > mx { mx = n.midi } }
+        lo = mn - 2
+        hi = mx + 2
+    }
+    if hi - lo < 16 {
+        let mid = (((lo + hi).to_f64() / 2.0) + 0.5).floor().to_i64()
+        lo = mid - 8
+        hi = mid + 8
+    }
+    lo = std.num.max<i64>(0, lo)
+    hi = std.num.min<i64>(127, hi)
+    let rows = (hi - lo + 1).to_u64()
+    let gw = std.num.max<f32>(40.0, w - pad_l - 8.0)
+    let gh = std.num.max<f32>(40.0, h - 20.0 - 6.0)
+    let pxb = gw.to_f64() / std.num.max<f64>(0.25, view_beats)
+    RollLayout { pad_l, pad_r: 8.0, pad_t: 20.0, pad_b: 6.0, lo, hi, rows, gw, gh, row_h: (gh.to_f64() / rows.to_f64()).to_f32(), pxb: pxb.to_f32() }
+}
+
+/// The beat at `x` points (the inverse of a note's left edge).
+pub fn roll_beat_at(l: RollLayout, view_start: f64, x: f32) -> f64 { view_start + (x.to_f64() - l.pad_l.to_f64()) / l.pxb.to_f64() }
+
+/// The points of the left edge of beat `b`, and the top of pitch `m`'s row.
+pub fn roll_x_of(l: RollLayout, view_start: f64, b: f64) -> f32 { l.pad_l + ((b - view_start) * l.pxb.to_f64()).to_f32() }
+pub fn roll_y_of(l: RollLayout, m: i64) -> f32 { l.pad_t + ((l.hi - m).to_f32() * l.row_h) }
+
+/// Which note is under (x, y), last drawn first, and how it is grabbed: its right edge lengthens, the bottom strip
+/// (tall notes only) sets velocity, the rest moves. The right edge wins over the bottom strip, as the canvas did.
+pub fn roll_hit(l: RollLayout, view_start: f64, notes: [RollNote], x: f32, y: f32) -> Option<(u64, RollMode)> {
+    let i = notes.len()
+    while i > 0u64 {
+        i -= 1u64
+        let n = notes[i]
+        let x0 = roll_x_of(l, view_start, n.beat)
+        let w = std.num.max<f32>(4.0, (n.len * l.pxb.to_f64()).to_f32())
+        let x1 = x0 + w
+        let top = roll_y_of(l, n.midi)
+        let primary = std.num.max<f32>(3.0, l.row_h - 1.0)
+        if x < x0 - 2.0 || x > x1 + 5.0 || y < top - 1.0 || y > top + primary + 1.0 { continue }
+        if x < l.pad_l || x > l.pad_l + l.gw { continue }
+        let rz = std.num.min<f32>(7.0, std.num.max<f32>(3.0, w * 0.35))
+        if x >= x1 - rz { return .Some((i, .Resize)) }
+        if primary >= 7.0 && y >= top + primary - std.num.max<f32>(3.0, std.num.min<f32>(6.0, primary * 0.35)) { return .Some((i, .Vel)) }
+        return .Some((i, .Move))
+    }
+    .None
+}
+
+/// The note a click on empty grid adds: snapped beat and pitch, the grid's length (one beat with the grid off),
+/// velocity 0.8.
+pub fn roll_add_at(l: RollLayout, view_start: f64, beats: f64, grid: f64, x: f32, y: f32) -> RollNote {
+    let raw = roll_beat_at(l, view_start, x)
+    let step = roll_snap_step(grid)
+    let len = if grid > 0.0 { grid } else { 1.0 }
+    let b = std.num.clamp<f64>((raw / step + 0.5).floor() * step, 0.0, std.num.max<f64>(0.0, beats - len))
+    let row = ((y - l.pad_t) / l.row_h).floor().to_i64()
+    let m = std.num.clamp<i64>(l.hi - row, 0, 127)
+    RollNote { beat: roll_round6(b), len, midi: m, vel: 0.8 }
+}
+
+/// One dragging note moved by (dx, dy) points from `orig`, snapped as the canvas snapped: beat and length to the
+/// step, pitch by whole rows, velocity by ninety points of travel, clamped to the scene and to 0.05..1.
+pub fn roll_drag_note(l: RollLayout, beats: f64, grid: f64, mode: RollMode, orig: RollNote, dx: f32, dy: f32) -> RollNote {
+    let step = roll_snap_step(grid)
+    let d_beat = dx.to_f64() / l.pxb.to_f64()
+    match mode {
+        .Move => {
+            let db = ((orig.beat + d_beat) / step + 0.5).floor() * step - orig.beat
+            let dm = -((dy / l.row_h) + 0.5).floor().to_i64()
+            RollNote {
+                beat: roll_round6(std.num.clamp<f64>(orig.beat + db, 0.0, std.num.max<f64>(0.0, beats - orig.len))),
+                len: orig.len,
+                midi: std.num.clamp<i64>(orig.midi + dm, 0, 127),
+                vel: orig.vel,
+            }
+        },
+        .Resize => {
+            let want_end = ((orig.beat + orig.len + d_beat) / step + 0.5).floor() * step
+            let dl = want_end - (orig.beat + orig.len)
+            RollNote {
+                beat: orig.beat,
+                len: roll_round6(std.num.max<f64>(step, std.num.min<f64>(beats - orig.beat, orig.len + dl))),
+                midi: orig.midi,
+                vel: orig.vel,
+            }
+        },
+        .Vel => {
+            let v = std.num.clamp<f64>(orig.vel - dy.to_f64() / 90.0, 0.05, 1.0)
+            RollNote { beat: orig.beat, len: orig.len, midi: orig.midi, vel: ((v * 100.0 + 0.5).floor()) / 100.0 }
+        },
+    }
+}
+
+/// The notes a marquee from (sx, sy) to (x, y) touches: their boxes cross the rectangle and their beats its span.
+pub fn roll_marquee_hit(l: RollLayout, view_start: f64, notes: [RollNote], sx: f32, sy: f32, x: f32, y: f32) -> Vec<u64> {
+    let x0 = std.num.min<f32>(sx, x)
+    let x1 = std.num.max<f32>(sx, x)
+    let y0 = std.num.min<f32>(sy, y)
+    let y1 = std.num.max<f32>(sy, y)
+    let b0 = roll_beat_at(l, view_start, x0)
+    let b1 = roll_beat_at(l, view_start, x1)
+    let out: Vec<u64> = []
+    for i in 0..notes.len() {
+        let n = notes[i]
+        let nx0 = roll_x_of(l, view_start, n.beat)
+        let nx1 = nx0 + std.num.max<f32>(4.0, (n.len * l.pxb.to_f64()).to_f32())
+        let ny0 = roll_y_of(l, n.midi)
+        let ny1 = ny0 + std.num.max<f32>(3.0, l.row_h - 1.0)
+        if nx1 >= x0 && nx0 <= x1 && ny1 >= y0 && ny0 <= y1 && n.beat + n.len >= b0 - 0.000001 && n.beat <= b1 + 0.000001 { out.push(i) }
+    }
+    out
+}
+
+/// Key codes for `PointerInput.key`, shared by the roll and the wave.
+pub const KEY_NONE: u32 = 0u32
+pub const KEY_LEFT: u32 = 1u32
+pub const KEY_RIGHT: u32 = 2u32
+pub const KEY_UP: u32 = 3u32
+pub const KEY_DOWN: u32 = 4u32
+pub const KEY_DELETE: u32 = 5u32
+pub const KEY_BACK: u32 = 6u32
+pub const KEY_ESCAPE: u32 = 7u32
+pub const KEY_SPACE: u32 = 8u32
+pub const KEY_CHAR: u32 = 1000u32
+
+/// One arrow-key move of a note: left and right by the grid step (a quarter beat with the grid off), up and down a
+/// semitone, Shift with up and down an octave, Shift with left and right length. Nothing if it is not an arrow.
+pub fn roll_key_note(beats: f64, grid: f64, n: RollNote, key: u32, shift: bool) -> Option<RollNote> {
+    let step = if grid > 0.0 { grid } else { 0.25 }
+    if shift && (key == KEY_LEFT || key == KEY_RIGHT) {
+        let dl = if key == KEY_LEFT { -step } else { step }
+        let nl = roll_round6(std.num.max<f64>(step, std.num.min<f64>(beats - n.beat, n.len + dl)))
+        return .Some(RollNote { beat: n.beat, len: nl, midi: n.midi, vel: n.vel })
+    }
+    let db = 0.0
+    let dm: i64 = 0
+    if key == KEY_LEFT { db = -step } else if key == KEY_RIGHT { db = step } else if key == KEY_UP { dm = 1 } else if key == KEY_DOWN { dm = -1 } else { return .None }
+    if shift && key == KEY_UP { dm = 12 } else if shift && key == KEY_DOWN { dm = -12 }
+    let nb = n.beat
+    let nl = n.len
+    if db != 0.0 {
+        nb = std.num.clamp<f64>(n.beat + db, 0.0, std.num.max<f64>(0.0, beats - n.len))
+        if nb + nl > beats { nl = std.num.max<f64>(step, beats - nb) }
+    }
+    .Some(RollNote { beat: roll_round6(nb), len: roll_round6(nl), midi: std.num.clamp<i64>(n.midi + dm, 0, 127), vel: n.vel })
+}
+
+/// Whether an arrow move sounds the note again: only the pitch ones.
+pub fn roll_key_pitches(key: u32) -> bool { key == KEY_UP || key == KEY_DOWN }
+
+/// A whole drag applied at once: the beat shift (or length change) is worked out from the grabbed note and carried
+/// to every dragged note, so a chord keeps its shape, as the canvas dragged it.
+pub fn roll_drag_items(l: RollLayout, beats: f64, grid: f64, mode: RollMode, items: [RollItem], dx: f32, dy: f32) -> Vec<RollItem> {
+    let out: Vec<RollItem> = []
+    if items.len() == 0u64 { return out }
+    let step = roll_snap_step(grid)
+    let d_beat = dx.to_f64() / l.pxb.to_f64()
+    let grab = items[0].orig
+    let db = ((grab.beat + d_beat) / step + 0.5).floor() * step - grab.beat
+    let dm = -((dy / l.row_h) + 0.5).floor().to_i64()
+    let dl = ((grab.beat + grab.len + d_beat) / step + 0.5).floor() * step - (grab.beat + grab.len)
+    for it in items {
+        let o = it.orig
+        let cur = match mode {
+            .Move => RollNote {
+                beat: roll_round6(std.num.clamp<f64>(o.beat + db, 0.0, std.num.max<f64>(0.0, beats - o.len))),
+                len: o.len,
+                midi: std.num.clamp<i64>(o.midi + dm, 0, 127),
+                vel: o.vel,
+            },
+            .Resize => RollNote {
+                beat: o.beat,
+                len: roll_round6(std.num.max<f64>(step, std.num.min<f64>(beats - o.beat, o.len + dl))),
+                midi: o.midi,
+                vel: o.vel,
+            },
+            .Vel => {
+                let v = std.num.clamp<f64>(o.vel - dy.to_f64() / 90.0, 0.05, 1.0)
+                RollNote { beat: o.beat, len: o.len, midi: o.midi, vel: ((v * 100.0 + 0.5).floor()) / 100.0 }
+            },
+        }
+        out.push(RollItem { idx: it.idx, orig: o, cur })
+    }
+    out
+}
+
+/// A note's name as the roll writes it ("Eb3"): flat spellings for the black keys, as the canvas had them.
+pub fn roll_pitch_name(m: i64) -> str {
+    let names: [str; 12] = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
+    let pc = (((m % 12i64) + 12i64) % 12i64).to_u64()
+    "${names[pc]}${m / 12i64 - 1i64}"
+}
+
+/// Whether pitch class `pc` is a black key.
+pub fn roll_is_black(pc: u64) -> bool { pc == 1u64 || pc == 3u64 || pc == 6u64 || pc == 8u64 || pc == 10u64 }
+
+// ---- effective notes, selection ---------------------------------------------------------------
+
+/// One note being dragged: its place in the sorted notes and where it was, and is now.
+pub struct RollItem {
+    pub idx: u64 = 0
+    pub orig: RollNote = RollNote {}
+    pub cur: RollNote = RollNote {}
+}
+
+/// A drag in progress (mode: 0 move, 1 resize, 2 velocity), from where it was taken hold of.
+pub struct RollDrag {
+    pub mode: u8 = 0u8
+    pub sx: f32 = 0.0
+    pub sy: f32 = 0.0
+    pub items: Vec<RollItem> = []
+}
+
+/// A marquee in progress over empty grid.
+pub struct RollMarquee {
+    pub sx: f32 = 0.0
+    pub sy: f32 = 0.0
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub moved: bool = false
+    pub additive: bool = false
+    pub base: Vec<u64> = []
+    pub hit: Vec<u64> = []
+}
+
+/// The song view's kept state, in one place: selection and wanted places after an edit, edits waiting for their
+/// answer, a drag or marquee in progress, copied notes and the next paste, and the zoom (fitted to the scene
+/// until moved, its fit key naming scene/instrument/length).
+pub struct RollState {
+    pub sel: Vec<u64> = []
+    pub want: Vec<RollNote> = []
+    pub over: Vec<(u64, RollNote)> = []
+    pub drag: Option<RollDrag> = .None
+    pub marquee: Option<RollMarquee> = .None
+    pub clip: Vec<RollClipNote> = []
+    pub paste_next: f64 = 0.0
+    pub view_start: f64 = 0.0
+    pub view_beats: f64 = 0.0
+    pub fit_key: str = ""
+    pub pinch_on: bool = false
+    pub pinch_vb: f64 = 0.0
+    pub pinch_beat: f64 = 0.0
+}
+
+/// A copied note, against the earliest copied beat.
+@derive(Copy)
+pub struct RollClipNote {
+    pub db: f64 = 0.0
+    pub len: f64 = 0.25
+    pub midi: i64 = 60
+    pub vel: f64 = 0.8
+}
+
+/// The notes as shown now: a drag's live places over the stored ones, then an edit just made (kept in `over` until
+/// the new score text arrives).
+pub fn roll_effective(notes: [RollNote], over: [(u64, RollNote)], drag: Option<RollDrag>) -> Vec<RollNote> {
+    let out: Vec<RollNote> = []
+    for n in notes { out.push(n) }
+    for (i, n) in over { if i < out.len() { out[i] = n } }
+    if drag is .Some(d) {
+        for it in d.items { if it.idx < out.len() { out[it.idx] = it.cur } }
+    }
+    out
+}
+
+/// The override for note `i`, if an edit of it is still waiting for its answer.
+pub fn roll_override(over: [(u64, RollNote)], i: u64) -> Option<RollNote> {
+    for (at, n) in over { if at == i { return .Some(n) } }
+    .None
+}
+
+/// The selection as shown now: after an edit, the notes nearest the wanted places (within a third of a beat and
+/// 30 semitones weighted, as the canvas matched them); otherwise the kept places that still exist.
+pub fn roll_sel_now(notes: [RollNote], sel: [u64], want: [RollNote]) -> Vec<u64> {
+    if want.len() > 0u64 {
+        let out: Vec<u64> = []
+        for w in want {
+            let best: i64 = -1
+            let bd = 1000000000.0
+            for i in 0..notes.len() {
+                if out.contains(i) { continue }
+                let n = notes[i]
+                let d = (n.beat - w.beat).abs() + (n.midi - w.midi).abs().to_f64() * 0.01
+                if d < bd { bd = d; best = i.to_i64() }
+            }
+            if best >= 0 && bd < 0.3 { out.push(best.to_u64()) }
+        }
+        return out
+    }
+    let out: Vec<u64> = []
+    for i in sel { if i < notes.len() && !out.contains(i) { out.push(i) } }
+    out.sort()
+    out
+}
+
+/// The selected places, in order, that still point at a note.
+pub fn roll_sel_list(notes_len: u64, sel: [u64]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in sel { if i < notes_len && !out.contains(i) { out.push(i) } }
+    out.sort()
+    out
+}
+
+// ---- reading the draft --------------------------------------------------------------------------
+
+priv fn roll_cmp(a: RollNote, b: RollNote) -> std.Ordering {
+    if a.beat < b.beat { return .Less }
+    if a.beat > b.beat { return .Greater }
+    if a.midi < b.midi { .Less } else if a.midi > b.midi { .Greater } else { .Equal }
+}
+
+priv fn roll_note_at(el: std.json.Cursor) -> Option<RollNote> {
+    let b = el.index(0u64) catch { _ => return .None }
+    let l = el.index(1u64) catch { _ => return .None }
+    let m = el.index(2u64) catch { _ => return .None }
+    let beat = b.as_f64() catch { _ => return .None }
+    let len = l.as_f64() catch { _ => 0.5 }
+    let midi = (m.as_f64() catch { _ => 60.0 }).to_i64()
+    let vel = match el.index(3u64) catch { _ => return .Some(RollNote { beat, len, midi, vel: 0.8 }) } { v => v.as_f64() catch { _ => 0.8 } }
+    .Some(RollNote { beat, len: if len == 0.0 { 0.25 } else { len }, midi, vel: if vel != vel { 0.8 } else { vel } })
+}
+
+/// The notes of one instrument's part in one scene of `text`, by beat then pitch: the song view's order (also the
+/// engine edit's). A learned part is found by its id in `cap_id` when `inst` is past the table.
+pub fn roll_notes_of(text: str, scene: u64, inst: u64, cap_id: str) -> Vec<RollNote> {
+    let bytes = std.bytes.of_str(text)
+    let doc = std.json.Cursor.new(bytes.view_of())
+    let root = doc.next_doc() catch { _ => return [] }
+    let .Some(root) = root else { return [] }
+    let scenes = root.get_field("scenes") catch { _ => return [] }
+    let .Some(scenes) = scenes else { return [] }
+    let scs = scenes
+    let at = 0u64
+    loop {
+        let el = scs.next_elem() catch { _ => return [] }
+        let .Some(el) = el else { return [] }
+        if at == scene {
+            let parts = el.get_field("parts") catch { _ => return [] }
+            let .Some(parts) = parts else { return [] }
+            let ps = parts
+            loop {
+                let pe = ps.next_elem() catch { _ => return [] }
+                let .Some(pe) = pe else { return [] }
+                let id = pe.opt_str("instrument") catch { _ => continue } ?? ""
+                let match_it = if inst < COUNT {
+                    id == inst_id(inst)
+                } else if id == "captured" {
+                    ((pe.opt_str("id") catch { _ => .None }) ?? "") == cap_id
+                } else { false }
+                if !match_it { continue }
+                let notes = pe.get_field("notes") catch { _ => return [] }
+                let .Some(notes) = notes else { return [] }
+                let out: Vec<RollNote> = []
+                let ns = notes
+                loop {
+                    let ne = ns.next_elem() catch { _ => break }
+                    let .Some(ne) = ne else { break }
+                    if roll_note_at(ne) is .Some(n) { out.push(n) }
+                }
+                out.sort_by { a, b => roll_cmp(a, b) }
+                return out
+            }
+        }
+        at += 1u64
+    }
+}
+
+/// The notes of every other part of one scene, faint behind the roll's own.
+pub fn roll_ghosts_of(text: str, scene: u64, inst: u64, cap_id: str) -> Vec<RollNote> {
+    let bytes = std.bytes.of_str(text)
+    let doc = std.json.Cursor.new(bytes.view_of())
+    let root = doc.next_doc() catch { _ => return [] }
+    let .Some(root) = root else { return [] }
+    let scenes = root.get_field("scenes") catch { _ => return [] }
+    let .Some(scenes) = scenes else { return [] }
+    let scs = scenes
+    let at = 0u64
+    loop {
+        let el = scs.next_elem() catch { _ => return [] }
+        let .Some(el) = el else { return [] }
+        if at == scene {
+            let parts = el.get_field("parts") catch { _ => return [] }
+            let .Some(parts) = parts else { return [] }
+            let out: Vec<RollNote> = []
+            let ps = parts
+            loop {
+                let pe = ps.next_elem() catch { _ => break }
+                let .Some(pe) = pe else { break }
+                let id = pe.opt_str("instrument") catch { _ => continue } ?? ""
+                let skip = if inst < COUNT {
+                    id == "" || id == inst_id(inst)
+                } else if id == "captured" {
+                    ((pe.opt_str("id") catch { _ => .None }) ?? "") == cap_id
+                } else if id == "" { true } else { false }
+                if skip { continue }
+                let notes = pe.get_field("notes") catch { _ => continue }
+                let .Some(notes) = notes else { continue }
+                let ns = notes
+                loop {
+                    let ne = ns.next_elem() catch { _ => break }
+                    let .Some(ne) = ne else { break }
+                    if roll_note_at(ne) is .Some(n) { out.push(n) }
+                }
+            }
+            return out
+        }
+        at += 1u64
+    }
+}
+
+/// The beat the playhead is at inside `scene`, if it is in that scene now: while a loop of it runs, or while the
+/// playhead stands in it, clamped to the scene's beats.
+pub fn roll_head_beat(meta: Meta, pos: f64, loop_scene: i64, scene: u64, beats: f64) -> Option<f64> {
+    if scene >= meta.scenes.len() { return .None }
+    let sc = meta.scenes[scene]
+    if loop_scene >= 0 && loop_scene.to_u64() == scene {
+        return .Some(std.num.clamp<f64>((pos - sc.start) * sc.bpm / 60.0, 0.0, beats))
+    }
+    if pos >= sc.start - 0.002 && pos < sc.start + sc.dur {
+        return .Some(std.num.clamp<f64>((pos - sc.start) * sc.bpm / 60.0, 0.0, beats))
+    }
+    .None
+}
+
+// ---- pointer and keys, as one plain value -------------------------------------------------------
+
+/// What a finger, a mouse wheel or a key did on a canvas view, in the box's own points: the one shape both the roll
+/// and the wave send up, mapped from `ui.InputEvent` in their draw.
+@derive(Copy)
+pub struct PointerInput {
+    /// 0 down, 1 move, 2 up, 3 cancel, 4 wheel, 5 key (see the `PI_` constants).
+    pub kind: u8 = 0u8
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub rect_w: f32 = 0.0
+    pub rect_h: f32 = 0.0
+    pub wheel_dx: f32 = 0.0
+    pub wheel_dy: f32 = 0.0
+    pub shift: bool = false
+    pub cmd: bool = false
+    pub ctrl: bool = false
+    pub opt: bool = false
+    /// A `KEY_` code, or `KEY_CHAR` plus the character's scalar for a letter key.
+    pub key: u32 = 0u32
+}
+
+pub const PI_DOWN: u8 = 0u8
+pub const PI_MOVE: u8 = 1u8
+pub const PI_UP: u8 = 2u8
+pub const PI_CANCEL: u8 = 3u8
+pub const PI_WHEEL: u8 = 4u8
+pub const PI_KEY: u8 = 5u8
+
+/// The key code of a Vein key, for `PointerInput.key`.
+pub fn pointer_key(key: ui.KeyIn) -> u32 {
+    match key {
+        .Left => KEY_LEFT,
+        .Right => KEY_RIGHT,
+        .Up => KEY_UP,
+        .Down => KEY_DOWN,
+        .Delete => KEY_DELETE,
+        .Backspace => KEY_BACK,
+        .Escape => KEY_ESCAPE,
+        .Space => KEY_SPACE,
+        .Char { ch } => KEY_CHAR + ch,
+        _ => KEY_NONE,
+    }
+}
+
+/// Maps a Vein input event to a `PointerInput`; nothing for hover, focus, text composition or a right button.
+/// `live` says whether a drag or marquee is in progress, whose moves are the only ones told (a resting mouse is not).
+pub fn pointer_input(ev: ui.InputEvent, live: bool) -> Option<PointerInput> {
+    let base = PointerInput { x: ev.x, y: ev.y, rect_w: ev.rect.w, rect_h: ev.rect.h, shift: ev.mods.shift, cmd: ev.mods.cmd, ctrl: ev.mods.ctrl, opt: ev.mods.opt }
+    match ev.kind {
+        .Down { button: .Left, .. } => .Some(PointerInput { kind: PI_DOWN, ..base }),
+        .Down { .. } => .None,
+        .Move => if live { .Some(PointerInput { kind: PI_MOVE, ..base }) } else { .None },
+        .Up { .. } => .Some(PointerInput { kind: PI_UP, ..base }),
+        .Cancel => .Some(PointerInput { kind: PI_CANCEL, ..base }),
+        .Wheel { dx, dy, .. } => .Some(PointerInput { kind: PI_WHEEL, wheel_dx: dx, wheel_dy: dy, ..base }),
+        .Key { key, .. } => .Some(PointerInput { kind: PI_KEY, key: pointer_key(key), ..base }),
+        .Text { text } => {
+            if text.len() == 1u64 && text.byte(0u64) >= 32u8 {
+                .Some(PointerInput { kind: PI_KEY, key: KEY_CHAR + text.byte(0u64).to_u32(), ..base })
+            } else { .None }
+        },
+        _ => .None,
+    }
+}

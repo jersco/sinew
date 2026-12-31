@@ -87,7 +87,7 @@ pub fn editor_layer(s: App, mut v: ui.View<Msg>, e: vein.Env, w: f32, h: f32) {
                 editor_songs(s, mut v, e, wide)
                 editor_files_wide(s, mut v, e)
                 editor_views(s, mut v, e, wide)
-                if s.editor_view == 1u8 { editor_field(s, mut v, e, wide, dh) } else { editor_roll(s, mut v, e, wide, dh) }
+                if s.editor_view == 1u8 { editor_field(s, mut v, e, wide, dh) } else { editor_roll(s, mut v, e, wide, dh, dw) }
                 editor_status(s, mut v, e, wide)
             }
         }
@@ -245,37 +245,11 @@ pub fn editor_views(s: App, mut v: ui.View<Msg>, e: vein.Env, wide: bool) {
     }
 }
 
-/// The song view: a plain piano roll of the chosen instrument in the chosen scene, drawn on a canvas that takes the
-/// pointer and the keyboard itself (click to add, drag to move, the right edge to lengthen, the bottom to set velocity,
-/// Delete to remove, arrows to nudge). It reads the same score text the JSON view edits.
+/// The song view: a plain piano roll of the chosen instrument in the chosen scene, drawn by Vein's canvas and
+/// taking its gestures itself (see roll_view.blood). It reads the same score text the JSON view edits.
 @inline
-pub fn editor_roll(s: App, mut v: ui.View<Msg>, e: vein.Env, wide: bool, dh: f32) {
-    let _ = e
-    let inst = std.num.min<u64>(s.roll_inst, COUNT + s.meta.caps.len() - 1u64)
-    let sc = if s.meta.scenes.len() > s.roll_scene { s.meta.scenes[s.roll_scene].clone() } else { SceneInfo {} }
-    let beats = std.num.max<f64>(1.0, sc.bars * sc.beats_per_bar)
-    let bpb = std.num.max<f64>(1.0, sc.beats_per_bar)
-    let grid = if s.rec_grid == 1u8 { 0.5 } else if s.rec_grid == 2u8 { 0.25 } else { 0.0 }
-    let cap_idx = if inst >= COUNT { inst - COUNT } else { 999u64 }
-    let cap_id = if cap_idx < s.meta.caps.len() { s.meta.caps[cap_idx].id.clone() } else { "".clone() }
-    let color = s.slot_hex(inst)
-    let data = if inst < COUNT { roll_data(s.draft.clone(), s.roll_scene, inst) } else { roll_data_cap(s.draft.clone(), s.roll_scene, cap_id.clone()) }
-    let ghosts = if inst < COUNT { roll_ghosts(s.draft.clone(), s.roll_scene, inst) } else { roll_ghosts_cap(s.draft.clone(), s.roll_scene, cap_id) }
-    let bpm = if sc.bpm > 1.0 { sc.bpm } else { 100.0 }
-    let rh = std.num.max<f32>(if wide { 220.0 } else { 170.0 }, dh - if wide { 276.0 } else { 306.0 })
-    v.col("rollbox", ui.Box { w: .Fill, h: .Fixed(rh), style: v.style(ui.Style { bg: .Some(rgb(PANEL_DEEP)), pad: ui.Insets.zero(), border_w: HAIR, border: .Some(rgb(LEAD_HI)), transition: .Snap }) }) { mut v =>
-        if s.local {
-            // No canvas plugin in this build: the notes are shown as the arrangement draws them, to look at.
-            let high = rh - 2.0
-            for k in 0..s.meta.clips.len() {
-                if s.meta.clips[k].scene == s.roll_scene && s.meta.clips[k].slot == inst {
-                    v.stack("roll-notes", ui.Box { w: .Fill, h: .Fixed(high) }) { mut v => still_roll(mut v, s.meta.clips[k], hex_u32(s.slot_hex(s.meta.clips[k].slot)), beats, bpb, high) }
-                }
-            }
-            return
-        }
-        native.show(mut v, "roll", synth.View.Roll { scene: s.roll_scene.to_i64(), instrument: inst.to_i64(), color, data, ghosts, beats, bpb, grid, start: sc.start, bpm }, .Fill, .Fill, 0.0, { ev => .Some(.Heard(ev)) }, true)
-    }
+pub fn editor_roll(s: App, mut v: ui.View<Msg>, e: vein.Env, wide: bool, dh: f32, dw: f32) {
+    roll_view(s, mut v, e, wide, dh, dw)
 }
 
 /// The text field: the score as text, in the editor's dark colours, square and hairline-edged.
@@ -311,9 +285,7 @@ pub fn editor_status(s: App, mut v: ui.View<Msg>, e: vein.Env, wide: bool) {
         } else if s.notice != "" {
             mono1(mut v, e, "notice", s.notice.clone(), 10.0, ui.FACE_MEDIUM, rgb(RED), 0.6)
         } else if s.editor_view == 0u8 {
-            if s.local {
-                caps1(mut v, e, "hint", "This scene as it is written. Its notes are changed under JSON.", 11.0, ui.FACE_REGULAR, rgb(ASH))
-            } else if wide {
+            if wide {
                 mono1(mut v, e, "hint", "CLICK ADDS  ·  DRAG MOVES  ·  EDGE LENGTHENS  ·  BOTTOM SETS VELOCITY  ·  SHIFT-DRAG SELECTS  ·  CMD/CTRL C, V  ·  DELETE  ·  ARROWS  ·  WHEEL SCROLLS  ·  CMD/CTRL-WHEEL ZOOMS", 8.5, ui.FACE_MEDIUM, rgb(ASH), 0.4)
             } else {
                 mono1(mut v, e, "hint", "CLICK ADDS · DRAG MOVES · EDGE LENGTHENS · BOTTOM SETS VELOCITY · SHIFT-DRAG SELECTS", 7.0, ui.FACE_MEDIUM, rgb(ASH), 0.3)
@@ -324,16 +296,3 @@ pub fn editor_status(s: App, mut v: ui.View<Msg>, e: vein.Env, wide: bool) {
     }
 }
 
-/// The notes of one scene to look at: bars and beats as fine lines on the dark, the notes in the light of their instrument over them.
-fn still_roll(mut v: ui.View<Msg>, clip: Clip, hue: u32, beats: f64, bpb: f64, high: f32) {
-    let size = ui.Size { w: v.width(), h: high }
-    v.canvas_static("beats", size) { mut g =>
-        let many = std.num.min<u64>(beats.ceil().to_u64(), 240u64)
-        let bar = std.num.max<u64>(bpb.to_u64(), 1u64)
-        for b in 0..many {
-            let x = 4.0 + (b.to_f64() / beats).to_f32() * (size.w - 8.0)
-            g.line(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x, size.h), ui.canvas.StrokeStyle { width: 1.0, ink: rgb(0xFFFFFFu32, if b % bar == 0u64 { 0.10 } else { 0.035 }) })
-        }
-    }
-    clip_notes(mut v, clip, size, true, true, -1.0, hue)
-}
