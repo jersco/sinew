@@ -1,0 +1,234 @@
+/// `PyRandom`: Python's `random.Random(seed)` for integer seeds, draw for draw.
+///
+/// The Mersenne Twister seeding (`init_by_array` over the absolute seed's 32-bit words),
+/// the tempered 32-bit output, `random`'s 53-bit assembly, `_randbelow`'s rejection on
+/// `getrandbits`, and the `gauss` cache all follow CPython's `random` module, so a stream
+/// ported from Python stays in step across these calls.
+namespace numbers
+
+/// Python's Mersenne Twister stream with its cached Gaussian spare.
+pub struct PyRandom {
+    state: Vec<u32>
+    index: u64
+    gauss_spare: Option<f64>
+}
+
+const MT_N: u64 = 624
+const MT_M: u64 = 397
+const MT_MATRIX_A: u32 = 0x9908b0dfu32
+const MT_UPPER_MASK: u32 = 0x80000000u32
+const MT_LOWER_MASK: u32 = 0x7fffffffu32
+
+/// A `PyRandom` seeded from an integer, as `random.Random(seed)` (negative seeds use their absolute value).
+pub fn PyRandom.from_seed(seed: i64) -> PyRandom {
+    let magnitude: u64 = if seed >= 0 { seed.to_u64() } else { seed.to_u64().wrapping_neg() }
+    let key: Vec<u32> = Vec.with_capacity(4u64)
+    if magnitude == 0u64 {
+        key.push(0u32)
+    } else {
+        let rest = magnitude
+        while rest > 0u64 {
+            key.push((rest & 0xffffffffu64).to_u32())
+            rest >>= 32
+        }
+    }
+    let state: Vec<u32> = Vec.filled(MT_N, 0u32)
+    state[0] = 19650218u32
+    for i in 1..MT_N {
+        let previous = state[i - 1u64]
+        let stirred = previous ^ (previous >> 30u32)
+        state[i] = stirred.wrapping_mul(1812433253u32).wrapping_add(i.to_u32())
+    }
+    let i: u64 = 1
+    let j: u64 = 0
+    let first_rounds = if MT_N > key.len() { MT_N } else { key.len() }
+    let rounds_left: u64 = first_rounds
+    while rounds_left > 0u64 {
+        rounds_left -= 1u64
+        let previous = state[i - 1u64]
+        let stirred = state[i] ^ ((previous ^ (previous >> 30u32)).wrapping_mul(1664525u32))
+        state[i] = stirred.wrapping_add(key[j]).wrapping_add(j.to_u32())
+        i += 1u64
+        j += 1u64
+        if i >= MT_N {
+            state[0] = state[MT_N - 1u64]
+            i = 1
+        }
+        if j >= key.len() { j = 0 }
+    }
+    rounds_left = MT_N - 1u64
+    while rounds_left > 0u64 {
+        rounds_left -= 1u64
+        let previous = state[i - 1u64]
+        let stirred = state[i] ^ ((previous ^ (previous >> 30u32)).wrapping_mul(1566083941u32))
+        state[i] = stirred.wrapping_sub(i.to_u32())
+        i += 1u64
+        if i >= MT_N {
+            state[0] = state[MT_N - 1u64]
+            i = 1
+        }
+    }
+    state[0] = 0x80000000u32
+    PyRandom { state, index: MT_N, gauss_spare: Option.None }
+}
+
+fn mt_twist(mut rng: PyRandom) {
+    let count_m = MT_N - MT_M
+    for kk in 0..count_m {
+        let y = (rng.state[kk] & MT_UPPER_MASK) | (rng.state[kk + 1u64] & MT_LOWER_MASK)
+        let value = rng.state[kk + MT_M] ^ (y >> 1u32)
+        if (y & 1u32) != 0u32 { value ^= MT_MATRIX_A }
+        rng.state[kk] = value
+    }
+    for kk in count_m..(MT_N - 1u64) {
+        let y = (rng.state[kk] & MT_UPPER_MASK) | (rng.state[kk + 1u64] & MT_LOWER_MASK)
+        let value = rng.state[kk + MT_M - MT_N] ^ (y >> 1u32)
+        if (y & 1u32) != 0u32 { value ^= MT_MATRIX_A }
+        rng.state[kk] = value
+    }
+    let y = (rng.state[MT_N - 1u64] & MT_UPPER_MASK) | (rng.state[0] & MT_LOWER_MASK)
+    let value = rng.state[MT_M - 1u64] ^ (y >> 1u32)
+    if (y & 1u32) != 0u32 { value ^= MT_MATRIX_A }
+    rng.state[MT_N - 1u64] = value
+    rng.index = 0
+}
+
+fn next_u32_word(mut rng: PyRandom) -> u32 {
+    if rng.index >= MT_N {
+        mt_twist(mut rng)
+    }
+    let y = rng.state[rng.index]
+    rng.index += 1u64
+    y ^= y >> 11u32
+    y ^= (y << 7u32) & 0x9d2c5680u32
+    y ^= (y << 15u32) & 0xefc60000u32
+    y ^= y >> 18u32
+    y
+}
+
+/// `count` random bits as an integer in [0, 2^count), as Python's `getrandbits`
+/// for the word sizes `_randbelow` needs here.
+fn random_bits(mut rng: PyRandom, count: u64) -> u64 {
+    if count == 0u64 { return 0u64 }
+    if count <= 32u64 {
+        return (next_u32_word(mut rng) >> (32u64 - count).to_u32()).to_u64()
+    }
+    let low = next_u32_word(mut rng).to_u64()
+    let high = next_u32_word(mut rng).to_u64()
+    ((high << 32) | low) >> (64u64 - count)
+}
+
+fn randbelow(mut rng: PyRandom, limit: u64) -> u64 {
+    if limit == 0u64 { return 0u64 }
+    let bits = 64u64 - limit.leading_zeros()
+    loop {
+        let drawn = random_bits(mut rng, bits)
+        if drawn < limit { return drawn }
+    }
+}
+
+/// One float in [0, 1), as Python's `random()`.
+pub fn PyRandom.random(mut rng: PyRandom) -> f64 {
+    let high_part = (next_u32_word(mut rng) >> 5u32).to_f64()
+    let low_part = (next_u32_word(mut rng) >> 6u32).to_f64()
+    (high_part * 67108864.0 + low_part) * (1.0 / 9007199254740992.0)
+}
+
+/// One float from [low, high), as Python's `uniform`.
+pub fn PyRandom.uniform(mut rng: PyRandom, low: f64, high: f64) -> f64 {
+    low + (high - low) * rng.random()
+}
+
+/// One integer from [low, high] inclusive, as Python's `randint`.
+pub fn PyRandom.randint(mut rng: PyRandom, low: i64, high: i64) -> i64 {
+    let width = high.to_u64().wrapping_sub(low.to_u64()).wrapping_add(1u64)
+    low.to_u64().wrapping_add(randbelow(mut rng, width)).to_i64()
+}
+
+/// One index from [0, count) by `_randbelow`, as Python's `choice` picks.
+pub fn PyRandom.choice_index(mut rng: PyRandom, count: u64) -> u64 {
+    randbelow(mut rng, count)
+}
+
+/// One element of `values`, as Python's `choice`.
+pub fn PyRandom.choice<T: std.Clone>(mut rng: PyRandom, values: [T]) -> T {
+    let picked = rng.choice_index(values.len())
+    values[picked].clone()
+}
+
+/// One Gaussian float, as Python's `gauss`: pairs of calls share one pair of uniforms
+/// through the cached spare, cosine first then sine.
+pub fn PyRandom.gauss(mut rng: PyRandom, mean: f64, deviation: f64) -> f64 {
+    let cached = rng.gauss_spare
+    rng.gauss_spare = Option.None
+    match cached {
+        Option.Some(spare) => mean + spare * deviation,
+        Option.None => {
+            let angle = rng.random() * 6.283185307179586
+            let radius = (-2.0 * (1.0 - rng.random()).ln()).sqrt()
+            let first = angle.cos() * radius
+            rng.gauss_spare = Option.Some(angle.sin() * radius)
+            mean + first * deviation
+        }
+    }
+}
+
+/// One exponential float with the given rate, as Python's `expovariate(rate)`.
+pub fn PyRandom.expovariate(mut rng: PyRandom, rate: f64) -> f64 {
+    -(1.0 - rng.random()).ln() / rate
+}
+
+/// `count` distinct elements of `population` in selection order, as Python's `sample`:
+/// the pool method for populations near the sample size, the selected-set method otherwise.
+pub fn PyRandom.sample<T: std.Clone>(mut rng: PyRandom, population: [T], count: u64) -> Vec<T> {
+    let total = population.len()
+    let wanted = if count < total { count } else { total }
+    let out: Vec<T> = Vec.with_capacity(wanted)
+    let set_size: u64 = 21
+    if wanted > 5u64 {
+        let target = wanted * 3u64
+        let power_of_four: u64 = 1
+        while power_of_four < target {
+            power_of_four *= 4u64
+        }
+        set_size += power_of_four
+    }
+    if total <= set_size {
+        let pool: Vec<T> = population.to_vec()
+        for i in 0..wanted {
+            let picked = randbelow(mut rng, total - i)
+            out.push(pool[picked].clone())
+            let last_open = total - i - 1u64
+            pool[picked] = pool[last_open].clone()
+        }
+    } else {
+        let selected: Vec<u64> = Vec.with_capacity(wanted)
+        for _ in 0..wanted {
+            let picked = randbelow(mut rng, total)
+            let taken = true
+            while taken {
+                taken = false
+                for earlier in selected.view_of() {
+                    if earlier == picked {
+                        taken = true
+                        picked = randbelow(mut rng, total)
+                    }
+                }
+            }
+            selected.push(picked)
+            out.push(population[picked].clone())
+        }
+    }
+    out
+}
+
+/// Shuffles a vector in place, as Python's `shuffle`: from the end, each position swaps
+/// with a `_randbelow` pick from the positions up to and including it.
+pub fn PyRandom.shuffle<T: std.Storable + ?Discard>(mut rng: PyRandom, mut values: Vec<T>) {
+    let i: u64 = values.len()
+    while i > 1u64 {
+        i -= 1u64
+        let j = randbelow(mut rng, i + 1u64)
+        values.swap(i, j)
+    }
+}

@@ -1,0 +1,183 @@
+/// Sound files as bytes: WAV reading and writing exactly as `load`/`save` in
+/// `compose/song.py` do them, plus raw little-endian f32 as `np.fromfile`/`tofile`.
+/// The package has no capabilities, so everything here is bytes in, bytes out.
+namespace numbers
+
+/// A WAV problem, in words.
+pub enum WavError {
+    Fail { text: str }
+}
+
+fn wav_fail(text: str) -> WavError {
+    WavError.Fail { text: text.clone() }
+}
+
+fn u16_at(bytes: [u8], at: u64) -> u64 {
+    if at + 2u64 > bytes.len() { return 0u64 }
+    bytes[at].to_u64() | (bytes[at + 1u64].to_u64() << 8)
+}
+
+fn u32_at(bytes: [u8], at: u64) -> u64 {
+    if at + 4u64 > bytes.len() { return 0u64 }
+    bytes[at].to_u64() | (bytes[at + 1u64].to_u64() << 8) | (bytes[at + 2u64].to_u64() << 16) | (bytes[at + 3u64].to_u64() << 24)
+}
+
+fn tag_is(bytes: [u8], at: u64, tag: str) -> bool {
+    if at + 4u64 > bytes.len() { return false }
+    bytes[at] == tag.byte(0u64) && bytes[at + 1u64] == tag.byte(1u64) && bytes[at + 2u64] == tag.byte(2u64) && bytes[at + 3u64] == tag.byte(3u64)
+}
+
+fn signed_sample(bytes: [u8], at: u64, width: u64) -> f64 {
+    let magnitude: u64 = 0
+    for i in 0..width {
+        magnitude |= bytes[at + i].to_u64() << (8u64 * i)
+    }
+    let modulus: u64 = 1u64 << (8u64 * width)
+    let sign_bit: u64 = modulus / 2u64
+    let signed: i64 = if magnitude >= sign_bit {
+        magnitude.to_i64() - modulus.to_i64()
+    } else {
+        magnitude.to_i64()
+    }
+    signed.to_f64() / sign_bit.to_f64()
+}
+
+/// Reads WAV bytes as a list of per-channel sample lists, deinterleaving the frames.
+/// 16, 24 and 32-bit PCM are scaled by 2^15, 2^23 and 2^31 respectively, exactly as
+/// `song.load` (the sample rate is not resampled, matching `load`).
+pub fn wav_load(bytes: [u8]) -> Vec<Vec<f64>> fails { WavError } {
+    if bytes.len() < 12u64 { fail wav_fail("not a WAV file: the file is too short") }
+    if !tag_is(bytes, 0u64, "RIFF") || !tag_is(bytes, 8u64, "WAVE") {
+        fail wav_fail("not a WAV file: no RIFF/WAVE header (only WAV is read here)")
+    }
+    let pos: u64 = 12
+    let have_fmt = false
+    let have_data = false
+    let format: u64 = 0
+    let channels: u64 = 0
+    let bits: u64 = 0
+    let data_at: u64 = 0
+    let data_len: u64 = 0
+    while pos + 8u64 <= bytes.len() {
+        let size = u32_at(bytes, pos + 4u64)
+        let body = pos + 8u64
+        if tag_is(bytes, pos, "fmt ") {
+            if size < 16u64 || body + 16u64 > bytes.len() { fail wav_fail("WAV fmt chunk is too short") }
+            format = u16_at(bytes, body)
+            channels = u16_at(bytes, body + 2u64)
+            bits = u16_at(bytes, body + 14u64)
+            have_fmt = true
+        } else if tag_is(bytes, pos, "data") {
+            let available = bytes.len() - body
+            data_at = body
+            data_len = if size < available { size } else { available }
+            have_data = true
+        }
+        if size > bytes.len() { break }
+        let next = body + size + (size & 1u64)
+        if next <= pos { break }
+        pos = next
+    }
+    if !have_fmt { fail wav_fail("WAV file has no fmt chunk") }
+    if !have_data { fail wav_fail("WAV file has no data chunk") }
+    if channels == 0u64 { fail wav_fail("WAV file has an odd channel count (0)") }
+    if format != 1u64 { fail wav_fail("unsupported WAV encoding ${format} (need PCM)") }
+    if bits != 16u64 && bits != 24u64 && bits != 32u64 {
+        fail wav_fail("unsupported PCM bit depth ${bits} (need 16, 24 or 32 bit)")
+    }
+    let width = bits / 8u64
+    let frame_bytes = width * channels
+    let frames = data_len / frame_bytes
+    let out: Vec<Vec<f64>> = Vec.with_capacity(channels)
+    for _ in 0..channels {
+        out.push(Vec.with_capacity(frames))
+    }
+    for frame in 0..frames {
+        let base = data_at + frame * frame_bytes
+        for channel in 0..channels {
+            out[channel].push(signed_sample(bytes, base + channel * width, width))
+        }
+    }
+    out
+}
+
+fn put_tag(mut bytes: std.bytes.Bytes, tag: str) {
+    for i in 0..4u64 {
+        bytes.push_byte(tag.byte(i))
+    }
+}
+
+fn put_u16(mut bytes: std.bytes.Bytes, value: u64) {
+    bytes.push_byte((value & 0xffu64).to_u8())
+    bytes.push_byte(((value >> 8) & 0xffu64).to_u8())
+}
+
+fn put_u32(mut bytes: std.bytes.Bytes, value: u64) {
+    bytes.push_byte((value & 0xffu64).to_u8())
+    bytes.push_byte(((value >> 8) & 0xffu64).to_u8())
+    bytes.push_byte(((value >> 16) & 0xffu64).to_u8())
+    bytes.push_byte(((value >> 24) & 0xffu64).to_u8())
+}
+
+/// Writes per-channel sample lists as interleaved 16-bit PCM WAV bytes at `rate`,
+/// exactly as `song.save`: clamp to [-1, 1], scale by 32767, cut towards zero.
+/// Channels shorter than the first are padded with silence.
+pub fn wav_save(channels: Vec<Vec<f64>>, rate: u64) -> Vec<u8> {
+    let channel_count = channels.len()
+    let frames: u64 = if channel_count == 0u64 { 0u64 } else { channels[0].len() }
+    let data_len = frames * channel_count * 2u64
+    let bytes = std.bytes.Bytes.with_capacity(44u64 + data_len)
+    put_tag(mut bytes, "RIFF")
+    put_u32(mut bytes, 36u64 + data_len)
+    put_tag(mut bytes, "WAVE")
+    put_tag(mut bytes, "fmt ")
+    put_u32(mut bytes, 16u64)
+    put_u16(mut bytes, 1u64)
+    put_u16(mut bytes, channel_count)
+    put_u32(mut bytes, rate)
+    put_u32(mut bytes, rate * channel_count * 2u64)
+    put_u16(mut bytes, channel_count * 2u64)
+    put_u16(mut bytes, 16u64)
+    put_tag(mut bytes, "data")
+    put_u32(mut bytes, data_len)
+    for frame in 0..frames {
+        for channel in 0..channel_count {
+            let value: f64 = if frame < channels[channel].len() { channels[channel][frame] } else { 0.0 }
+            let clipped = clip_value(value, -1.0, 1.0)
+            let scaled = if clipped != clipped { 0.0 } else { clipped * 32767.0 }
+            let sample = scaled.to_i64().to_u64()
+            bytes.push_byte((sample & 0xffu64).to_u8())
+            bytes.push_byte(((sample >> 8) & 0xffu64).to_u8())
+        }
+    }
+    bytes.into_vec()
+}
+
+/// Samples as raw little-endian f32 bytes, as `np.array(samples, '<f4').tobytes()`.
+pub fn f32_bytes_from_samples(samples: [f64]) -> Vec<u8> {
+    let bytes = std.bytes.Bytes.with_capacity(samples.len() * 4u64)
+    for sample in samples {
+        let bits = sample.to_f32().to_bits().to_u64()
+        bytes.push_byte((bits & 0xffu64).to_u8())
+        bytes.push_byte(((bits >> 8) & 0xffu64).to_u8())
+        bytes.push_byte(((bits >> 16) & 0xffu64).to_u8())
+        bytes.push_byte(((bits >> 24) & 0xffu64).to_u8())
+    }
+    bytes.into_vec()
+}
+
+/// Raw little-endian f32 bytes as f64 samples, as `np.fromfile(bytes, '<f4')`:
+/// a trailing partial sample is ignored.
+pub fn f32_samples_from_bytes(bytes: [u8]) -> Vec<f64> {
+    let count = bytes.len() / 4u64
+    let out: Vec<f64> = Vec.with_capacity(count)
+    for i in 0..count {
+        let at = 4u64 * i
+        let bits: u32 = bytes[at].to_u32()
+            | (bytes[at + 1u64].to_u32() << 8)
+            | (bytes[at + 2u64].to_u32() << 16)
+            | (bytes[at + 3u64].to_u32() << 24)
+        out.push(std.f32.from_bits(bits).to_f64())
+    }
+    out
+}

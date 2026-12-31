@@ -1,0 +1,552 @@
+/// One-dimensional f64 vectors: the `np.*` one-liners the Python tools actually use,
+/// with numpy's conventions (`linspace` endpoints, linear percentile/interp, centred
+/// `convolve`/`correlate` modes, population standard deviation, highest-first polynomial
+/// coefficients). FFT-backed convolution takes over where direct convolution would be slow.
+namespace numbers
+
+/// The plain sum of the values, in order.
+pub fn sum_values(values: [f64]) -> f64 {
+    let total: f64 = 0.0
+    for value in values {
+        total += value
+    }
+    total
+}
+
+/// The arithmetic mean.
+pub fn mean(values: [f64]) -> f64 {
+    if values.len() == 0 { return 0.0 }
+    sum_values(values) / values.len().to_f64()
+}
+
+/// The population standard deviation (numpy's default, ddof 0).
+pub fn standard_deviation(values: [f64]) -> f64 {
+    if values.len() == 0 { return 0.0 }
+    let centre = mean(values)
+    let total: f64 = 0.0
+    for value in values {
+        let drift = value - centre
+        total += drift * drift
+    }
+    (total / values.len().to_f64()).sqrt()
+}
+
+/// The largest value.
+pub fn maximum(values: [f64]) -> f64 {
+    let out: f64 = if values.len() == 0 { 0.0 } else { values[0] }
+    for value in values {
+        if value > out { out = value }
+    }
+    out
+}
+
+/// The smallest value.
+pub fn minimum(values: [f64]) -> f64 {
+    let out: f64 = if values.len() == 0 { 0.0 } else { values[0] }
+    for value in values {
+        if value < out { out = value }
+    }
+    out
+}
+
+fn compare_values(left: f64, right: f64) -> i64 {
+    if left != left { return if right != right { 0 } else { 1 } }
+    if right != right { return -1 }
+    if left < right { return -1 }
+    if left > right { return 1 }
+    0
+}
+
+/// Indices that would sort the values ascending, stably (equal values keep their order),
+/// as `np.argsort(values, kind='stable')`.
+pub fn argsort(values: [f64]) -> Vec<u64> {
+    let count = values.len()
+    let indices: Vec<u64> = Vec.with_capacity(count)
+    for i in 0..count {
+        indices.push(i)
+    }
+    if count < 2 { return indices }
+    let auxiliary: Vec<u64> = Vec.filled(count, 0u64)
+    let width: u64 = 1
+    while width < count {
+        let start: u64 = 0
+        while start < count {
+            let middle = if start + width < count { start + width } else { count }
+            let end = if start + 2u64 * width < count { start + 2u64 * width } else { count }
+            let left: u64 = start
+            let right: u64 = middle
+            let place: u64 = start
+            while left < middle && right < end {
+                if compare_values(values[indices[right]], values[indices[left]]) < 0 {
+                    auxiliary[place] = indices[right]
+                    right += 1u64
+                } else {
+                    auxiliary[place] = indices[left]
+                    left += 1u64
+                }
+                place += 1u64
+            }
+            while left < middle {
+                auxiliary[place] = indices[left]
+                left += 1u64
+                place += 1u64
+            }
+            while right < end {
+                auxiliary[place] = indices[right]
+                right += 1u64
+                place += 1u64
+            }
+            start += 2u64 * width
+        }
+        for i in 0..count {
+            indices[i] = auxiliary[i]
+        }
+        width *= 2u64
+    }
+    indices
+}
+
+/// The values sorted ascending.
+pub fn sorted_values(values: [f64]) -> Vec<f64> {
+    let order = argsort(values)
+    let out: Vec<f64> = Vec.with_capacity(values.len())
+    for index in order {
+        out.push(values[index])
+    }
+    out
+}
+
+/// The middle value: the centre element, or the mean of the two centre elements.
+pub fn median(values: [f64]) -> f64 {
+    if values.len() == 0 { return 0.0 }
+    let sorted = sorted_values(values)
+    let middle = sorted.len() / 2u64
+    if sorted.len() % 2u64 == 1u64 {
+        sorted[middle]
+    } else {
+        (sorted[middle - 1u64] + sorted[middle]) / 2.0
+    }
+}
+
+/// The `q`th percentile (q in [0, 100]) by linear interpolation between closest ranks,
+/// as numpy's default method.
+pub fn percentile(values: [f64], q: f64) -> f64 {
+    if values.len() == 0 { return 0.0 }
+    let sorted = sorted_values(values)
+    if sorted.len() == 1 { return sorted[0] }
+    let rank = (clip_value(q, 0.0, 100.0) / 100.0) * (sorted.len() - 1u64).to_f64()
+    let lower = rank.floor()
+    if lower >= (sorted.len() - 1u64).to_f64() { return sorted[sorted.len() - 1u64] }
+    let index = lower.to_u64()
+    let fraction = rank - lower
+    sorted[index] + fraction * (sorted[index + 1u64] - sorted[index])
+}
+
+/// Running totals, as `np.cumsum`.
+pub fn cumsum(values: [f64]) -> Vec<f64> {
+    let out: Vec<f64> = Vec.with_capacity(values.len())
+    let total: f64 = 0.0
+    for value in values {
+        total += value
+        out.push(total)
+    }
+    out
+}
+
+/// First differences between neighbouring values, as `np.diff`.
+pub fn diff(values: [f64]) -> Vec<f64> {
+    if values.len() < 2 { return [] }
+    let out: Vec<f64> = Vec.with_capacity(values.len() - 1u64)
+    for i in 1..values.len() {
+        out.push(values[i] - values[i - 1u64])
+    }
+    out
+}
+
+/// First differences applied `times` times, as `np.diff(values, times)`.
+pub fn diff_repeated(values: [f64], times: u64) -> Vec<f64> {
+    let out: Vec<f64> = Vec.with_capacity(values.len())
+    for value in values {
+        out.push(value)
+    }
+    for _ in 0..times {
+        out = diff(out)
+    }
+    out
+}
+
+/// `count` evenly spaced values from `start` to `stop` inclusive, as `np.linspace`:
+/// interior points are `start + i * step` and the last point is exactly `stop`.
+pub fn linspace(start: f64, stop: f64, count: u64) -> Vec<f64> {
+    if count == 0 { return [] }
+    if count == 1 { return [start] }
+    let step = (stop - start) / (count - 1u64).to_f64()
+    let out: Vec<f64> = Vec.with_capacity(count)
+    for i in 0..count {
+        out.push(start + i.to_f64() * step)
+    }
+    out[count - 1u64] = stop
+    out
+}
+
+/// `count` geometrically spaced positive values from `start` to `stop` inclusive,
+/// as `np.geomspace`, with both endpoints exact.
+pub fn geomspace(start: f64, stop: f64, count: u64) -> Vec<f64> {
+    if count == 0 { return [] }
+    let logs = linspace(start.ln(), stop.ln(), count)
+    let out: Vec<f64> = Vec.with_capacity(count)
+    for log_value in logs {
+        out.push(log_value.exp())
+    }
+    out[0] = start
+    if count > 1u64 { out[count - 1u64] = stop }
+    out
+}
+
+/// Values from `start` up to (not reaching) `stop` in steps of `step`, as `np.arange`
+/// on floats: the count is the ceiling of the span over the step.
+pub fn arange(start: f64, stop: f64, step: f64) -> Vec<f64> {
+    if step == 0.0 { return [] }
+    let span = (stop - start) / step
+    if !(span > 0.0) { return [] }
+    let count = span.ceil().to_u64()
+    let out: Vec<f64> = Vec.with_capacity(count)
+    for i in 0..count {
+        out.push(start + i.to_f64() * step)
+    }
+    out
+}
+
+/// The first index at which `value` could sit in the sorted `values` keeping order
+/// (existing equal values come first), as `np.searchsorted(values, value)` side left.
+pub fn searchsorted(values: [f64], value: f64) -> u64 {
+    let low: u64 = 0
+    let high: u64 = values.len()
+    while low < high {
+        let middle = (low + high) / 2u64
+        if values[middle] < value { low = middle + 1u64 } else { high = middle }
+    }
+    low
+}
+
+/// The first index at which `value` could sit after any existing equal values,
+/// as `np.searchsorted(values, value, side='right')`.
+pub fn searchsorted_right(values: [f64], value: f64) -> u64 {
+    let low: u64 = 0
+    let high: u64 = values.len()
+    while low < high {
+        let middle = (low + high) / 2u64
+        if value < values[middle] { high = middle } else { low = middle + 1u64 }
+    }
+    low
+}
+
+/// `searchsorted` for each query, in order.
+pub fn searchsorted_many(values: [f64], queries: [f64]) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(queries.len())
+    for query in queries {
+        out.push(searchsorted(values, query))
+    }
+    out
+}
+
+/// Linear interpolation at `x` on the increasing grid `grid_x`/`grid_y`, as `np.interp`
+/// with its default flat ends.
+pub fn interp(x: f64, grid_x: [f64], grid_y: [f64]) -> f64 {
+    let count = grid_x.len()
+    if count == 0 || grid_y.len() == 0 { return 0.0 }
+    if x <= grid_x[0] { return grid_y[0] }
+    if x >= grid_x[count - 1u64] { return grid_y[grid_y.len() - 1u64] }
+    let index = searchsorted(grid_x, x)
+    if grid_x[index] == x { return grid_y[index] }
+    let x0 = grid_x[index - 1u64]
+    let x1 = grid_x[index]
+    let y0 = grid_y[index - 1u64]
+    let y1 = grid_y[index]
+    y0 + (y1 - y0) * ((x - x0) / (x1 - x0))
+}
+
+/// `interp` at each query, in order.
+pub fn interp_many(queries: [f64], grid_x: [f64], grid_y: [f64]) -> Vec<f64> {
+    let out: Vec<f64> = Vec.with_capacity(queries.len())
+    for query in queries {
+        out.push(interp(query, grid_x, grid_y))
+    }
+    out
+}
+
+/// The Hann window of the given length, as `np.hanning` (length 1 gives `[1]`).
+pub fn hanning(count: u64) -> Vec<f64> {
+    if count == 0 { return [] }
+    if count == 1 { return [1.0] }
+    let out: Vec<f64> = Vec.with_capacity(count)
+    for i in 0..count {
+        out.push(0.5 - 0.5 * (6.283185307179586 * i.to_f64() / (count - 1u64).to_f64()).cos())
+    }
+    out
+}
+
+/// Which slice of a full convolution or correlation a mode keeps.
+@derive(Copy)
+pub enum ConvolutionMode {
+    Full
+    Same
+    Valid
+}
+
+fn convolve_full_direct(first: [f64], second: [f64]) -> Vec<f64> {
+    let out: Vec<f64> = Vec.filled(first.len() + second.len() - 1u64, 0.0)
+    for i in 0..first.len() {
+        for j in 0..second.len() {
+            out[i + j] += first[i] * second[j]
+        }
+    }
+    out
+}
+
+fn convolve_full(first: [f64], second: [f64]) -> Vec<f64> {
+    if first.len() == 0 || second.len() == 0 { return [] }
+    // Direct sums agree with numpy to the last bit on small inputs; the FFT path keeps
+    // the long smoothing convolutions of the tools fast.
+    if first.len() * second.len() > 2000000u64 {
+        return fft_convolve(first, second)
+    }
+    convolve_full_direct(first, second)
+}
+
+fn slice_mode(full: Vec<f64>, first_len: u64, second_len: u64, mode: ConvolutionMode, correlate: bool) -> Vec<f64> {
+    let shorter = if first_len < second_len { first_len } else { second_len }
+    let longer = if first_len < second_len { second_len } else { first_len }
+    match mode {
+        ConvolutionMode.Full => full,
+        ConvolutionMode.Valid => full.slice(shorter - 1u64, shorter - 1u64 + (longer - shorter + 1u64)),
+        ConvolutionMode.Same => {
+            let start = if correlate {
+                let by_kernel = (second_len - 1u64) / 2u64
+                if by_kernel < shorter - 1u64 { by_kernel } else { shorter - 1u64 }
+            } else {
+                (shorter - 1u64) / 2u64
+            }
+            full.slice(start, start + longer)
+        }
+    }
+}
+
+/// Full convolution of the two vectors, as `np.convolve(first, second)`.
+pub fn convolve(first: [f64], second: [f64]) -> Vec<f64> {
+    convolve_full(first, second)
+}
+
+/// Convolution kept to one slice of the full result: `Full` is everything, `Same` is the
+/// centred `max(len)` values, `Valid` only where the second vector overlaps completely.
+pub fn convolve_mode(first: [f64], second: [f64], mode: ConvolutionMode) -> Vec<f64> {
+    if first.len() == 0 || second.len() == 0 { return [] }
+    let full = convolve_full(first, second)
+    slice_mode(full, first.len(), second.len(), mode, false)
+}
+
+/// Cross-correlation, as `np.correlate(first, second)` in full: each lag sums
+/// `first[n + lag] * second[n]` over the overlap.
+pub fn correlate(first: [f64], second: [f64]) -> Vec<f64> {
+    if first.len() == 0 || second.len() == 0 { return [] }
+    let reversed: Vec<f64> = Vec.with_capacity(second.len())
+    let i: u64 = second.len()
+    while i > 0u64 {
+        i -= 1u64
+        reversed.push(second[i])
+    }
+    convolve_full(first, reversed)
+}
+
+/// Cross-correlation kept to one slice, as `np.correlate(first, second, mode)`.
+pub fn correlate_mode(first: [f64], second: [f64], mode: ConvolutionMode) -> Vec<f64> {
+    if first.len() == 0 || second.len() == 0 { return [] }
+    let full = correlate(first, second)
+    slice_mode(full, first.len(), second.len(), mode, true)
+}
+
+/// The Pearson correlation between the two vectors (the off-diagonal of `np.corrcoef`).
+pub fn corrcoef(first: [f64], second: [f64]) -> f64 {
+    let count = if first.len() < second.len() { first.len() } else { second.len() }
+    if count == 0 { return 0.0 }
+    let mean_first = mean(first)
+    let mean_second = mean(second)
+    let numerator: f64 = 0.0
+    let sum_first: f64 = 0.0
+    let sum_second: f64 = 0.0
+    for i in 0..count {
+        let drift_first = first[i] - mean_first
+        let drift_second = second[i] - mean_second
+        numerator += drift_first * drift_second
+        sum_first += drift_first * drift_first
+        sum_second += drift_second * drift_second
+    }
+    numerator / (sum_first * sum_second).sqrt()
+}
+
+/// The values rolled by `shift` places (positive shifts move elements to later indices),
+/// as `np.roll`; the shift wraps around the length.
+pub fn roll(values: [f64], shift: i64) -> Vec<f64> {
+    let count = values.len()
+    if count == 0 { return [] }
+    let length = count.to_i64()
+    let turned = shift % length
+    if turned < 0 { turned += length }
+    let amount = turned.to_u64()
+    let out: Vec<f64> = Vec.with_capacity(count)
+    for i in 0..count {
+        out.push(values[(i + count - amount) % count])
+    }
+    out
+}
+
+/// One value clamped into [low, high], as scalar `np.clip`.
+pub fn clip_value(value: f64, low: f64, high: f64) -> f64 {
+    if value < low { low } else if value > high { high } else { value }
+}
+
+/// Every value clamped into [low, high], as `np.clip` on a vector.
+pub fn clip_values(values: [f64], low: f64, high: f64) -> Vec<f64> {
+    let out: Vec<f64> = Vec.with_capacity(values.len())
+    for value in values {
+        out.push(clip_value(value, low, high))
+    }
+    out
+}
+
+/// Solves `matrix * x = rhs` for a square `matrix` (flat, row-major) by Gaussian
+/// elimination with partial pivoting, as `np.linalg.solve` on small systems.
+pub fn solve(matrix: [f64], rhs: [f64]) -> Vec<f64> {
+    let count = rhs.len()
+    let work: Vec<f64> = Vec.with_capacity(count * count)
+    for value in matrix {
+        work.push(value)
+    }
+    let values: Vec<f64> = Vec.with_capacity(count)
+    for value in rhs {
+        values.push(value)
+    }
+    if count == 0 { return values }
+    for column in 0..count {
+        let pivot_row: u64 = column
+        let pivot_size: f64 = work[column * count + column].abs()
+        for row in (column + 1u64)..count {
+            let size = work[row * count + column].abs()
+            if size > pivot_size {
+                pivot_size = size
+                pivot_row = row
+            }
+        }
+        if pivot_row != column {
+            for k in 0..count {
+                let held = work[column * count + k]
+                work[column * count + k] = work[pivot_row * count + k]
+                work[pivot_row * count + k] = held
+            }
+            let held = values[column]
+            values[column] = values[pivot_row]
+            values[pivot_row] = held
+        }
+        let pivot = work[column * count + column]
+        for row in (column + 1u64)..count {
+            let factor = work[row * count + column] / pivot
+            if factor != 0.0 {
+                for k in column..count {
+                    work[row * count + k] -= factor * work[column * count + k]
+                }
+                values[row] -= factor * values[column]
+            }
+        }
+    }
+    let solution: Vec<f64> = Vec.filled(count, 0.0)
+    let row: u64 = count
+    while row > 0u64 {
+        row -= 1u64
+        let total = values[row]
+        for k in (row + 1u64)..count {
+            total -= work[row * count + k] * solution[k]
+        }
+        solution[row] = total / work[row * count + row]
+    }
+    solution
+}
+
+/// Least-squares polynomial coefficients, highest degree first, as `np.polyfit(x, y, degree)`.
+/// The fit is done in a centred, scaled variable so long abscissae stay well conditioned,
+/// then the coefficients are converted back to powers of x.
+pub fn polyfit(xs: [f64], ys: [f64], degree: u64) -> Vec<f64> {
+    let terms = degree + 1u64
+    if xs.len() == 0 || ys.len() == 0 { return Vec.filled(terms, 0.0) }
+    let centre = mean(xs)
+    let scale: f64 = 0.0
+    for x in xs {
+        let drift = (x - centre).abs()
+        if drift > scale { scale = drift }
+    }
+    if scale == 0.0 { scale = 1.0 }
+    let normal: Vec<f64> = Vec.filled(terms * terms, 0.0)
+    let moments: Vec<f64> = Vec.filled(terms, 0.0)
+    for i in 0..xs.len() {
+        let t = (xs[i] - centre) / scale
+        let powers: Vec<f64> = Vec.with_capacity(2u64 * degree + 1u64)
+        let power: f64 = 1.0
+        for _ in 0..(2u64 * degree + 1u64) {
+            powers.push(power)
+            power *= t
+        }
+        for p in 0..terms {
+            moments[p] += ys[i] * powers[p]
+            for q in 0..terms {
+                normal[p * terms + q] += powers[p + q]
+            }
+        }
+    }
+    let scaled = solve(normal, moments)
+    // Convert ascending coefficients in t back to ascending coefficients in x.
+    let ascending: Vec<f64> = Vec.filled(terms, 0.0)
+    for p in 0..terms {
+        let basis: Vec<f64> = [1.0]
+        for _ in 0..p {
+            let next: Vec<f64> = Vec.filled(basis.len() + 1u64, 0.0)
+            for k in 0..basis.len() {
+                next[k] += basis[k] * (-centre)
+                next[k + 1u64] += basis[k]
+            }
+            basis = next
+        }
+        let scale_power: f64 = 1.0
+        for _ in 0..p {
+            scale_power *= scale
+        }
+        let factor = scaled[p] / scale_power
+        for k in 0..basis.len() {
+            ascending[k] += factor * basis[k]
+        }
+    }
+    let out: Vec<f64> = Vec.with_capacity(terms)
+    let i: u64 = terms
+    while i > 0u64 {
+        i -= 1u64
+        out.push(ascending[i])
+    }
+    out
+}
+
+/// Evaluates a polynomial with highest-first coefficients at `x` by Horner's rule,
+/// as `np.polyval`.
+pub fn polyval(coefficients: [f64], x: f64) -> f64 {
+    let result: f64 = 0.0
+    for coefficient in coefficients {
+        result = result * x + coefficient
+    }
+    result
+}
+
+/// `polyval` at each point, in order.
+pub fn polyval_many(coefficients: [f64], xs: [f64]) -> Vec<f64> {
+    let out: Vec<f64> = Vec.with_capacity(xs.len())
+    for x in xs {
+        out.push(polyval(coefficients, x))
+    }
+    out
+}

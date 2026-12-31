@@ -1,0 +1,143 @@
+/// Vector helpers against numbers printed by numpy 2.0.2.
+namespace numbers
+
+fn assert_close(actual: f64, expected: f64) {
+    assert (actual - expected).abs() < 0.000000000001 * (1.0 + expected.abs())
+}
+
+fn assert_vec_close(actual: [f64], expected: [f64]) {
+    assert actual.len() == expected.len()
+    for i in 0..expected.len() {
+        assert_close(actual[i], expected[i])
+    }
+}
+
+fn assert_vec_u64(actual: [u64], expected: [u64]) {
+    assert actual.len() == expected.len()
+    for i in 0..expected.len() {
+        assert actual[i] == expected[i]
+    }
+}
+
+test "vectors mean std median percentile" {
+    let values: Vec<f64> = [3.0, 1.0, 4.0, 1.0, 5.0, 9.0, 2.0, 6.0]
+    assert_close(mean(values), 3.875)
+    assert_close(standard_deviation(values), 2.5708704751503917)
+    assert_close(median(values), 3.5)
+    assert_close(percentile(values, 25.0), 1.75)
+    assert_close(percentile(values, 99.0), 8.79)
+    assert_close(percentile(values, 0.0), 1.0)
+    assert_close(percentile(values, 100.0), 9.0)
+    assert_close(maximum(values), 9.0)
+    assert_close(minimum(values), 1.0)
+    assert_close(sum_values(values), 31.0)
+    assert_close(median([5.0, 1.0, 3.0]), 3.0)
+}
+
+test "vectors cumsum diff argsort searchsorted roll clip" {
+    let values: Vec<f64> = [3.0, 1.0, 4.0, 1.0, 5.0, 9.0, 2.0, 6.0]
+    assert_vec_close(cumsum(values), [3.0, 4.0, 8.0, 9.0, 14.0, 23.0, 25.0, 31.0])
+    assert_vec_close(diff(values), [-2.0, 3.0, -3.0, 4.0, 4.0, -7.0, 4.0])
+    assert_vec_close(diff_repeated([1.0, 4.0, 9.0, 16.0, 25.0], 2), [2.0, 2.0, 2.0])
+    assert_vec_u64(argsort(values), [1, 3, 6, 0, 2, 4, 7, 5])
+    assert_vec_close(sorted_values(values), [1.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 9.0])
+    let grid: Vec<f64> = [1.0, 3.0, 5.0, 7.0]
+    assert searchsorted(grid, 3.0) == 1u64
+    assert searchsorted(grid, 4.0) == 2u64
+    assert searchsorted(grid, 0.0) == 0u64
+    assert searchsorted(grid, 9.0) == 4u64
+    assert searchsorted_right(grid, 3.0) == 2u64
+    assert_vec_u64(searchsorted_many(grid, [3.0, 4.0]), [1, 2])
+    assert_vec_close(roll(values, 2), [2.0, 6.0, 3.0, 1.0, 4.0, 1.0, 5.0, 9.0])
+    assert_vec_close(roll(values, -3), [1.0, 5.0, 9.0, 2.0, 6.0, 3.0, 1.0, 4.0])
+    assert_vec_close(roll(values, 10), [2.0, 6.0, 3.0, 1.0, 4.0, 1.0, 5.0, 9.0])
+    assert_vec_close(clip_values(values, 2.0, 5.0), [3.0, 2.0, 4.0, 2.0, 5.0, 5.0, 2.0, 5.0])
+    assert clip_value(7.5, 0.0, 1.0) == 1.0
+    assert clip_value(-7.5, 0.0, 1.0) == 0.0
+}
+
+test "vectors linspace geomspace arange" {
+    assert_vec_close(linspace(0.0, 1.0, 5), [0.0, 0.25, 0.5, 0.75, 1.0])
+    assert_vec_close(linspace(1.0, 0.0, 4), [1.0, 0.6666666666666666, 0.33333333333333337, 0.0])
+    assert_vec_close(linspace(2.0, 5.0, 1), [2.0])
+    assert linspace(0.0, 1.0, 0).len() == 0u64
+    let edges = geomspace(40.0, 16000.0, 25)
+    assert edges.len() == 25u64
+    assert edges[0] == 40.0
+    assert edges[24] == 16000.0
+    assert_close(edges[1], 51.342753684500636)
+    assert_close(edges[12], 800.0000000000003)
+    assert_close(edges[23], 12465.244928871112)
+    assert_vec_close(geomspace(100.0, 1.0, 5), [100.0, 31.622776601683793, 10.0, 3.1622776601683795, 1.0])
+    assert_vec_close(arange(0.0, 1.0, 0.3), [0.0, 0.3, 0.6, 0.8999999999999999])
+    assert_vec_close(arange(5.0, 0.0, -2.0), [5.0, 3.0, 1.0])
+    assert_vec_close(arange(0.0, 5.0, 1.0), [0.0, 1.0, 2.0, 3.0, 4.0])
+    let long = arange(0.0, 2000.0, 0.05)
+    assert long.len() == 40000u64
+    assert_close(long[39999], 1999.95)
+}
+
+test "vectors interp and hanning" {
+    let grid_x: Vec<f64> = [0.0, 1.0, 2.0, 4.0]
+    let grid_y: Vec<f64> = [0.0, 10.0, 30.0, 40.0]
+    assert_close(interp(-1.0, grid_x, grid_y), 0.0)
+    assert_close(interp(0.0, grid_x, grid_y), 0.0)
+    assert_close(interp(0.5, grid_x, grid_y), 5.0)
+    assert_close(interp(2.0, grid_x, grid_y), 30.0)
+    assert_close(interp(3.0, grid_x, grid_y), 35.0)
+    assert_close(interp(99.0, grid_x, grid_y), 40.0)
+    assert_vec_close(interp_many([0.5, 1.5, 3.0], grid_x, grid_y), [5.0, 20.0, 35.0])
+    assert_vec_close(hanning(8), [0.0, 0.18825509907063326, 0.6112604669781572, 0.9504844339512095, 0.9504844339512095, 0.6112604669781572, 0.18825509907063326, 0.0])
+    assert_vec_close(hanning(1), [1.0])
+    assert hanning(0).len() == 0u64
+}
+
+test "vectors convolve and correlate modes" {
+    let a: Vec<f64> = [1.0, 2.0, 3.0, 4.0]
+    let b: Vec<f64> = [0.5, 1.0]
+    assert_vec_close(convolve(a, b), [0.5, 2.0, 3.5, 5.0, 4.0])
+    assert_vec_close(convolve_mode(a, b, ConvolutionMode.Same), [0.5, 2.0, 3.5, 5.0])
+    assert_vec_close(convolve_mode(a, b, ConvolutionMode.Valid), [2.0, 3.5, 5.0])
+    assert_vec_close(convolve_mode(b, a, ConvolutionMode.Same), [0.5, 2.0, 3.5, 5.0])
+    assert_vec_close(convolve_mode(b, a, ConvolutionMode.Valid), [2.0, 3.5, 5.0])
+    assert_vec_close(convolve([1.0, 2.0, 3.0], [1.0, 1.0, 1.0, 1.0]), [1.0, 3.0, 6.0, 6.0, 5.0, 3.0])
+    assert_vec_close(correlate(a, b), [1.0, 2.5, 4.0, 5.5, 2.0])
+    assert_vec_close(correlate_mode(a, b, ConvolutionMode.Valid), [2.5, 4.0, 5.5])
+    assert_vec_close(correlate_mode(a, b, ConvolutionMode.Same), [1.0, 2.5, 4.0, 5.5])
+    assert_vec_close(correlate_mode(b, a, ConvolutionMode.Valid), [5.5, 4.0, 2.5])
+    assert_vec_close(correlate_mode(b, a, ConvolutionMode.Same), [5.5, 4.0, 2.5, 1.0])
+    assert_close(corrcoef(a, [1.0, 2.0, 3.0, 5.0]), 0.9827076298239908)
+}
+
+test "vectors convolve long kernel matches direct sums" {
+    // 20000 by 301 crosses the direct/FFT threshold inside convolve; expected
+    // values here are summed directly, one output at a time.
+    let signal: Vec<f64> = Vec.with_capacity(20000u64)
+    for i in 0..20000u64 {
+        signal.push((0.11 * i.to_f64()).sin() + 0.5 * (0.031 * i.to_f64()).cos())
+    }
+    let kernel: Vec<f64> = Vec.with_capacity(301u64)
+    for i in 0..301u64 {
+        kernel.push(1.0 / 301.0)
+    }
+    let smoothed = convolve_mode(signal, kernel, ConvolutionMode.Valid)
+    assert smoothed.len() == 19700u64
+    for out_index in [0u64, 10000, 19699] {
+        let expected: f64 = 0.0
+        for j in 0..301u64 {
+            expected += signal[out_index + 300u64 - j] * kernel[j]
+        }
+        assert_close(smoothed[out_index], expected)
+    }
+}
+
+test "vectors polyfit polyval and solve" {
+    let xs: Vec<f64> = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]
+    let ys: Vec<f64> = [1.0, 2.1, 3.9, 6.2, 7.8, 10.1]
+    assert_vec_close(polyfit(xs, ys, 1), [1.8542857142857139, 0.5476190476190458])
+    assert_vec_close(polyfit(xs, ys, 3), [-0.03333333333333327, 0.3428571428571428, 0.9333333333333339, 0.957142857142856])
+    assert_close(polyval([2.0, -3.0, 1.0], 2.5), 6.0)
+    assert_vec_close(polyval_many([2.0, -3.0, 1.0], [0.0, 1.0, 2.0]), [1.0, 0.0, 3.0])
+    assert_vec_close(solve([2.0, 1.0, 0.0, 1.0, 3.0, 1.0, 0.0, 1.0, 2.0], [1.0, 2.0, 3.0]), [0.5, 0.0, 1.5])
+    assert_vec_close(solve([0.0, 2.0, 3.0, 1.0], [4.0, 5.0]), [1.0, 2.0])
+}

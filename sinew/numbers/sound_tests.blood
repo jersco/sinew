@@ -1,0 +1,74 @@
+/// WAV and raw f32 against bytes printed by Python's `wave` module and numpy.
+namespace numbers
+
+fn assert_bytes(actual: [u8], expected: [u8]) {
+    assert actual.len() == expected.len()
+    for i in 0..expected.len() {
+        assert actual[i] == expected[i]
+    }
+}
+
+test "wav load deinterleaves 16 bit stereo" {
+    let bytes16: Vec<u8> = [82, 73, 70, 70, 52, 0, 0, 0, 87, 65, 86, 69, 102, 109, 116, 32, 16, 0, 0, 0, 1, 0, 2, 0, 128, 187, 0, 0, 0, 238, 2, 0, 4, 0, 16, 0, 100, 97, 116, 97, 16, 0, 0, 0, 0, 0, 0, 128, 255, 127, 232, 3, 0, 128, 255, 255, 57, 48, 206, 86]
+    let channels = wav_load(bytes16)?
+    assert channels.len() == 2u64
+    assert channels[0].len() == 4u64 && channels[1].len() == 4u64
+    assert channels[0][0] == 0.0 && channels[0][1] == 32767.0 / 32768.0
+    assert channels[0][2] == -1.0 && channels[0][3] == 12345.0 / 32768.0
+    assert channels[1][0] == -1.0 && channels[1][1] == 1000.0 / 32768.0
+    assert channels[1][2] == -1.0 / 32768.0 && channels[1][3] == 22222.0 / 32768.0
+}
+
+test "wav load reads 24 and 32 bit mono and ignores the rate" {
+    let bytes24: Vec<u8> = [82, 73, 70, 70, 51, 0, 0, 0, 87, 65, 86, 69, 102, 109, 116, 32, 16, 0, 0, 0, 1, 0, 1, 0, 128, 187, 0, 0, 128, 50, 2, 0, 3, 0, 24, 0, 100, 97, 116, 97, 15, 0, 0, 0, 0, 0, 0, 255, 255, 127, 0, 0, 128, 0, 0, 64, 121, 41, 237]
+    let mono24 = wav_load(bytes24)?
+    assert mono24.len() == 1u64 && mono24[0].len() == 5u64
+    assert mono24[0][0] == 0.0 && mono24[0][1] == 8388607.0 / 8388608.0
+    assert mono24[0][2] == -1.0 && mono24[0][3] == 0.5
+    assert mono24[0][4] == -1234567.0 / 8388608.0
+    let bytes32: Vec<u8> = [82, 73, 70, 70, 52, 0, 0, 0, 87, 65, 86, 69, 102, 109, 116, 32, 16, 0, 0, 0, 1, 0, 1, 0, 128, 187, 0, 0, 0, 238, 2, 0, 4, 0, 32, 0, 100, 97, 116, 97, 16, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 127, 0, 0, 0, 128, 0, 0, 0, 64]
+    let mono32 = wav_load(bytes32)?
+    assert mono32[0][1] == 2147483647.0 / 2147483648.0
+    assert mono32[0][2] == -1.0 && mono32[0][3] == 0.5
+    let bytes44: Vec<u8> = [82, 73, 70, 70, 40, 0, 0, 0, 87, 65, 86, 69, 102, 109, 116, 32, 16, 0, 0, 0, 1, 0, 1, 0, 68, 172, 0, 0, 136, 88, 1, 0, 2, 0, 16, 0, 100, 97, 116, 97, 4, 0, 0, 0, 0, 64, 0, 192]
+    let mono44 = wav_load(bytes44)?
+    assert mono44[0][0] == 0.5 && mono44[0][1] == -0.5
+}
+
+test "wav save matches the wave module byte for byte" {
+    let left: Vec<f64> = [0.0, 0.5, 1.5, 0.123456, 1.0]
+    let right: Vec<f64> = [0.0, -0.5, -1.5, -0.987654, -1.0]
+    let channels: Vec<Vec<f64>> = [left, right]
+    let written = wav_save(channels, 48000)
+    assert_bytes(written, [82, 73, 70, 70, 56, 0, 0, 0, 87, 65, 86, 69, 102, 109, 116, 32, 16, 0, 0, 0, 1, 0, 2, 0, 128, 187, 0, 0, 0, 238, 2, 0, 4, 0, 16, 0, 100, 97, 116, 97, 20, 0, 0, 0, 0, 0, 0, 0, 255, 63, 1, 192, 255, 127, 1, 128, 205, 15, 150, 129, 255, 127, 1, 128])
+    let back = wav_load(written)?
+    assert back[0][1] == 16383.0 / 32768.0
+    assert back[1][2] == -32767.0 / 32768.0
+}
+
+test "wav load rejects junk" {
+    let failures: Vec<u64> = []
+    let empty: Vec<u8> = []
+    let _first = wav_load(empty) catch { WavError.Fail { text } => {
+        failures.push(1u64)
+        Vec.new()
+    } }
+    let junk: Vec<u8> = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+    let _second = wav_load(junk) catch { WavError.Fail { text } => {
+        failures.push(1u64)
+        Vec.new()
+    } }
+    assert failures.len() == 2u64
+}
+
+test "raw f32 bytes match numpy" {
+    let samples: Vec<f64> = [0.5, -1.25, 0.10000000149011612]
+    assert_bytes(f32_bytes_from_samples(samples), [0, 0, 0, 63, 0, 0, 160, 191, 205, 204, 204, 61])
+    let decoded = f32_samples_from_bytes([0, 0, 0, 63, 0, 0, 160, 191, 205, 204, 204, 61, 0, 0, 128, 127, 99])
+    assert decoded.len() == 4u64
+    assert decoded[0] == 0.5 && decoded[1] == -1.25
+    assert decoded[2] == 0.10000000149011612
+    assert std.f64.is_infinite(decoded[3])
+    let round_trip = f32_samples_from_bytes(f32_bytes_from_samples([0.25, -0.75, 123456.0]))
+    assert round_trip[0] == 0.25 && round_trip[1] == -0.75 && round_trip[2] == 123456.0
+}

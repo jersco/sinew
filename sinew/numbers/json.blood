@@ -1,0 +1,194 @@
+/// Python's JSON number spellings and `round(x, n)`, for writing the same digits
+/// the Python tools wrote into scores and patches.
+namespace numbers
+
+/// The text Python's `json.dumps` writes for this float: the shortest decimal that
+/// reads back as the same value, plain notation while the decimal point sits within
+/// 16 digits left or 3 places right of the first digit (so `1.0`, `0.0001`), and
+/// scientific `d.ddde±NN` with a signed, at-least-two-digit exponent outside that
+/// (`1e-05`, `1e+16`); the non-finite values spell `NaN`, `Infinity`, `-Infinity`.
+pub fn json_number(value: f64) -> str {
+    if std.f64.is_nan(value) { return "NaN" }
+    if std.f64.is_infinite(value) {
+        if value < 0.0 { return "-Infinity" }
+        return "Infinity"
+    }
+    let raw: str = ""
+    raw.push_f64_shortest(value)
+    let negative = raw.byte(0u64) == 45u8
+    let start: u64 = if negative { 1u64 } else { 0u64 }
+    let exponent_at: u64 = raw.len()
+    for i in start..raw.len() {
+        if raw.byte(i) == 101u8 { exponent_at = i }
+    }
+    let mantissa_end = exponent_at
+    let point_at: u64 = mantissa_end
+    for i in start..mantissa_end {
+        if raw.byte(i) == 46u8 { point_at = i }
+    }
+    let int_len: u64 = point_at - start
+    let decimal_point: i64 = int_len.to_i64()
+    if exponent_at < raw.len() {
+        let exponent: i64 = 0
+        let sign: i64 = 1
+        for i in (exponent_at + 1u64)..raw.len() {
+            let byte = raw.byte(i)
+            if byte == 45u8 {
+                sign = -1
+            } else {
+                exponent = exponent * 10i64 + (byte - 48u8).to_i64()
+            }
+        }
+        decimal_point = sign * exponent + int_len.to_i64()
+    }
+    let digits: Vec<u8> = Vec.with_capacity(20u64)
+    for i in start..mantissa_end {
+        let byte = raw.byte(i)
+        if byte != 46u8 { digits.push(byte) }
+    }
+    // Strip leading zeros (moving the point) and trailing zeros (not moving it).
+    let first: u64 = 0
+    while first < digits.len() && digits[first] == 48u8 {
+        first += 1u64
+        decimal_point -= 1i64
+    }
+    let last: u64 = digits.len()
+    while last > first && digits[last - 1u64] == 48u8 {
+        last -= 1u64
+    }
+    if first >= last {
+        if negative { return "-0.0" }
+        return "0.0"
+    }
+    let significant = last - first
+    let bytes = std.bytes.Bytes.with_capacity(24u64)
+    if negative { bytes.push_byte(45u8) }
+    if decimal_point <= -4i64 || decimal_point > 16i64 {
+        bytes.push_byte(digits[first])
+        if significant > 1u64 {
+            bytes.push_byte(46u8)
+            push_digit_range(mut bytes, digits, first, 1u64, significant)
+        }
+        bytes.push_byte(101u8)
+        let exponent = decimal_point - 1i64
+        if exponent >= 0i64 { bytes.push_byte(43u8) } else { bytes.push_byte(45u8) }
+        let magnitude: u64 = if exponent >= 0i64 { exponent.to_u64() } else { (-exponent).to_u64() }
+        if magnitude < 10u64 { bytes.push_byte(48u8) }
+        bytes.push_u64(magnitude)
+    } else if decimal_point <= 0i64 {
+        bytes.push_str("0.")
+        let zeros: u64 = 0
+        while zeros < (-decimal_point).to_u64() {
+            bytes.push_byte(48u8)
+            zeros += 1u64
+        }
+        push_digit_range(mut bytes, digits, first, 0u64, significant)
+    } else if decimal_point.to_u64() >= significant {
+        push_digit_range(mut bytes, digits, first, 0u64, significant)
+        let zeros: u64 = significant
+        while zeros < decimal_point.to_u64() {
+            bytes.push_byte(48u8)
+            zeros += 1u64
+        }
+        bytes.push_str(".0")
+    } else {
+        push_digit_range(mut bytes, digits, first, 0u64, decimal_point.to_u64())
+        bytes.push_byte(46u8)
+        push_digit_range(mut bytes, digits, first, decimal_point.to_u64(), significant)
+    }
+    bytes.to_str() ?? "0.0"
+}
+
+/// Appends digits[from..to] (relative to the first significant digit) to the output.
+fn push_digit_range(mut bytes: std.bytes.Bytes, digits: [u8], first: u64, from: u64, to: u64) {
+    let at: u64 = from
+    while at < to {
+        bytes.push_byte(digits[first + at])
+        at += 1u64
+    }
+}
+
+fn bigint_compare_twice(left: std.bigint.BigInt, right: std.bigint.BigInt) -> i64 {
+    let doubled = std.bigint.BigInt.shl(left, 1u64)
+    let difference = std.bigint.BigInt.sub(doubled, right)
+    if difference.is_zero() { return 0i64 }
+    if difference.is_pos() { return 1i64 }
+    -1i64
+}
+
+fn bigint_is_odd(value: std.bigint.BigInt) -> bool {
+    std.bigint.BigInt.bit_and(value, std.bigint.BigInt.one()).is_pos()
+}
+
+/// Python's `round(value, digits)`: round half to even on the exact binary value
+/// of the float, at `digits` decimal places (negative counts round to tens, hundreds, ...).
+/// Done in exact integer arithmetic: the value is a mantissa times a power of two, so
+/// the scaled value is an exact rational whose remainder decides the rounding.
+pub fn python_round(value: f64, digits: i64) -> f64 {
+    if std.f64.is_nan(value) || std.f64.is_infinite(value) { return value }
+    if value == 0.0 { return value }
+    if digits >= 400i64 { return value }
+    if digits <= -400i64 { return std.f64.copysign(0.0, value) }
+    let negative = value < 0.0
+    let magnitude_value = if negative { -value } else { value }
+    let bits = magnitude_value.to_bits()
+    let exponent_field: i64 = ((bits >> 52) & 0x7ffu64).to_i64()
+    let fraction = bits & 0x000fffffffffffffu64
+    let mantissa: u64 = if exponent_field == 0i64 { fraction } else { fraction | (1u64 << 52) }
+    let binary_exp: i64 = if exponent_field == 0i64 { -1074i64 } else { exponent_field - 1075i64 }
+    let mantissa_big = std.bigint.BigInt.from_u64(mantissa)
+    let quotient = std.bigint.BigInt.zero()
+    if digits >= 0i64 {
+        let scaled = std.bigint.BigInt.mul(
+            mantissa_big,
+            std.bigint.BigInt.pow(std.bigint.BigInt.from_u64(5u64), digits.to_u32()),
+        )
+        let shift_exp: i64 = binary_exp + digits
+        if shift_exp >= 0i64 {
+            quotient = std.bigint.BigInt.shl(scaled, shift_exp.to_u64())
+        } else {
+            let shift: u64 = (-shift_exp).to_u64()
+            quotient = std.bigint.BigInt.shr(scaled, shift)
+            let remainder = std.bigint.BigInt.sub(
+                scaled,
+                std.bigint.BigInt.shl(quotient, shift),
+            )
+            let whole = std.bigint.BigInt.shl(std.bigint.BigInt.one(), shift)
+            let compared = bigint_compare_twice(remainder, whole)
+            if compared > 0i64 || (compared == 0i64 && bigint_is_odd(quotient)) {
+                quotient = std.bigint.BigInt.add(quotient, std.bigint.BigInt.one())
+            }
+        }
+    } else {
+        let places: i64 = -digits
+        let five_power = std.bigint.BigInt.pow(std.bigint.BigInt.from_u64(5u64), places.to_u32())
+        let exponent_gap: i64 = binary_exp - places
+        let numerator: std.bigint.BigInt = if exponent_gap >= 0i64 {
+            std.bigint.BigInt.shl(mantissa_big, exponent_gap.to_u64())
+        } else {
+            mantissa_big
+        }
+        let denominator: std.bigint.BigInt = if exponent_gap >= 0i64 {
+            five_power
+        } else {
+            std.bigint.BigInt.shl(five_power, (-exponent_gap).to_u64())
+        }
+        let divided = std.bigint.BigInt.div_rem(numerator, denominator) catch {
+            std.DivByZero => (std.bigint.BigInt.zero(), std.bigint.BigInt.zero())
+        }
+        let (found_quotient, remainder) = divided
+        quotient = found_quotient
+        let compared = bigint_compare_twice(remainder, denominator)
+        if compared > 0i64 || (compared == 0i64 && bigint_is_odd(quotient)) {
+            quotient = std.bigint.BigInt.add(quotient, std.bigint.BigInt.one())
+        }
+    }
+    let bytes = std.bytes.Bytes.with_capacity(32u64)
+    if negative { bytes.push_byte(45u8) }
+    bytes.push_str(quotient.to_str())
+    bytes.push_byte(101u8)
+    bytes.push_i64(-digits)
+    let text = bytes.to_str() ?? "0"
+    let parsed = try std.num.parse_f64(text)
+    parsed.ok() ?? value
+}

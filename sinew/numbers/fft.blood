@@ -1,0 +1,370 @@
+/// Real Fourier transforms for any length: radix-2 where the length allows, a mixed-radix
+/// Cooley-Tukey split by the smallest prime factor otherwise, and Bluestein's chirp-z
+/// convolution when that factor is large (in particular for prime lengths).
+/// An `FftPlan` holds every twiddle table, subsequence size and Bluestein kernel for its
+/// length, so repeated transforms of the same size never recompute them; the free
+/// functions build a plan for one call, and `fft_convolve` builds one plan for both inputs.
+namespace numbers
+
+/// A complex f64 value.
+@derive(Copy)
+pub struct Complex {
+    pub re: f64
+    pub im: f64
+}
+
+/// Twiddles and kernels for one transform length, reusable across calls.
+pub struct FftPlan {
+    pub size: u64
+    levels: Vec<FftLevel>
+}
+
+struct FftLevel {
+    size: u64
+    roots: Vec<Complex>
+    chirp: Vec<Complex>
+    kernel: Vec<Complex>
+    conv_size: u64
+    conv_roots: Vec<Complex>
+}
+
+fn complex_mul(left: Complex, right: Complex) -> Complex {
+    Complex { re: left.re * right.re - left.im * right.im, im: left.re * right.im + left.im * right.re }
+}
+
+fn is_power_of_two(value: u64) -> bool {
+    value > 0u64 && (value & (value - 1u64)) == 0u64
+}
+
+/// The smallest power of two at least `value` (and at least 1).
+pub fn next_power_of_two(value: u64) -> u64 {
+    let out: u64 = 1
+    while out < value { out <<= 1 }
+    out
+}
+
+fn smallest_factor(value: u64) -> u64 {
+    if value % 2u64 == 0u64 { return 2u64 }
+    let candidate: u64 = 3
+    while candidate <= value / candidate {
+        if value % candidate == 0u64 { return candidate }
+        candidate += 2u64
+    }
+    value
+}
+
+fn roots_half(size: u64) -> Vec<Complex> {
+    if size < 2u64 { return [] }
+    // Entries for k below size/2, plus the middle entry when size is odd.
+    let count: u64 = if size % 2u64 == 1u64 { size / 2u64 + 1u64 } else { size / 2u64 }
+    let roots: Vec<Complex> = Vec.with_capacity(count)
+    for k in 0..count {
+        let angle = -6.283185307179586 * k.to_f64() / size.to_f64()
+        let (sn, cs) = angle.sin_cos()
+        roots.push(Complex { re: cs, im: sn })
+    }
+    roots
+}
+
+/// The `index`-th root exp(-2 pi i index/size) from the stored half table.
+fn root_at(roots: [Complex], size: u64, index: u64) -> Complex {
+    let at = index % size
+    if at == 0u64 { return Complex { re: 1.0, im: 0.0 } }
+    if at * 2u64 < size { return roots[at] }
+    if at * 2u64 == size { return Complex { re: -1.0, im: 0.0 } }
+    let mirrored = roots[size - at]
+    Complex { re: mirrored.re, im: -mirrored.im }
+}
+
+/// exp(-pi i * i^2 / size), with the phase reduced modulo 2*size in integers first so
+/// large indices keep full accuracy.
+fn chirp_factor(i: u64, size: u64) -> Complex {
+    let period = 2u64 * size
+    let reduced = i % period
+    let remainder = (reduced * reduced) % period
+    let angle = -3.141592653589793 * remainder.to_f64() / size.to_f64()
+    let (sn, cs) = angle.sin_cos()
+    Complex { re: cs, im: sn }
+}
+
+fn collect_sizes(size: u64, mut sizes: Vec<u64>) {
+    for seen in sizes.view_of() {
+        if seen == size { return }
+    }
+    sizes.push(size)
+    if size <= 2u64 || is_power_of_two(size) { return }
+    let factor = smallest_factor(size)
+    if factor < size && factor <= 64u64 {
+        collect_sizes(size / factor, mut sizes)
+    }
+}
+
+fn build_level(size: u64) -> FftLevel {
+    if is_power_of_two(size) || size <= 2u64 {
+        if size < 2u64 {
+            return FftLevel { size, roots: [], chirp: [], kernel: [], conv_size: 0u64, conv_roots: [] }
+        }
+        return FftLevel { size, roots: roots_half(size), chirp: [], kernel: [], conv_size: 0u64, conv_roots: [] }
+    }
+    let factor = smallest_factor(size)
+    if factor < size && factor <= 64u64 {
+        return FftLevel { size, roots: roots_half(size), chirp: [], kernel: [], conv_size: 0u64, conv_roots: [] }
+    }
+    // Bluestein: the chirp kernel is transformed once here and reused by every call.
+    let conv_size = next_power_of_two(2u64 * size - 1u64)
+    let chirp: Vec<Complex> = Vec.with_capacity(size)
+    for i in 0..size {
+        chirp.push(chirp_factor(i, size))
+    }
+    let conv_roots = roots_half(conv_size)
+    let kernel_data: Vec<Complex> = Vec.filled(conv_size, Complex { re: 0.0, im: 0.0 })
+    kernel_data[0] = Complex { re: 1.0, im: 0.0 }
+    for m in 1..size {
+        let value = chirp[m]
+        let conjugated = Complex { re: value.re, im: -value.im }
+        kernel_data[m] = conjugated
+        kernel_data[conv_size - m] = conjugated
+    }
+    pow2_forward(mut kernel_data, conv_roots.view_of())
+    FftLevel { size, roots: [], chirp, kernel: kernel_data, conv_size, conv_roots }
+}
+
+/// A plan for transforms of the given length.
+pub fn FftPlan.new(size: u64) -> FftPlan {
+    if size == 0 {
+        return FftPlan { size: 0u64, levels: [] }
+    }
+    let sizes: Vec<u64> = []
+    collect_sizes(size, mut sizes)
+    let levels: Vec<FftLevel> = Vec.with_capacity(sizes.len())
+    for level_size in sizes {
+        levels.push(build_level(level_size))
+    }
+    FftPlan { size, levels }
+}
+
+fn level_index_of(plan: FftPlan, size: u64) -> u64 {
+    for i in 0..plan.levels.len() {
+        if plan.levels[i].size == size { return i }
+    }
+    0u64
+}
+
+/// In-place radix-2 forward transform; `roots` holds exp(-2 pi i k/n) for k < n/2.
+fn pow2_forward(mut data: [Complex], roots: [Complex]) {
+    let count = data.len()
+    if count < 2 { return }
+    // Bit-reversal permutation with an incremental reversed counter.
+    let j: u64 = 0
+    for i in 1..count {
+        let bit: u64 = count >> 1
+        while (j & bit) != 0u64 {
+            j ^= bit
+            bit >>= 1
+        }
+        j ^= bit
+        if i < j {
+            let held = data[i]
+            data[i] = data[j]
+            data[j] = held
+        }
+    }
+    let length: u64 = 2
+    while length <= count {
+        let half = length / 2u64
+        let step = count / length
+        let start: u64 = 0
+        while start < count {
+            for k in 0..half {
+                let twiddle = roots[k * step]
+                let upper = data[start + k]
+                let lower_in = data[start + k + half]
+                let lower = complex_mul(lower_in, twiddle)
+                data[start + k] = Complex { re: upper.re + lower.re, im: upper.im + lower.im }
+                data[start + k + half] = Complex { re: upper.re - lower.re, im: upper.im - lower.im }
+            }
+            start += length
+        }
+        length *= 2u64
+    }
+}
+
+fn bluestein_forward(plan: FftPlan, level: u64, data: [Complex]) -> Vec<Complex> {
+    let count = data.len()
+    let conv_size = plan.levels[level].conv_size
+    let work: Vec<Complex> = Vec.filled(conv_size, Complex { re: 0.0, im: 0.0 })
+    for i in 0..count {
+        work[i] = complex_mul(data[i], plan.levels[level].chirp[i])
+    }
+    pow2_forward(mut work, plan.levels[level].conv_roots.view_of())
+    for i in 0..conv_size {
+        work[i] = complex_mul(work[i], plan.levels[level].kernel[i])
+    }
+    // Inverse pow2 transform by conjugation, reusing the forward roots.
+    for value in mut work {
+        value.im = -value.im
+    }
+    pow2_forward(mut work, plan.levels[level].conv_roots.view_of())
+    let scale = 1.0 / conv_size.to_f64()
+    let out: Vec<Complex> = Vec.with_capacity(count)
+    for i in 0..count {
+        let restored = Complex { re: work[i].re * scale, im: -work[i].im * scale }
+        out.push(complex_mul(restored, plan.levels[level].chirp[i]))
+    }
+    out
+}
+
+fn dft_forward(plan: FftPlan, data: [Complex]) -> Vec<Complex> {
+    let count = data.len()
+    if count == 0 { return [] }
+    if count == 1 { return [data[0]] }
+    let level = level_index_of(plan, count)
+    if is_power_of_two(count) {
+        let work: Vec<Complex> = Vec.with_capacity(count)
+        for value in data {
+            work.push(value)
+        }
+        pow2_forward(mut work, plan.levels[level].roots.view_of())
+        return work
+    }
+    let factor = smallest_factor(count)
+    if factor < count && factor <= 64u64 {
+        let rest = count / factor
+        let subs: Vec<Vec<Complex>> = Vec.with_capacity(factor)
+        for s in 0..factor {
+            let sub: Vec<Complex> = Vec.with_capacity(rest)
+            for t in 0..rest {
+                sub.push(data[s + factor * t])
+            }
+            subs.push(dft_forward(plan, sub))
+        }
+        let out: Vec<Complex> = Vec.filled(count, Complex { re: 0.0, im: 0.0 })
+        let roots = plan.levels[level].roots.view_of()
+        for k2 in 0..rest {
+            for k1 in 0..factor {
+                let sum = Complex { re: 0.0, im: 0.0 }
+                for j1 in 0..factor {
+                    let twiddle = root_at(roots, count, j1 * k2)
+                    let inner = ((j1 * k1) % factor) * rest
+                    let stage = root_at(roots, count, inner)
+                    let term = complex_mul(complex_mul(subs[j1][k2], twiddle), stage)
+                    sum = Complex { re: sum.re + term.re, im: sum.im + term.im }
+                }
+                out[rest * k1 + k2] = sum
+            }
+        }
+        return out
+    }
+    bluestein_forward(plan, level, data)
+}
+
+fn dft_inverse(plan: FftPlan, data: [Complex]) -> Vec<Complex> {
+    let count = data.len()
+    if count == 0 { return [] }
+    let work: Vec<Complex> = Vec.with_capacity(count)
+    for value in data {
+        work.push(Complex { re: value.re, im: -value.im })
+    }
+    let transformed = dft_forward(plan, work)
+    let scale = 1.0 / count.to_f64()
+    for value in mut transformed {
+        value.re *= scale
+        value.im = -value.im * scale
+    }
+    transformed
+}
+
+/// The forward complex transform of `values` (length `plan.size`), exp(-2 pi i k n/size).
+pub fn FftPlan.forward(plan: FftPlan, values: [Complex]) -> Vec<Complex> {
+    dft_forward(plan, values)
+}
+
+/// The inverse complex transform, dividing by the length.
+pub fn FftPlan.inverse(plan: FftPlan, values: [Complex]) -> Vec<Complex> {
+    dft_inverse(plan, values)
+}
+
+/// The real forward transform (length `plan.size`, zero padded or truncated),
+/// as `np.fft.rfft(values, plan.size)`: bins 0..size/2.
+pub fn FftPlan.rfft(plan: FftPlan, values: [f64]) -> Vec<Complex> {
+    if plan.size == 0 { return [] }
+    let data: Vec<Complex> = Vec.filled(plan.size, Complex { re: 0.0, im: 0.0 })
+    let copied = if values.len() < plan.size { values.len() } else { plan.size }
+    for i in 0..copied {
+        data[i] = Complex { re: values[i], im: 0.0 }
+    }
+    let spectrum = dft_forward(plan, data)
+    spectrum.slice(0u64, plan.size / 2u64 + 1u64)
+}
+
+/// The inverse real transform from Hermitian bins, as `np.fft.irfft(spectrum, plan.size)`.
+pub fn FftPlan.irfft(plan: FftPlan, spectrum: [Complex]) -> Vec<f64> {
+    if plan.size == 0 { return [] }
+    let full: Vec<Complex> = Vec.filled(plan.size, Complex { re: 0.0, im: 0.0 })
+    let bins = plan.size / 2u64 + 1u64
+    let copied = if spectrum.len() < bins { spectrum.len() } else { bins }
+    for i in 0..copied {
+        full[i] = spectrum[i]
+    }
+    for k in 1..copied {
+        if plan.size - k > k {
+            full[plan.size - k] = Complex { re: spectrum[k].re, im: -spectrum[k].im }
+        }
+    }
+    let time = dft_inverse(plan, full)
+    let out: Vec<f64> = Vec.with_capacity(plan.size)
+    for value in time {
+        out.push(value.re)
+    }
+    out
+}
+
+/// The real forward transform of `values`, as `np.fft.rfft(values)`.
+pub fn rfft(values: [f64]) -> Vec<Complex> {
+    let plan = FftPlan.new(values.len())
+    plan.rfft(values)
+}
+
+/// The real forward transform zero padded or truncated to `size`, as `np.fft.rfft(values, size)`.
+pub fn rfft_n(values: [f64], size: u64) -> Vec<Complex> {
+    let plan = FftPlan.new(size)
+    plan.rfft(values)
+}
+
+/// The inverse real transform with output length `size`, as `np.fft.irfft(spectrum, size)`.
+pub fn irfft_n(spectrum: [Complex], size: u64) -> Vec<f64> {
+    let plan = FftPlan.new(size)
+    plan.irfft(spectrum)
+}
+
+/// The inverse real transform assuming an even original length, as `np.fft.irfft(spectrum)`.
+pub fn irfft(spectrum: [Complex]) -> Vec<f64> {
+    if spectrum.len() == 0 { return [] }
+    irfft_n(spectrum, 2u64 * (spectrum.len() - 1u64))
+}
+
+/// Bin frequencies 0, spacing, 2*spacing, ... up to the Nyquist bin, as `np.fft.rfftfreq`.
+pub fn rfftfreq(count: u64, spacing: f64 = 1.0) -> Vec<f64> {
+    if count == 0 { return [] }
+    let bins = count / 2u64 + 1u64
+    let out: Vec<f64> = Vec.with_capacity(bins)
+    for k in 0..bins {
+        out.push(k.to_f64() / (count.to_f64() * spacing))
+    }
+    out
+}
+
+/// Full linear convolution by one shared plan, as the tools' `fft_conv`.
+pub fn fft_convolve(first: [f64], second: [f64]) -> Vec<f64> {
+    if first.len() == 0 || second.len() == 0 { return [] }
+    let total = first.len() + second.len() - 1u64
+    let plan = FftPlan.new(next_power_of_two(total))
+    let left = plan.rfft(first)
+    let right = plan.rfft(second)
+    let product: Vec<Complex> = Vec.with_capacity(left.len())
+    for i in 0..left.len() {
+        product.push(complex_mul(left[i], right[i]))
+    }
+    let time = plan.irfft(product)
+    time.slice(0u64, total)
+}

@@ -1,0 +1,145 @@
+/// `PyRandom` against numbers printed by CPython 3.9's `random.Random`.
+namespace numbers
+
+fn assert_py_floats(actual: [f64], expected: [f64]) {
+    assert actual.len() == expected.len()
+    for i in 0..expected.len() {
+        assert actual[i] == expected[i]
+    }
+}
+
+fn assert_py_u64s(actual: [u64], expected: [u64]) {
+    assert actual.len() == expected.len()
+    for i in 0..expected.len() {
+        assert actual[i] == expected[i]
+    }
+}
+
+fn assert_py_i64s(actual: [i64], expected: [i64]) {
+    assert actual.len() == expected.len()
+    for i in 0..expected.len() {
+        assert actual[i] == expected[i]
+    }
+}
+
+test "pyrandom random matches CPython for several seeds" {
+    let rng42 = PyRandom.from_seed(42)
+    let draws42: Vec<f64> = []
+    for _ in 0..5u64 {
+        draws42.push(rng42.random())
+    }
+    assert_py_floats(draws42, [0.6394267984578837, 0.025010755222666936, 0.27502931836911926, 0.22321073814882275, 0.7364712141640124])
+    let rng0 = PyRandom.from_seed(0)
+    let draws0: Vec<f64> = []
+    for _ in 0..5u64 {
+        draws0.push(rng0.random())
+    }
+    assert_py_floats(draws0, [0.8444218515250481, 0.7579544029403025, 0.420571580830845, 0.25891675029296335, 0.5112747213686085])
+    let rng1234 = PyRandom.from_seed(1234)
+    let draws1234: Vec<f64> = []
+    for _ in 0..5u64 {
+        draws1234.push(rng1234.random())
+    }
+    assert_py_floats(draws1234, [0.9664535356921388, 0.4407325991753527, 0.007491470058587191, 0.9109759624491242, 0.939268997363764])
+    let rng_negative = PyRandom.from_seed(-7)
+    let draws_negative: Vec<f64> = []
+    for _ in 0..3u64 {
+        draws_negative.push(rng_negative.random())
+    }
+    assert_py_floats(draws_negative, [0.32383276483316237, 0.15084917392450192, 0.6509344730398537])
+}
+
+test "pyrandom uniform randint and choice match CPython" {
+    let rng_uniform = PyRandom.from_seed(42)
+    let uniforms: Vec<f64> = []
+    for _ in 0..3u64 {
+        uniforms.push(rng_uniform.uniform(-1.0, 2.0))
+    }
+    assert_py_floats(uniforms, [0.9182803953736514, -0.9249677343319992, -0.17491204489264223])
+    let rng_randint = PyRandom.from_seed(42)
+    let rolls: Vec<i64> = []
+    for _ in 0..6u64 {
+        rolls.push(rng_randint.randint(1, 100))
+    }
+    assert_py_i64s(rolls, [82, 15, 4, 95, 36, 32])
+    let rng_negative_rolls = PyRandom.from_seed(42)
+    let negative_rolls: Vec<i64> = []
+    for _ in 0..6u64 {
+        negative_rolls.push(rng_negative_rolls.randint(-5, 5))
+    }
+    assert_py_i64s(negative_rolls, [5, -4, -5, -1, -2, -2])
+    let rng_choice = PyRandom.from_seed(9)
+    let picked: Vec<u64> = []
+    for _ in 0..6u64 {
+        picked.push(rng_choice.choice_index(10))
+    }
+    assert_py_u64s(picked, [7, 9, 5, 4, 2, 2])
+    let rng_words = PyRandom.from_seed(9)
+    let words: Vec<u64> = []
+    for _ in 0..3u64 {
+        words.push(rng_words.choice([10u64, 20u64, 30u64, 40u64]))
+    }
+    assert_py_u64s(words, [40, 30, 30])
+}
+
+test "pyrandom gauss cache matches CPython" {
+    let rng = PyRandom.from_seed(123)
+    let draws: Vec<f64> = []
+    for _ in 0..6u64 {
+        draws.push(rng.gauss(0.0, 1.0))
+    }
+    assert_py_floats(draws, [0.40422843322466656, 0.13801139264830412, -0.3985847224936054, 0.26274798902660246, 0.226886548661369, -0.16224564195664654])
+    let rng_shifted = PyRandom.from_seed(123)
+    assert rng_shifted.gauss(10.0, 2.5) == 11.010571083061667
+    assert rng_shifted.gauss(10.0, 2.5) == 10.34502848162076
+}
+
+test "pyrandom sample and shuffle match CPython" {
+    let population20: Vec<u64> = []
+    for value in 0..20u64 {
+        population20.push(value)
+    }
+    let rng_sample = PyRandom.from_seed(9)
+    assert_py_u64s(rng_sample.sample(population20, 5), [14, 11, 8, 4, 5])
+    let population8: Vec<u64> = []
+    for value in 0..8u64 {
+        population8.push(value)
+    }
+    let rng_all = PyRandom.from_seed(9)
+    assert_py_u64s(rng_all.sample(population8, 8), [7, 4, 2, 5, 1, 0, 6, 3])
+    let population1000: Vec<u64> = []
+    for value in 0..1000u64 {
+        population1000.push(value)
+    }
+    let rng_large = PyRandom.from_seed(9)
+    assert_py_u64s(rng_large.sample(population1000, 4), [474, 627, 382, 273])
+    let rng_shuffle = PyRandom.from_seed(9)
+    let values: Vec<u64> = []
+    for value in 0..12u64 {
+        values.push(value)
+    }
+    rng_shuffle.shuffle(mut values)
+    assert_py_u64s(values, [8, 6, 3, 11, 0, 10, 1, 2, 4, 5, 9, 7])
+}
+
+test "pyrandom expovariate and mixed draws match CPython" {
+    let rng_exp = PyRandom.from_seed(31)
+    let draws: Vec<f64> = []
+    for _ in 0..3u64 {
+        draws.push(rng_exp.expovariate(1.0 / 0.018))
+    }
+    assert_py_floats(draws, [0.00022237646075289977, 0.002146190486026068, 0.008981254542140797])
+    let rng = PyRandom.from_seed(2024)
+    assert rng.random() == 0.47009071843107064
+    assert rng.randint(1, 6) == 6
+    assert rng.uniform(0.0, 10.0) == 5.7835281866603605
+    assert rng.gauss(0.0, 1.0) == 0.4935737480423056
+    assert rng.gauss(0.0, 1.0) == 1.525641290040634
+    assert rng.choice_index(50) == 48u64
+    let population30: Vec<u64> = []
+    for value in 0..30u64 {
+        population30.push(value)
+    }
+    assert_py_u64s(rng.sample(population30, 3), [22, 24, 8])
+    assert rng.random() == 0.5331804770616192
+}
