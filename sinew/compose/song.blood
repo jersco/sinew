@@ -286,10 +286,10 @@ pub fn notes_scaled_len(notes: Vec<Note>, k: f64) -> Vec<Note> {
 }
 
 /// The repository prefix for files at its root (progress/, compose/, music/): "" at the root,
-/// "../" inside sinew/, "../../" inside sinew/compose/, found by looking for a body file.
+/// "../" inside sinew/, "../../" inside sinew/compose/, found by the list of sung words, which every clone has.
 pub fn repo_prefix() -> str needs { std.sys.Fs } {
     for pre in ["", "../", "../../", "../../../"] {
-        let there = std.sys.Fs.exists("${pre}progress/capture/cello.body.json") catch { _ => false }
+        let there = std.sys.Fs.exists("${pre}compose/voices/words.json") catch { _ => false }
         if there { return pre.clone() }
     }
     ""
