@@ -1,0 +1,187 @@
+/// The long work of the Mac app, one job at a time: a part of the score, a learned part, a note, the mix as a file, a
+/// recording read and learned, an export. A job is plain data that goes in under a ticket, is done on a thread of its
+/// own (`mac.Call.Run`, mac/Mac.swift), and whose answer lies under the same ticket after. Nothing here touches the
+/// screen or the app. Where there is no such thread, `work_done` is called as it is, between two frames.
+namespace sinew
+
+/// One part of the score as sound, by what it was made of: the same key is the same sound.
+pub struct LocPart {
+    pub key: str
+    pub sound: engine.Stereo
+}
+
+pub enum Work {
+    /// Instrument `inst` in one scene of a score without learned parts.
+    Part { key: str, score: engine.Score, scene: u64, inst: u64 }
+    /// A learned part: its body, its notes in seconds, and its change.
+    Learned { key: str, body: str, notes: str, change: str }
+    /// A key of the panel, written to `path`.
+    Note { path: str, note: LocNote }
+    /// One note on a learned body as loud as `gain`, written to `path`.
+    LearnedNote { path: str, body: str, notes: str, change: str, gain: f32 }
+    /// A stretch of a recording as it is, written to `path`.
+    Cut { path: str, samples: Vec<f32> }
+    /// The mix brought under its peak as a file, a seamless loop when `looped`.
+    Mix { path: str, sum: engine.Stereo, looped: bool }
+    /// A picked or recorded sound: read, made mono at 48 kHz, and its peaks measured for the wave.
+    Read { name: str, bytes: Vec<u8> }
+    /// The stretch of a recording to learn.
+    Learn { samples: Vec<f32> }
+    /// An export of the score `text`, with the parts that are already rendered.
+    Export { what: str, scene: i64, text: str, parts: Vec<LocPart> }
+}
+
+pub enum Answer {
+    Sound(LocPart)
+    /// Bytes to write at `path`.
+    File { path: str, bytes: Vec<u8> }
+    Take { name: str, samples: Vec<f32>, peaks: Vec<f32> }
+    Body { sure: f64, text: str }
+    /// It could not be done, in words for people.
+    Refused(str)
+}
+
+/// What lies under a ticket: the job, then its answer. `Nothing` while it is being done.
+pub enum Desk { Asked(Work), Told(Answer), Nothing }
+
+/// Puts a job under a ticket. Nothing when there is no room for it.
+pub fn work_ticket(move w: Work) -> Option<u64> {
+    match std.hot.try_box_new_shared<Desk>(Desk.Asked(move w)) { .Ok(t) => .Some(t), .Err(_) => .None }
+}
+
+/// Takes the answer from under a ticket, which is then no more.
+pub fn work_answer(ticket: u64) -> Answer {
+    match std.hot.try_box_into_inner<Desk>(ticket) {
+        .Some(.Told(a)) => a,
+        _ => .Refused("The sound engine could not do that.")
+    }
+}
+
+/// Does the job under `ticket`, on whatever thread it is called. By this name vein lets a plugin's thread in.
+pub fn aside(ticket: u64) {
+    let desk = match std.hot.try_box_take<Desk>(ticket) { .Some(d) => d, .None => return }
+    let told = match desk { .Asked(w) => Desk.Told(work_done(move w)), _ => Desk.Nothing }
+    let _ = std.hot.try_box_put<Desk>(ticket, move told)
+}
+
+/// Does one job.
+pub fn work_done(move w: Work) -> Answer {
+    match w {
+        .Part { key, score, scene, inst } => .Sound(LocPart { key, sound: engine.render_part(score, scene, inst) }),
+        .Learned { key, body, notes, change } => .Sound(LocPart { key, sound: learned_sound(body, notes, change) }),
+        .Note { path, note } => .File { path, bytes: local_note_wav(note) },
+        .LearnedNote { path, body, notes, change, gain } => {
+            let sound = learned_sound(body, notes, change)
+            if sound.left.len() == 0u64 { return .Refused("That sound could not be played.") }
+            engine.scale_slice(mut sound.left.view_of_mut(), mut sound.right.view_of_mut(), gain.to_f64())
+            .File { path, bytes: engine.wav(sound) }
+        },
+        .Cut { path, samples } => .File { path, bytes: engine.wav(engine.Stereo { left: samples.clone(), right: samples }) },
+        .Mix { path, sum, looped } => {
+            let g = engine.gain_of(engine.peak_of(sum.left.view_of(), sum.right.view_of()))
+            .File { path, bytes: engine.wav_gain(sum, g, looped) }
+        },
+        .Read { name, bytes } => {
+            let samples = capture.wav_read_mono(bytes) catch { e => return .Refused(capture.error_text(e)) }
+            if samples.len() == 0u64 { return .Refused("That sound is empty.") }
+            let (peaks, _) = engine.take_peaks(samples, TAKE_BINS)
+            .Take { name, samples, peaks }
+        },
+        .Learn { samples } => {
+            let body = capture.learn_take(samples, 48000.0) catch { e => return .Refused(capture.error_text(e)) }
+            .Body { sure: body.sure.to_f64(), text: body.to_json() }
+        },
+        .Export { what, scene, text, parts } => match export_file(what, scene, text, parts) {
+            .Ok(f) => .File { path: f.name, bytes: f.data },
+            .Err(words) => .Refused(words)
+        }
+    }
+}
+
+/// How many peaks the wave view of a recording has.
+const TAKE_BINS: u64 = 240u64
+
+/// A learned body playing its notes; silence when its texts are no good.
+pub fn learned_sound(body: str, notes: str, change: str) -> engine.Stereo {
+    match capture.play_texts(body, notes, change) {
+        .Some(st) => engine.Stereo { left: st.left, right: st.right },
+        .None => engine.Stereo { left: [], right: [] }
+    }
+}
+
+/// One part of the score in play: which slot plays it in which scene, where it begins, and what it is made of.
+pub struct LocNeed {
+    pub key: str = ""
+    pub scene: u64 = 0u64
+    pub slot: u64 = 0u64
+    pub start: u64 = 0u64
+    /// For a learned part, what it plays.
+    pub cap: Option<CapAt> = .None
+}
+
+/// A score laid out for the Mac: its parts in the order they are added up, and how long the whole is, tails and all.
+pub struct LocPlan {
+    pub score: engine.Score
+    pub needs: Vec<LocNeed> = []
+    /// The keys of all its parts, also of those a loop leaves out.
+    pub all: Vec<str> = []
+    pub frames: u64 = 0u64
+    /// Where the last part falls silent: an export ends there.
+    pub sounding: u64 = 0u64
+}
+
+/// Where the part of this key is among those rendered.
+pub fn loc_part_at(parts: [LocPart], key: str) -> Option<u64> {
+    for i in 0..parts.len() { if parts[i].key == key { return .Some(i) } }
+    .None
+}
+
+/// Lays `text` out, with the panel's moved controls over its own. Nothing when it is no score.
+pub fn loc_plan(text: str, ctl: Vec<LocCtl>) -> Option<LocPlan> {
+    let j = match try engine.edit.read(text) { .Ok(v) => v, .Err(_) => return .None }
+    let score = match try engine.read(std.bytes.of_str(engine.edit.without_captured(text))) { .Ok(v) => v, .Err(_) => return .None }
+    local_apply_ctl(mut score, ctl)
+    let needs: Vec<LocNeed> = []
+    let end: u64 = 0
+    let at: u64 = 0
+    let slot = COUNT
+    let scenes = engine.edit.items(engine.edit.get(j, "scenes"))
+    for si in 0..score.scenes.len() {
+        let parts = if si < scenes.len() { engine.edit.items(engine.edit.get(scenes[si], "parts")) } else { [] }
+        for inst in 0..engine.instruments.COUNT {
+            let long = engine.part_frames(score, si, inst)
+            if long == 0u64 { continue }
+            // All that is heard of it: the seed and the room, the scene's time, its own lines and notes, and the panel's.
+            let made: Vec<engine.json.JVal> = [engine.edit.text("part")]
+            for name in ["seed", "room"] { made.push(engine.edit.get(j, name) ?? engine.edit.object()) }
+            for name in ["bpm", "tempo", "beats_per_bar", "bars"] { made.push(engine.edit.get(scenes[si], name) ?? engine.edit.object()) }
+            for part in parts { if engine.edit.word(engine.edit.get(part, "instrument")) == engine.instruments.name(inst) { made.push(part.clone()) } }
+            for c in ctl { if c.inst == inst { made.push(engine.edit.list([engine.edit.num(c.k.to_f64()), engine.edit.num(c.value.to_f64())])) } }
+            needs.push(LocNeed { key: engine.edit.compact(engine.edit.list(made)), scene: si, slot: inst, start: at })
+            if at + long > end { end = at + long }
+        }
+        for part in parts {
+            if engine.edit.word(engine.edit.get(part, "instrument")) != "captured" { continue }
+            if cap_at(text, slot.to_i64()) is .Some(cap) {
+                let long = capture.frames_of_texts(cap.body, cap.notes, cap.change)
+                if long > 0u64 {
+                    needs.push(LocNeed { key: cap.key.clone(), scene: si, slot, start: at, cap: .Some(cap) })
+                    if at + long > end { end = at + long }
+                }
+            }
+            slot += 1u64
+        }
+        at += score.scenes[si].frames()
+    }
+    let all: Vec<str> = []
+    for n in needs { all.push(n.key.clone()) }
+    .Some(LocPlan { score, needs, all, frames: if at > end { at } else { end }, sounding: end })
+}
+
+/// The job that makes a part.
+pub fn LocPlan.work(p: LocPlan, n: LocNeed) -> Work {
+    match n.cap {
+        .Some(c) => .Learned { key: n.key.clone(), body: c.body.clone(), notes: c.notes.clone(), change: c.change.clone() },
+        .None => .Part { key: n.key.clone(), score: p.score.clone(), scene: n.scene, inst: n.slot }
+    }
+}

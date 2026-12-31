@@ -334,7 +334,7 @@ pub fn App.sounds_page(s: App, mut v: ui.View<Msg>, e: vein.Env, w: f32, h: f32)
 /// How many sounds there are, and where they came from.
 pub fn sounds_line(s: App) -> str {
     if s.sounds.len() == 0u64 { return "The game's sounds from the Foundry" }
-    let many = "${s.sounds.len()} sounds in ${s.sets_with_sounds()} sets"
+    let many = "${s.sounds.len()} ${if s.sounds.len() == 1u64 { "sound" } else { "sounds" }} in ${s.sets_with_sounds()} ${if s.sets_with_sounds() == 1u64 { "set" } else { "sets" }}"
     if s.sounds_source != "" { "Imported pack · ${s.sounds_source} · $many" } else { many }
 }
 

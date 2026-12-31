@@ -160,7 +160,7 @@ pub fn add_layer(s: App, mut v: ui.View<Msg>, e: vein.Env, w: f32, h: f32) {
     let rows = (unused.len() + cols - 1u64) / cols
     // A list that is all there is stands as high as it is; with the panel for a sound over it, it takes the window.
     let room = std.num.max<f32>(200.0, h - if wide { 130.0 } else { 70.0 })
-    let scroll_h = if s.local { std.num.clamp<f32>(rows.to_f32() * 48.0 + 6.0, 48.0, room) } else { room }
+    let scroll_h = if s.local && !s.loc.here { std.num.clamp<f32>(rows.to_f32() * 48.0 + 6.0, 48.0, room) } else { room }
     v.stack("add-layer", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, bg: .Some(rgb(0x030203u32, 0.66)), pad: ui.Insets.zero(), transition: .Snap }) }) { mut v =>
         v.col("around", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(if wide { 20.0 } else { 8.0 }) }) { mut v =>
             v.col("add", ui.Box { w: .Fixed(pw), h: .Hug, gap: if wide { 10.0 } else { 8.0 }, style: st }) { mut v =>
@@ -168,14 +168,14 @@ pub fn add_layer(s: App, mut v: ui.View<Msg>, e: vein.Env, w: f32, h: f32) {
                 v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
                     v.col("titles", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
                         display1(mut v, e, "title", "Add instrument", if wide { 30.0 } else { 25.0 }, rgb(BONE), 0.2)
-                        caps1(mut v, e, "sub", if s.local { "It gets a part in the scene that plays now." } else { "From a sound of your own, or one this song does not use yet. It gets a part in this scene." }, if wide { 10.0 } else { 8.8 }, ui.FACE_MEDIUM, rgb(ASH), 0.1)
+                        caps1(mut v, e, "sub", if s.local && !s.loc.here { "It gets a part in the scene that plays now." } else { "From a sound of your own, or one this song does not use yet. It gets a part in this scene." }, if wide { 10.0 } else { 8.8 }, ui.FACE_MEDIUM, rgb(ASH), 0.1)
                     }
                     pill(mut v, e, "close-add", "Close the Add instrument window", "CLOSE", Msg.CloseAddInstrument, Pill { h: 30.0, pad_x: 13.0, pt: 10.0, tracking: 0.9, bg: 0x120e12, edge: LEAD_HI, ink: BONE })
                 }
                 v.scroll("add-scroll", ui.Box { w: .Fill, h: .Fixed(scroll_h) }) { mut v =>
                     v.col("add-body", ui.Box { w: .Fill, h: .Hug, gap: if wide { 12.0 } else { 9.0 }, pad: ui.Insets { left: 0.0, top: 0.0, right: 6.0, bottom: 6.0 } }) { mut v =>
                         // Learning an instrument from a sound is the web synth's: without it the panel would only refuse.
-                        if !s.local {
+                        if !s.local || s.loc.here {
                         new_sound_panel(s, mut v, e, wide, pw - (if wide { 44.0 } else { 24.0 }) - (if wide { 24.0 } else { 18.0 }) - 8.0)
                         v.row("or", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
                             mono1(mut v, e, "lab", "OR AN INSTRUMENT OF THE TABLE", if wide { 9.0 } else { 8.0 }, ui.FACE_BOLD, rgb(ASH), 0.7)

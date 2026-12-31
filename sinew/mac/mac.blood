@@ -1,0 +1,36 @@
+/// What only the Mac app can do for Sinew. It decides nothing: a job is a ticket of work.blood that this plugin only
+/// carries to a thread of its own, so that a long render never holds up the drawing; the file windows are the
+/// system's own, and it reads the sound files Blood has no reader for. Where it is missing, the app does without.
+namespace mac
+
+@derive(native.Events)
+pub enum Event {
+    /// The plugin is in this build. `threads`: it may run jobs beside the drawing. Not in a development build, where new code
+    /// takes the memory over from under a thread that is still in the old.
+    Here { threads: bool }
+    /// The job with this ticket is done; its answer lies under the ticket.
+    Ran(i64)
+    /// The person chose a place, and the file is there under this name.
+    Saved(str)
+    /// A folder was chosen, and its sounds and manifest are copied. `name` is the folder's own.
+    Folder { name: str }
+    /// The sound was read and stands as a WAV at this path.
+    Decoded(str)
+    Failed(native.Error)
+}
+
+@derive(native.Calls)
+pub enum Call {
+    Here
+    /// Does the job of `ticket` on a thread of its own.
+    Run { ticket: i64 }
+    /// Lets the person say where the file at `path` (as in `files`) is to be saved.
+    Save { path: str }
+    /// Lets the person choose a folder, and copies the .json, .wav and .ogg files in it, folders and all their files
+    /// laid flat, into the new folder `to`.
+    Folder { to: str }
+    /// Reads any sound file the Mac can play at `path` and writes it as a WAV to `to`.
+    Decode { path: str, to: str }
+}
+
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }

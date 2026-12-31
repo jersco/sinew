@@ -667,8 +667,7 @@ pub fn App.write_score_file(mut s: App, mut cmds: ui.Cmds<Msg>) {
     let file = slug_file(s.meta.title.clone())
     s.notice = "Saving the score…"
     if s.local {
-        s.loc_save = file.clone()
-        let _ = files.write_text(mut cmds, file.clone(), s.score.clone())
+        s.local_save(file, std.bytes.of_str(s.score), mut cmds)
     } else {
         let _ = native.send(mut cmds, synth.Call.SaveScore { text: s.score.clone(), name: file })
     }

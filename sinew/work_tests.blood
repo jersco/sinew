@@ -1,0 +1,279 @@
+/// The Mac app's long work: what a part is made of, the ticket a job goes under, exports with learned parts, and the
+/// desk around it: music that goes on through a change, a mute that renders nothing, saving through the system's
+/// window, a recording learned, a sounds pack taken in and given back.
+namespace sinew.work_tests
+
+priv fn room() -> str { "\"seed\": 3, \"room\": {\"size\": 0.5, \"damp\": 0.5, \"wet\": 0}" }
+priv fn part(inst: str, midi: u64) -> str { "{\"instrument\": \"$inst\", \"gain\": 0.8, \"pan\": 0.0, \"controls\": {}, \"notes\": [[0, 1, $midi, 0.6]]}" }
+priv fn scene(name: str, parts: str) -> str { "{\"name\": \"$name\", \"about\": \"\", \"color\": \"8fa3c4\", \"bpm\": 120, \"beats_per_bar\": 4, \"bars\": 1, \"parts\": [$parts]}" }
+
+/// Two scenes of two seconds, the piano in both and the harp in the second.
+priv fn song() -> str {
+    "{\"title\": \"Duo\", \"subtitle\": \"\", ${room()}, \"scenes\": [${scene("One", part("piano", 60u64))}, ${scene("Two", "${part("piano", 62u64)}, ${part("harp", 64u64)}")}]}"
+}
+
+/// A bell of three modes, as `capture` writes a body.
+priv fn bell() -> str {
+    let modes: Vec<capture.Mode> = []
+    for k in [1.0f64, 2.76, 5.4] { modes.push(capture.Mode { hz: 440.0 * k, t60: 0.6 / k, gain: 0.5 / k, phase: 0.0 }) }
+    capture.Body { name: "Bell", kind: "struck", root: 69.0, source: "a test", licence: "none", sure: 0.9f32, modes, noise: [], noise_dt: 0.005 }.to_json()
+}
+
+priv fn with_bell() -> str {
+    match sinew.cap_add_text(song(), 0, "Bell", "b87a4a", bell(), "{}") { .Ok(t) => t, .Err(_) => "" }
+}
+
+/// The instrument of the song's first part: the piano.
+priv fn first_slot(app: sinew.App) -> u64 { match app.loc.plan { .Some(p) => p.needs[0].slot, .None => 0u64 } }
+
+priv fn missing() -> native.Error { native.Error { code: "missing", words: "not in this build" } }
+
+/// The Mac app on `score`, its first mix rendered, written and ready.
+priv fn mac_app(mut p: testing.Phone<sinew.Msg>, score: str) -> sinew.App {
+    let app = sinew.App.fresh()
+    app.system = p.system
+    app.use_score(score)
+    p.says(mut app, native.Life.Started)
+    p.says(mut app, mac.Event.Here { threads: true })
+    p.says(mut app, synth.Event.Failed(missing()))
+    mixed(mut p, mut app)
+    app
+}
+
+/// A message of the app's own, and the frame after it.
+priv fn tell(mut p: testing.Phone<sinew.Msg>, mut app: sinew.App, move msg: sinew.Msg) {
+    ui.post(mut p.w, mut app, move msg)
+    p.show(mut app)
+}
+
+/// The Mac's threads: does all the work that is out, and all that comes of it.
+priv fn work(mut p: testing.Phone<sinew.Msg>, mut app: sinew.App) {
+    for _ in 0..40 {
+        p.wait(mut app, 0.02)
+        if app.loc.out.len() == 0u64 { return }
+        let (ticket, _) = app.loc.out[0]
+        sinew.aside(ticket)
+        p.says(mut app, mac.Event.Ran(ticket.to_i64()))
+    }
+}
+
+/// `work`, and the mix that came of it is written.
+priv fn mixed(mut p: testing.Phone<sinew.Msg>, mut app: sinew.App) {
+    work(mut p, mut app)
+    p.says(mut app, files.Event.Done(app.loc_path.clone()))
+}
+
+test "a part's key is what is heard of it" {
+    let .Some(a) = sinew.loc_plan(song(), []) else { assert false; return }
+    assert a.needs.len() == 3u64
+    assert a.needs[0].key != a.needs[1].key
+    // A control of the piano moves the piano's keys and no others.
+    let .Some(b) = sinew.loc_plan(song(), [sinew.LocCtl { inst: a.needs[0].slot, k: 0, value: 0.9 }]) else { assert false; return }
+    for i in 0..3 { assert (a.needs[i].key == b.needs[i].key) == (a.needs[i].slot != a.needs[0].slot) }
+    // The song's name is not heard.
+    let .Some(c) = sinew.loc_plan(song().replace("Duo", "Trio"), []) else { assert false; return }
+    for i in 0..3 { assert a.needs[i].key == c.needs[i].key }
+    assert sinew.loc_plan("{ not json", []) is .None
+}
+
+test "a job goes under a ticket and its answer comes from there once" {
+    let .Some(t) = sinew.work_ticket(.Cut { path: "tmp:x.wav", samples: [0.1f32, 0.2] }) else { assert false; return }
+    sinew.aside(t)
+    match sinew.work_answer(t) {
+        .File { path, bytes } => { assert path == "tmp:x.wav"; assert bytes.len() == 44u64 + 12u64 },
+        _ => assert false
+    }
+    match sinew.work_answer(t) { .Refused(_) => (), _ => assert false }
+}
+
+test "an export is the same from kept parts as without them, and has the learned part in it" {
+    let text = with_bell()
+    let .Some(plan) = sinew.loc_plan(text, []) else { assert false; return }
+    assert plan.needs.len() == 4u64
+    let parts: Vec<sinew.LocPart> = []
+    for n in plan.needs { match sinew.work_done(plan.work(n)) { .Sound(p) => parts.push(p), _ => assert false } }
+    for what in ["mix", "stems", "loop", "loop_stems"] {
+        let .Ok(a) = sinew.export_file(what, 0, text, parts) else { assert false; return }
+        let .Ok(b) = sinew.export_file(what, 0, text, []) else { assert false; return }
+        assert a.name == b.name && a.data == b.data
+    }
+    let .Ok(bare) = sinew.export_file("mix", 0, song(), []) else { assert false; return }
+    let .Ok(rung) = sinew.export_file("mix", 0, text, parts) else { assert false; return }
+    assert bare.name == "duo_mix.wav" && bare.data != rung.data
+    assert sinew.export_file("loop", 7, text, parts) is .Err(_)
+}
+
+test "music goes on through a mute, which renders nothing" {
+    let p = testing.phone<sinew.Msg>()
+    let app = mac_app(mut p, song())
+    assert app.status == "ready" && app.loc.parts.len() == 3u64
+    p.key(mut app, "space")
+    assert app.playing
+    let runs = p.asked("mac.run")
+    let plays = p.asked("player.play")
+    app.pos = 1.5
+    tell(mut p, mut app, sinew.Msg.TrackMute(first_slot(app)))
+    assert app.playing && app.loc_started && app.status == "ready"
+    mixed(mut p, mut app)
+    // One job more: the mix as a file. No part.
+    assert p.asked("mac.run") == runs + 1u64
+    assert p.asked("player.play") == plays + 1u64 && app.playing
+    assert app.pos >= 1.5 && app.pos < 2.0
+}
+
+test "a moved control renders only its own instrument, under the music" {
+    let p = testing.phone<sinew.Msg>()
+    let app = mac_app(mut p, song())
+    p.key(mut app, "space")
+    let piano = first_slot(app)
+    let runs = p.asked("mac.run")
+    tell(mut p, mut app, sinew.Msg.OpenInstrument(piano.to_i64()))
+    p.show(mut app)
+    p.less(mut app, "felt")
+    assert app.playing && app.notice != ""
+    mixed(mut p, mut app)
+    // The piano's two parts, and the file.
+    assert p.asked("mac.run") == runs + 3u64
+    assert app.playing && app.notice == ""
+}
+
+test "paused while a change is rendered, it stays paused" {
+    let p = testing.phone<sinew.Msg>()
+    let app = mac_app(mut p, song())
+    p.key(mut app, "space")
+    tell(mut p, mut app, sinew.Msg.TrackMute(0))
+    p.key(mut app, "space")
+    assert !app.playing
+    mixed(mut p, mut app)
+    assert !app.playing
+    assert !app.loc_started
+    assert p.equals(p.asked("player.play"), 0u64, "the old mix is taken back and nothing is played")
+}
+
+test "a loop begins where the song is, and only adds kept parts up" {
+    let p = testing.phone<sinew.Msg>()
+    let app = mac_app(mut p, song())
+    p.key(mut app, "space")
+    app.pos = 2.5
+    let runs = p.asked("mac.run")
+    tell(mut p, mut app, sinew.Msg.ToggleLoop)
+    mixed(mut p, mut app)
+    assert p.asked("mac.run") == runs + 1u64
+    assert app.loc_loop == 1i64 && app.playing && app.pos >= 2.5 && app.pos < 3.0
+    // The place in the song lies half a second into the loop's own file.
+    p.says(mut app, player.Event.At { seconds: 0.9, length: 2.0, playing: true })
+    assert (app.pos - 2.9).abs() < 0.01
+}
+
+test "a file is saved where the person says, and a closed window says so" {
+    let p = testing.phone<sinew.Msg>()
+    let app = mac_app(mut p, song())
+    tell(mut p, mut app, sinew.Msg.SaveFile)
+    assert p.equals(p.asked("files.write", "tmp:save/duo.json"), 1u64, "written aside first")
+    p.says(mut app, files.Event.Done("tmp:save/duo.json"))
+    assert p.asked("mac.save") == 1u64
+    p.says(mut app, mac.Event.Saved("mine.json"))
+    assert app.notice == "Saved mine.json"
+    tell(mut p, mut app, sinew.Msg.SaveFile)
+    p.says(mut app, files.Event.Done("tmp:save/duo.json"))
+    p.says(mut app, mac.Event.Failed(native.Error { code: "cancelled", words: "Nothing was chosen." }))
+    assert app.notice == "Not saved"
+}
+
+test "a recording is learned into an instrument of the song" {
+    let p = testing.phone<sinew.Msg>()
+    let app = mac_app(mut p, song())
+    tell(mut p, mut app, sinew.Msg.OpenAddInstrument)
+    tell(mut p, mut app, sinew.Msg.CapPick)
+    assert p.asked("files.pick") == 1u64
+    // A struck tone as a WAV file.
+    let tone: Vec<f32> = []
+    for i in 0..48000 { let t = i.to_f64() / 48000.0; tone.push(((t * 440.0 * engine.mathx.TAU.to_f64()).sin() * (-t * 5.0).exp() * 0.6).to_f32()) }
+    let bytes = capture.wav_write_mono(tone)
+    p.says(mut app, files.Event.Picked([files.Picked { path: "tmp:picked/1/my_bell.wav", name: "my_bell.wav" }]))
+    assert app.cap_busy == "reading"
+    p.says(mut app, files.Event.Data { path: "tmp:picked/1/my_bell.wav", bytes })
+    work(mut p, mut app)
+    assert app.cap_take == "my_bell.wav" && app.cap_name == "my bell" && (app.cap_secs - 1.0).abs() < 0.001
+    tell(mut p, mut app, sinew.Msg.CapLearn)
+    assert app.cap_busy == "learning"
+    work(mut p, mut app)
+    assert app.cap_learned && (app.cap_root - 69.0).abs() < 0.2
+    // Heard as it was, and as it was learned.
+    tell(mut p, mut app, sinew.Msg.CapHearCut)
+    tell(mut p, mut app, sinew.Msg.CapHearRebuilt)
+    work(mut p, mut app)
+    assert p.asked("files.write", "tmp:hear") == 1u64 && p.asked("files.write", "tmp:local_note") == 1u64
+    let parts = app.loc.parts.len()
+    tell(mut p, mut app, sinew.Msg.CapAdd)
+    p.says(mut app, synth.Event.Failed(missing()))
+    mixed(mut p, mut app)
+    assert app.meta.caps.len() == 1u64 && app.panel == sinew.COUNT.to_i64() && !app.add_open
+    assert app.loc.parts.len() == parts + 1u64
+    // Its keys can be recorded into the song like any other instrument's.
+    tell(mut p, mut app, sinew.Msg.ToggleRecord)
+    assert app.recording
+    tell(mut p, mut app, sinew.Msg.PlayNote(69))
+    tell(mut p, mut app, sinew.Msg.PlayNote(72))
+    tell(mut p, mut app, sinew.Msg.ToggleRecord)
+    p.says(mut app, synth.Event.Failed(missing()))
+    let .Some(bell) = sinew.cap_at(app.score, sinew.COUNT.to_i64()) else { assert false; return }
+    // The note it came with and the two played, as far apart as on the keys.
+    assert !app.recording && app.notice == "Recorded 2 notes" && bell.notes.contains(",78") && bell.notes.contains(",81")
+    assert sinew.plain_name("my_bell.m4a") == "my bell" && sinew.plain_name("take 2") == "take 2" && sinew.plain_name("v1.recorder") == "v1.recorder"
+}
+
+test "another kind of sound file is read by the Mac first, and one it cannot read is said plainly" {
+    let p = testing.phone<sinew.Msg>()
+    let app = mac_app(mut p, song())
+    tell(mut p, mut app, sinew.Msg.OpenAddInstrument)
+    tell(mut p, mut app, sinew.Msg.CapPick)
+    p.says(mut app, files.Event.Picked([files.Picked { path: "tmp:picked/1/a.mp3", name: "a.mp3" }]))
+    assert p.asked("mac.decode") == 1u64
+    p.says(mut app, mac.Event.Failed(native.Error { code: "failed", words: "That file could not be read as a sound." }))
+    assert app.cap_busy == "" && app.notice == "That file could not be read as a sound."
+}
+
+test "a sounds pack is taken in, kept, and given back" {
+    let p = testing.phone<sinew.Msg>()
+    let app = mac_app(mut p, song())
+    let mine = "{\"title\":\"Mine\",\"sets\":[{\"id\":\"fight\",\"name\":\"Fight\"}],\"sounds\":[{\"name\":\"thud\",\"set\":\"fight\",\"title\":\"Thud\",\"files\":[\"fight/thud.wav\"]}]}"
+    let ours = mine.replace("thud", "ours")
+    p.says(mut app, files.Event.Text { path: "asset:sounds/manifest.json", text: ours.clone() })
+    assert app.sound_path("a.ogg") == "asset:sounds/a.wav"
+    // A folder that is no pack changes nothing.
+    tell(mut p, mut app, sinew.Msg.ImportSounds)
+    p.says(mut app, mac.Event.Folder { name: "holiday" })
+    p.says(mut app, files.Event.Failed(native.Error { code: "missing", words: "There is no file." }))
+    assert app.notice == "That folder has no manifest.json in it." && app.kept.pack == "" && app.sounds[0].name == "ours"
+    tell(mut p, mut app, sinew.Msg.ImportSounds)
+    p.says(mut app, mac.Event.Folder { name: "mine" })
+    p.says(mut app, files.Event.Text { path: "pack_a/manifest.json", text: mine })
+    assert app.sounds[0].name == "thud" && app.sounds_source == "mine" && app.kept.pack == "pack_a"
+    assert app.sound_path("fight/thud.wav") == "pack_a/thud.wav"
+    tell(mut p, mut app, sinew.Msg.ForgetSounds)
+    p.says(mut app, files.Event.Text { path: "asset:sounds/manifest.json", text: ours })
+    assert app.kept.pack == "" && app.sounds[0].name == "ours" && app.sounds_source == ""
+}
+
+test "a ticket with its top bit set comes back whole from the plugin" {
+    let t = 0xF000_1234_5678_9ABCu64
+    assert t.to_i64().to_u64() == t
+}
+
+test "a development build has the plugin's windows and does its work between the frames" {
+    let p = testing.phone<sinew.Msg>()
+    let app = mac_app(mut p, song())
+    p.says(mut app, mac.Event.Here { threads: false })
+    let runs = p.asked("mac.run")
+    let was = app.loc_path.clone()
+    let piano = first_slot(app)
+    tell(mut p, mut app, sinew.Msg.OpenInstrument(piano.to_i64()))
+    tell(mut p, mut app, sinew.Msg.PanelControl(1, 0.9))
+    for _ in 0..40 { p.wait(mut app, 0.02) }
+    assert app.loc.here && app.loc_path != was && p.asked("mac.run") == runs
+    // The panel opened anew shows the control where it was put.
+    app.panel = -1
+    tell(mut p, mut app, sinew.Msg.OpenInstrument(piano.to_i64()))
+    assert app.controls[1] == 0.9f32
+}

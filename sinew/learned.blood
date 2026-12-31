@@ -122,8 +122,8 @@ pub fn App.capture_wrote(mut s: App, text: str) {
     s.dirty = true
 }
 
-/// Asks the plugin to render a learned part again from its plain job in `text` (or, on the Mac synth, to render
-/// the stripped score again: learned parts have no Mac rendering yet, their text edits still land).
+/// Asks the plugin to render a learned part again from its plain job in `text` (the Mac app
+/// lays the whole score out again and finds the one part that is new).
 pub fn App.send_capture_render(mut s: App, text: str, slot: i64, mut cmds: ui.Cmds<Msg>) {
     if s.local {
         s.local_changed(mut cmds)
@@ -183,9 +183,40 @@ pub fn App.capture_set_home(mut s: App, idx: u64, home: f64, has_note: bool, mut
 /// One note on a learned instrument through Capture: the key transposed to the body note here, the change its
 /// sliders set (clamped), sounded at once.
 pub fn App.send_capture_note(mut s: App, slot: i64, midi: f64, velocity: f64, seconds: f64, mut cmds: ui.Cmds<Msg>) {
-    if s.local || slot < COUNT.to_i64() { return }
+    if slot < COUNT.to_i64() { return }
     let idx = slot.to_u64() - COUNT
     let body_midi = if idx < s.meta.caps.len() { cap_body_midi(s.meta.caps[idx].clone(), midi) } else { midi }
     let json = cap_change_clamped(s.cap_change_of(slot.to_u64()).clone())
+    if s.local {
+        if cap_at(s.score, slot) is .Some(c) { s.local_learned_note(c.body, json, body_midi, velocity, seconds, 0.8, mut cmds) }
+        return
+    }
     let _ = native.send(mut cmds, synth.Call.CaptureNote { slot, midi: body_midi, velocity, seconds, change: json })
+}
+
+/// After a score has loaded, the panel to come back to: a newly learned instrument goes straight to its keys, an edit
+/// or an undo to the panel it was made in.
+pub fn App.back_to_panel(mut s: App, learned: bool, panel: i64, controls: [f32; 3]) {
+    let last = (COUNT + s.meta.caps.len()).to_i64() - 1i64
+    let to = if learned && s.meta.caps.len() > 0u64 { last } else { panel }
+    if to < 0 || to > last { return }
+    s.panel = to
+    if to < COUNT.to_i64() { s.controls = controls; s.key_base = inst_mid_base(to.to_u64()) }
+    else { s.cap_init_ctl(to.to_u64()); s.key_base = s.panel_base_for(to.to_u64()) }
+    if learned { s.add_open = false; s.cap_reset() }
+}
+
+/// Stops a recording that is not wanted any more.
+pub fn App.mic_drop(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    if !s.cap_recording { return }
+    s.cap_recording = false
+    if s.local { s.local_mic(false, mut cmds) } else { let _ = native.send(mut cmds, synth.Call.MicStop) }
+}
+
+/// A sound file's name as an instrument's: without the ending that says what kind of file it is, underscores as spaces.
+pub fn plain_name(file: str) -> str {
+    let parts = file.split(".")
+    let last = parts[parts.len() - 1u64]
+    let name = if parts.len() > 1u64 && last.len() > 1u64 && last.len() < 5u64 { file[0..file.len() - last.len() - 1u64].clone() } else { file.clone() }
+    name.replace("_", " ")
 }

@@ -1,0 +1,82 @@
+/// A body, its notes and its change as texts, the way a score keeps them: read, measured, played; and a recording of
+/// any rate learned. The WebAssembly module and the Mac app both go through here, so they sound the same.
+namespace capture
+
+/// Why a recording is refused before anything is learned of it.
+pub const TOO_SHORT: str = "the recording is too short: give at least 0.1 s of samples"
+
+/// Mono samples at 48 kHz (linear interpolation); 48 kHz passes through untouched, but for what is no number.
+pub fn resample_mono(samples: [f32], rate: f64) -> Vec<f32> {
+    let n = samples.len()
+    if n == 0 || !(rate > 0.0) { let e: Vec<f32> = []; return e }
+    if (rate - 48000.0).abs() < 0.5 {
+        let out: Vec<f32> = Vec.with_capacity(n)
+        for v in samples { out.push(if finite32(v) { v } else { 0.0f32 }) }
+        return out
+    }
+    let ratio = 48000.0 / rate
+    let m = (n.to_f64() * ratio).floor().to_u64()
+    let out: Vec<f32> = Vec.with_capacity(m)
+    for j in 0..m {
+        let x = j.to_f64() / ratio
+        let i0 = x.floor().to_u64()
+        let fr = x - i0.to_f64()
+        let a = if i0 < n { samples[i0].to_f64() } else { 0.0 }
+        let b = if i0 + 1 < n { samples[i0 + 1].to_f64() } else { a }
+        out.push((a * (1.0 - fr) + b * fr).to_f32())
+    }
+    out
+}
+
+/// A body's text, or nothing when it is none that can sound.
+pub fn body_of(text: str) -> Option<Body> {
+    let b = Body.from_json(text) catch { _ => return .None }
+    if body_problems(b).len() > 0 { return .None }
+    .Some(b)
+}
+
+/// Notes as `[[at, seconds long, midi, velocity], …]`.
+pub fn notes_of(text: str) -> Option<Vec<NoteEv>> {
+    let raw = std.json.decode<Vec<Vec<f64>>>(text) catch { _ => return .None }
+    if raw.len() == 0 { return .None }
+    let out: Vec<NoteEv> = Vec.with_capacity(raw.len())
+    for row in raw {
+        if row.len() < 4 { return .None }
+        if !finite(row[0]) || !finite(row[1]) || !finite(row[2]) || !finite(row[3]) { return .None }
+        out.push(NoteEv { at: row[0], dur: row[1], midi: row[2].to_f32(), vel: row[3].to_f32() })
+    }
+    .Some(out)
+}
+
+/// A change as an object; what it leaves out is plain, and so is no text at all.
+pub fn change_of(text: str) -> Option<Change> {
+    if text == "" { return .Some(Change.plain()) }
+    let c = std.json.decode<Change>(text) catch { _ => return .None }
+    .Some(c)
+}
+
+/// How many frames `play_texts` would give, 0 for what cannot be played.
+pub fn frames_of_texts(body: str, notes: str, change: str) -> u64 {
+    let b = match body_of(body) { .Some(v) => v, .None => return 0 }
+    let ns = match notes_of(notes) { .Some(v) => v, .None => return 0 }
+    let c = match change_of(change) { .Some(v) => v, .None => return 0 }
+    tune_frames(b, ns, c)
+}
+
+/// The notes played on the body under the change, or nothing when one of the texts is no good or far too long.
+pub fn play_texts(body: str, notes: str, change: str) -> Option<Stereo> {
+    let b = match body_of(body) { .Some(v) => v, .None => return .None }
+    let ns = match notes_of(notes) { .Some(v) => v, .None => return .None }
+    let c = match change_of(change) { .Some(v) => v, .None => return .None }
+    // Asked before anything is rendered: a note far out in time would need more memory than there is.
+    if tune_frames(b, ns, c) > 2000000000u64 { return .None }
+    .Some(tune(b, ns, c))
+}
+
+/// Learns a body from mono samples at `rate`, as Sinew's New instrument window asks for it.
+pub fn learn_take(samples: [f32], rate: f64) -> Body fails { CaptureError } {
+    if !finite(rate) || rate < 4000.0 || rate > 192000.0 { fail err("sample rate must be between 4000 and 192000 Hz") }
+    let mono = resample_mono(samples, rate)
+    if mono.len() < 4800 { fail err(TOO_SHORT) }
+    learn(mono, LearnRequest { name: "studio take", source: "recorded in Studio", licence: "not stated", kind: "auto" })?
+}

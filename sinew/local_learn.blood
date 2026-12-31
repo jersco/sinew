@@ -1,0 +1,138 @@
+/// The Mac app's side of a new instrument from a sound, and of an imported sounds pack: the files, the microphone and
+/// the jobs. What is learned, what a pack may be and what is written into the score is decided where the web app has it
+/// decided too (learned.blood, sounds.blood, the `capture` package).
+namespace sinew
+
+/// Lets the person pick a recording.
+pub fn App.local_pick_sound(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    s.loc.picking = true
+    let _ = files.pick(mut cmds, ["audio/*"], false)
+}
+
+/// A recording was picked, or made: it is read as it is when it is a WAV, else after the Mac has made one of it.
+pub fn App.local_take_from(mut s: App, path: str, name: str, mut cmds: ui.Cmds<Msg>) {
+    s.cap_busy = "reading"
+    s.loc.take_name = name.clone()
+    if std.text.lower(path).ends_with(".wav") {
+        s.loc.take_from = path.clone()
+        let _ = files.read(mut cmds, path)
+    } else {
+        let _ = native.send(mut cmds, mac.Call.Decode { path: path.clone(), to: "tmp:take.wav" })
+    }
+}
+
+/// The recording's bytes are here.
+pub fn App.local_take_read(mut s: App, move bytes: Vec<u8>, mut cmds: ui.Cmds<Msg>) {
+    s.loc.take_from = ""
+    s.loc_do(.Read { name: s.loc.take_name.clone(), bytes }, "", mut cmds)
+}
+
+/// Starts the microphone, or ends the recording. Only the Record key asks for it.
+pub fn App.local_mic(mut s: App, on: bool, mut cmds: ui.Cmds<Msg>) {
+    if on { let _ = recorder.start(mut cmds, "tmp:take.m4a") } else { recorder.finish(mut cmds) }
+}
+
+/// What the recorder says.
+pub fn App.local_recorder(mut s: App, ev: recorder.Event, mut cmds: ui.Cmds<Msg>) {
+    match ev {
+        .Recorded(path) => {
+            s.cap_recording = false
+            // The window was closed meanwhile: the recording is not wanted any more.
+            if s.add_open { s.local_take_from(path, "Microphone take", mut cmds) }
+        },
+        .Failed(err) => { s.cap_recording = false; s.cap_busy = ""; s.notice = err.words.clone() },
+        _ => (),
+    }
+}
+
+/// The chosen stretch of the recording.
+priv fn App.take_cut(s: App) -> Vec<f32> {
+    let many = s.loc.take.len()
+    let from = std.num.min<u64>((s.cap_start * 48000.0).floor().to_u64(), many)
+    let to = std.num.clamp<u64>((s.cap_end * 48000.0).ceil().to_u64(), from, many)
+    s.loc.take[from..to].to_vec()
+}
+
+/// Learns an instrument from the chosen stretch.
+pub fn App.local_learn(mut s: App, mut cmds: ui.Cmds<Msg>) { s.loc_do(.Learn { samples: s.take_cut() }, "", mut cmds) }
+
+/// Plays the chosen stretch as it was recorded.
+pub fn App.local_hear_cut(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    let path = s.loc_short("hear")
+    s.loc_do(.Cut { path, samples: s.take_cut() }, "", mut cmds)
+}
+
+/// Plays what was learned: one note at its root for `secs` seconds.
+pub fn App.local_hear_rebuilt(mut s: App, secs: f64, mut cmds: ui.Cmds<Msg>) {
+    s.local_learned_note(s.cap_body.clone(), "{}", s.cap_root, 0.7, secs, 1.0, mut cmds)
+}
+
+/// One note on a learned body.
+pub fn App.local_learned_note(mut s: App, body: str, change: str, midi: f64, vel: f64, secs: f64, gain: f32, mut cmds: ui.Cmds<Msg>) {
+    let row = engine.edit.list([engine.edit.num(0.0), engine.edit.num(secs), engine.edit.num(midi), engine.edit.num(vel)])
+    let path = s.loc_short("local_note")
+    s.loc_do(.LearnedNote { path, body: body.clone(), notes: engine.edit.compact(engine.edit.list([row])), change: change.clone(), gain }, "", mut cmds)
+}
+
+/// Lets the person choose a folder with a pack; it is copied beside the pack in use, which stays until this one is read.
+pub fn App.local_import(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    s.loc.pack_to = if s.kept.pack == "pack_a" { "pack_b" } else { "pack_a" }
+    let _ = native.send(mut cmds, mac.Call.Folder { to: s.loc.pack_to.clone() })
+}
+
+/// The folder is copied: its manifest says what it is.
+pub fn App.pack_copied(mut s: App, name: str, mut cmds: ui.Cmds<Msg>) {
+    s.loc.pack_from = name.clone()
+    let _ = files.read_text(mut cmds, "${s.loc.pack_to}/manifest.json")
+}
+
+/// A manifest was read: a new pack's, the kept pack's, or that of the sounds that ship.
+pub fn App.local_manifest(mut s: App, path: str, text: str, mut cmds: ui.Cmds<Msg>) {
+    if s.loc.pack_to != "" && path.starts_with("${s.loc.pack_to}/") {
+        let to = s.loc.pack_to.clone()
+        let from = s.loc.pack_from.clone()
+        s.loc.pack_to = ""
+        let good = s.hear_sounds(text, from, true)
+        let gone = if good { s.kept.pack.clone() } else { to.clone() }
+        if good { s.kept.pack = to; s.kept.pack_from = from; s.dirty = true }
+        if gone != "" { let _ = files.remove(mut cmds, gone) }
+        return
+    }
+    let _ = s.hear_sounds(text, if path.starts_with("asset:") { "" } else { s.kept.pack_from }, !path.starts_with("asset:"))
+}
+
+/// Reads the manifest of the sounds in use.
+pub fn App.local_sounds(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    let _ = files.read_text(mut cmds, if s.kept.pack == "" { "asset:sounds/manifest.json" } else { "${s.kept.pack}/manifest.json" })
+}
+
+/// Back to the sounds that ship: the imported copy goes, the person's own folder is not touched.
+pub fn App.local_forget(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    let gone = s.kept.pack.clone()
+    s.kept.pack = ""
+    s.kept.pack_from = ""
+    s.dirty = true
+    s.local_sounds(mut cmds)
+    if gone != "" { let _ = files.remove(mut cmds, gone) }
+}
+
+/// A manifest that should be there could not be read. True when that is what failed.
+pub fn App.pack_unread(mut s: App, mut cmds: ui.Cmds<Msg>) -> bool {
+    if s.loc.pack_to != "" {
+        let _ = files.remove(mut cmds, s.loc.pack_to)
+        s.loc.pack_to = ""
+        s.notice = "That folder has no manifest.json in it."
+        return true
+    }
+    if s.kept.pack != "" && !s.sounds_loaded { s.local_forget(mut cmds); return true }
+    false
+}
+
+/// The WAV of a sound of the manifest: among the assets, or laid flat in the imported pack.
+pub fn App.sound_path(s: App, file: str) -> str {
+    let stem = wav_stem(file)
+    if s.kept.pack == "" { return "asset:sounds/$stem.wav" }
+    let at: u64 = 0
+    for i in 0..stem.len() { if stem.byte(i) == '/' { at = i + 1u64 } }
+    "${s.kept.pack}/${stem[at..stem.len()]}.wav"
+}

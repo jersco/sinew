@@ -283,7 +283,7 @@ pub fn editor_status(s: App, mut v: ui.View<Msg>, e: vein.Env, wide: bool) {
         } else if s.applying {
             mono1(mut v, e, "busy", "CHECKING THE SCORE WITH THE ENGINE…", 10.0, ui.FACE_MEDIUM, rgb(ASH), 0.8)
         } else if s.notice != "" {
-            mono1(mut v, e, "notice", s.notice.clone(), 10.0, ui.FACE_MEDIUM, rgb(RED), 0.6)
+            mono1(mut v, e, "notice", s.notice.clone(), 10.0, ui.FACE_MEDIUM, rgb(ASH), 0.6)
         } else if s.editor_view == 0u8 {
             if wide {
                 mono1(mut v, e, "hint", "CLICK ADDS  ·  DRAG MOVES  ·  EDGE LENGTHENS  ·  BOTTOM SETS VELOCITY  ·  SHIFT-DRAG SELECTS  ·  CMD/CTRL C, V  ·  DELETE  ·  ARROWS  ·  WHEEL SCROLLS  ·  CMD/CTRL-WHEEL ZOOMS", 8.5, ui.FACE_MEDIUM, rgb(ASH), 0.4)

@@ -32,29 +32,6 @@ priv fn bytes_to_str(data: [u8]) -> Option<str> {
     .Some(s)
 }
 
-/// Resample mono samples to 48 kHz (linear interpolation); 48 kHz passes through untouched.
-priv fn resample_mono(samples: [f32], rate: f64) -> Vec<f32> {
-    let n = samples.len()
-    if n == 0 || !(rate > 0.0) { let e: Vec<f32> = []; return e }
-    if (rate - 48000.0).abs() < 0.5 {
-        let out: Vec<f32> = Vec.with_capacity(n)
-        for v in samples { out.push(if capture.finite32(v) { v } else { 0.0f32 }) }
-        return out
-    }
-    let ratio = 48000.0 / rate
-    let m = (n.to_f64() * ratio).floor().to_u64()
-    let out: Vec<f32> = Vec.with_capacity(m)
-    for j in 0..m {
-        let x = j.to_f64() / ratio
-        let i0 = x.floor().to_u64()
-        let fr = x - i0.to_f64()
-        let a = if i0 < n { samples[i0].to_f64() } else { 0.0 }
-        let b = if i0 + 1 < n { samples[i0 + 1].to_f64() } else { a }
-        out.push((a * (1.0 - fr) + b * fr).to_f32())
-    }
-    out
-}
-
 /// Learn a body from mono f32 `samples` at `rate` Hz.
 /// Writes the body JSON (NUL-terminated) to `out_body` and human-readable notes (kind, sure and why,
 /// unsure warning, root, rebuilt difference; NUL-terminated) to `out_notes`.
@@ -67,9 +44,9 @@ pub fn capture_learn(samples: [f32], rate: f32, mut out_body: [u8], mut out_note
         let _ = put_text(mut out_body, "")
         return -1.0
     }
-    let mono = resample_mono(samples, r)
+    let mono = capture.resample_mono(samples, r)
     if mono.len() < 4800 {
-        let _ = put_text(mut out_notes, "the recording is too short: give at least 0.1 s of samples")
+        let _ = put_text(mut out_notes, capture.TOO_SHORT)
         let _ = put_text(mut out_body, "")
         return -1.0
     }
@@ -108,31 +85,16 @@ pub fn capture_learn(samples: [f32], rate: f32, mut out_body: [u8], mut out_note
 }
 
 priv fn parse_body(data: [u8]) -> Option<capture.Body> {
-    let text = match bytes_to_str(data) { .Some(v) => v, .None => return .None }
-    let b = capture.Body.from_json(text) catch { _ => return .None }
-    if capture.body_problems(b).len() > 0 { return .None }
-    .Some(b)
+    match bytes_to_str(data) { .Some(v) => capture.body_of(v), .None => .None }
 }
 
 priv fn parse_notes(data: [u8]) -> Option<Vec<capture.NoteEv>> {
-    let text = match bytes_to_str(data) { .Some(v) => v, .None => return .None }
-    let raw = std.json.decode<Vec<Vec<f64>>>(text) catch { _ => return .None }
-    if raw.len() == 0 { return .None }
-    let out: Vec<capture.NoteEv> = Vec.with_capacity(raw.len())
-    for row in raw {
-        if row.len() < 4 { return .None }
-        if !capture.finite(row[0]) || !capture.finite(row[1]) || !capture.finite(row[2]) || !capture.finite(row[3]) { return .None }
-        out.push(capture.NoteEv { at: row[0], dur: row[1], midi: row[2].to_f32(), vel: row[3].to_f32() })
-    }
-    .Some(out)
+    match bytes_to_str(data) { .Some(v) => capture.notes_of(v), .None => .None }
 }
 
 priv fn parse_change(data: [u8]) -> Option<capture.Change> {
-    let n = trimmed_len(data)
-    if n == 0 { return .Some(capture.Change.plain()) }
-    let text = std.text.from_utf8(data[0..n].to_vec()) catch { _ => return .None }
-    let c = std.json.decode<capture.Change>(text) catch { _ => return .None }
-    .Some(c)
+    if trimmed_len(data) == 0 { return .Some(capture.Change.plain()) }
+    match bytes_to_str(data) { .Some(v) => capture.change_of(v), .None => .None }
 }
 
 /// Frames needed to render `body` (JSON bytes) with `notes` ([[at, seconds long, midi, velocity], ...]

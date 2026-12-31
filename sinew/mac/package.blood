@@ -1,0 +1,5 @@
+/// What only the Mac app can do for Sinew: work beside the drawing thread, and the system's own file windows.
+Package {
+    name: "mac"
+    deps: [Dep { name: "ui", allow_ffi: true }, Dep { name: "native", allow_ffi: true }]
+}

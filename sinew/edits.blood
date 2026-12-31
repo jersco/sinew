@@ -16,7 +16,7 @@ fn App.panel_controls(s: App) -> [f64; 3] { [s.controls[0].to_f64(), s.controls[
 
 /// One note from the keys, put into the draft while a take is recorded.
 pub fn App.write_played(mut s: App, scene: u64, note: engine.edit.Played) {
-    let at = engine.edit.Where { scene: scene.to_i64(), instrument: s.panel, controls: .Some(s.panel_controls()), steps: 1000.0, short: 1.0 }
+    let at = engine.edit.Where { scene: scene.to_i64(), instrument: s.panel, controls: if s.panel < COUNT.to_i64() { .Some(s.panel_controls()) } else { .None }, steps: 1000.0, short: 1.0 }
     match try engine.edit.change(s.draft, at, .Add([note])) {
         .Ok(text) => s.heard_recorded(text)
         .Err(e) => { s.notice = e.message.clone() }

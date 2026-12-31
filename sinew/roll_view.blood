@@ -386,6 +386,9 @@ priv fn roll_frame(mut g: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, width: 
     roll_line(mut g, x, y + h, x, y, width, ink)
 }
 
+/// The room for a bar's name over the roll.
+const BAR_WIDE: f32 = 42.0
+
 /// Two decimals with a trailing part, as the canvas wrote beats ("2.50").
 priv fn fmt_beat2(x: f64) -> str {
     let n = (x * 100.0 + 0.5).floor().to_i64()
@@ -487,6 +490,7 @@ pub fn roll_view(s: App, mut v: ui.View<Msg>, e: vein.Env, wide: bool, dh: f32, 
             if ghosts.len() > 0u64 {
                 v.canvas_static("ghosts", size) { mut g =>
                     for gh in ghosts.clone() {
+                        if gh.midi < l.lo || gh.midi > l.hi { continue }
                         if gh.beat + gh.len < vs || gh.beat > vs + vb { continue }
                         let x0 = std.num.max<f32>(roll_x_of(l, vs, gh.beat), l.pad_l)
                         let x1 = std.num.min<f32>(roll_x_of(l, vs, gh.beat + gh.len), l.pad_l + l.gw)
@@ -530,13 +534,17 @@ pub fn roll_view(s: App, mut v: ui.View<Msg>, e: vein.Env, wide: bool, dh: f32, 
                     let cur: f32 = 0.0
                     let b = (vs / bpb).floor() * bpb
                     let guard = 0u64
+                    // Every bar has its name where there is room, else every second, fourth, eighth.
+                    let every: i64 = 1
+                    while every < 64i64 && every.to_f32() * bpb.to_f32() * l.pxb < BAR_WIDE + 6.0 { every = every * 2i64 }
                     while b < beats - 0.000001 && b <= vs + vb + 0.000001 && guard < 400u64 {
                         guard += 1u64
-                        if b >= 0.0 {
+                        let bar = (b / bpb).round().to_i64()
+                        if bar >= 0i64 && bar % every == 0i64 {
                             let x = roll_x_of(l, vs, b) - l.pad_l
                             if x > cur { v.spacer("g$guard", .Fixed(x - cur), .Fixed(1.0)) }
-                            code1(mut v, e, "bar$guard", "BAR ${(b / bpb).round().to_i64() + 1i64}", 8.5, ui.FACE_SEMIBOLD, rgb(ASH, 0.95))
-                            cur = x + 34.0
+                            v.col("bar$guard", ui.Box { w: .Fixed(BAR_WIDE), h: .Hug }) { mut v => code1(mut v, e, "name", "BAR ${bar + 1i64}", 8.5, ui.FACE_SEMIBOLD, rgb(ASH, 0.95)) }
+                            cur = x + BAR_WIDE
                         }
                         b += bpb
                     }

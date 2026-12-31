@@ -1,0 +1,298 @@
+/// How the Mac app gets from a score to sound. The score is laid out in parts (work.blood); a part that is rendered is
+/// kept, so that a muted instrument, a level or a loop only adds the kept parts up again, and a moved control renders
+/// the parts of one instrument. What sounds goes on sounding meanwhile: the new mix takes over at the playhead when it
+/// is written. Parts are rendered four at a time beside the drawing thread, or, in a build without the `mac` plugin,
+/// one between two frames.
+namespace sinew
+
+/// How many parts are rendered at a time: the machine stays free for others.
+const LOC_HANDS: u64 = 4u64
+/// How many kept parts are added up in one go, so that a frame never waits for a whole song.
+const LOC_ADDS: u64 = 6u64
+/// What the desk says while a change is rendered under music that goes on.
+const LOC_CHANGING: str = "Rendering the change…"
+
+pub struct LocWork {
+    /// The `mac` plugin is there.
+    pub here: bool = false
+    /// It may also run jobs on threads of its own.
+    pub beside: bool = false
+    /// The tickets that are out, each with the key of the part it makes ("" for other work).
+    pub out: Vec<(u64, str)> = []
+    pub parts: Vec<LocPart> = []
+    /// The score being added up, and its parts in the order they are added.
+    pub plan: Option<LocPlan> = .None
+    /// The old mix plays on while this one is made, and the loop the new one is for (-1 for the whole song).
+    pub going: bool = false
+    pub next_loop: i64 = -1
+    /// `Msg.LocalTick` is on its way.
+    ticks: bool = false
+    /// Counts the mixes and the short sounds, for files that are never written while they are played.
+    pub mixes: u64 = 0u64
+    shorts: u64 = 0u64
+    /// A recording for a new instrument: mono at 48 kHz, and the file it is being read from.
+    pub take: Vec<f32> = []
+    pub take_name: str = ""
+    pub take_from: str = ""
+    /// The sound picker is open.
+    pub picking: bool = false
+    /// The folder an imported pack is copied to, and its own name.
+    pub pack_to: str = ""
+    pub pack_from: str = ""
+}
+
+/// Does `w` beside the drawing thread where that is possible, else here and now. `key` is the part it makes, or "".
+pub fn App.loc_do(mut s: App, move w: Work, key: str, mut cmds: ui.Cmds<Msg>) {
+    if !s.loc.beside { let told = work_done(move w); s.loc_told(move told, key, mut cmds); return }
+    match work_ticket(move w) {
+        .Some(t) => { s.loc.out.push((t, key.clone())); let _ = native.send(mut cmds, mac.Call.Run { ticket: t.to_i64() }) },
+        .None => s.loc_told(.Refused("There is no room for that sound."), key, mut cmds)
+    }
+}
+
+/// The job under `ticket` is done.
+pub fn App.loc_ran(mut s: App, ticket: u64, mut cmds: ui.Cmds<Msg>) {
+    for i in 0..s.loc.out.len() {
+        if s.loc.out[i].0 != ticket { continue }
+        let key = s.loc.out[i].1.clone()
+        let _ = s.loc.out.remove(i) catch { _ => (0u64, "") }
+        s.loc_told(work_answer(ticket), key, mut cmds)
+        return
+    }
+}
+
+/// What a job came to.
+priv fn App.loc_told(mut s: App, move a: Answer, key: str, mut cmds: ui.Cmds<Msg>) {
+    match a {
+        .Sound(p) => { s.loc_keep(move p); s.loc_tick(mut cmds) },
+        .File { path, bytes } => if path.starts_with("tmp:") { let _ = files.write(mut cmds, path, bytes) } else { s.local_save(path, bytes, mut cmds) },
+        .Take { name, samples, peaks } => {
+            let seconds = samples.len().to_f64() / 48000.0
+            s.loc.take = samples
+            s.heard_from(.Take { name, seconds, peaks }, mut cmds)
+        },
+        .Body { sure, text } => s.heard_from(.Learned { summary: "", sure, body: text }, mut cmds),
+        .Refused(words) => {
+            s.notice = words
+            s.cap_busy = ""
+            // A part that cannot be rendered is silent: the song still plays.
+            if key != "" { s.loc_keep(LocPart { key: key.clone(), sound: engine.Stereo { left: [], right: [] } }); s.loc_tick(mut cmds) }
+            else if s.loc_job == 3u8 { s.loc_failed(mut cmds) }
+        }
+    }
+}
+
+/// Keeps a part, if the score in play still has it.
+priv fn App.loc_keep(mut s: App, move p: LocPart) {
+    let wanted = if s.loc.plan is .Some(plan) { plan.all.contains(p.key) } else { false }
+    if wanted && loc_part_at(s.loc.parts, p.key) is .None { s.loc.parts.push(move p) }
+}
+
+/// The mix could not be made or written: what sounds goes on, and the desk stops waiting.
+pub fn App.loc_failed(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    s.loc_job = 0u8
+    s.status = if s.total > 0.0 { "ready" } else { "failed" }
+    s.loc.going = false
+    s.local_after_render(mut cmds)
+}
+
+/// Asks for the next step, once.
+priv fn App.loc_tick(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    if s.loc.ticks { return }
+    s.loc.ticks = true
+    cmds.after(std.time.millis(16i64), Msg.LocalTick)
+}
+
+/// Starts a mix: job 1 the whole song, job 2 one scene's seamless loop. With `resume`, it plays when it is there, from
+/// `pos` or from where the old one is by then. Levels, mute and solo are read as each part is added, so a change on
+/// the way is already in what is left of it.
+pub fn App.local_begin(mut s: App, job: u8, loop_scene: i64, resume: bool, pos: f64, mut cmds: ui.Cmds<Msg>) {
+    let plan = match loc_plan(s.score, s.loc_ctl) {
+        .Some(p) => p,
+        .None => { s.error = "The score in play could not be read here"; s.status = "failed"; return },
+    }
+    s.loc.going = resume && s.playing && s.loc_started && s.player_id != 0u64
+    if !s.loc.going {
+        if s.loc_started && s.player_id != 0u64 { player.cancel(mut cmds, s.player_id) }
+        s.player_id = 0u64
+        s.loc_started = false
+        s.playing = false
+        s.status = "loading"
+        if job == 1u8 { s.wave = [] }
+    }
+    // Only what this score is made of is kept.
+    let kept: Vec<LocPart> = []
+    for p in s.loc.parts { if plan.all.contains(p.key) { kept.push(p.clone()) } }
+    if kept.len() != s.loc.parts.len() { s.loc.parts = kept }
+    let looped = job == 2u8 && loop_scene >= 0 && loop_scene.to_u64() < plan.score.scenes.len()
+    s.loc_frames = if looped { plan.score.scenes[loop_scene.to_u64()].frames() } else { plan.frames }
+    if looped {
+        let own: Vec<LocNeed> = []
+        for n in plan.needs { if n.scene == loop_scene.to_u64() { let m = n.clone(); m.start = 0u64; own.push(m) } }
+        plan.needs = own
+    }
+    s.loc.next_loop = if looped { loop_scene } else { -1 }
+    s.loc_score = .Some(plan.score.clone())
+    s.loc.plan = .Some(plan)
+    s.loc_at = 0u64
+    s.loc_mix_l = Vec.filled(s.loc_frames, 0.0)
+    s.loc_mix_r = Vec.filled(s.loc_frames, 0.0)
+    s.loc_job = if looped { 2u8 } else { 1u8 }
+    s.loc_resume = resume
+    s.loc_pos = pos
+    s.error = ""
+    s.loc_count()
+    if s.loc.going && s.render_done < s.render_total { s.notice = LOC_CHANGING }
+    s.loc_tick(mut cmds)
+}
+
+/// How many of the parts are there, for the clock in the header.
+priv fn App.loc_count(mut s: App) {
+    let done: i64 = 0
+    let total: i64 = 0
+    if s.loc.plan is .Some(plan) {
+        for n in plan.needs { total += 1; if loc_part_at(s.loc.parts, n.key) is .Some(_) { done += 1 } }
+    }
+    s.render_done = done
+    s.render_total = total
+}
+
+/// One step of a mix: the next missing part is rendered, or sent to be, and the parts that are there are added in
+/// their order. While nothing can be added, the next part that is done asks for the next step.
+pub fn App.local_step(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    s.loc.ticks = false
+    if s.loc_job == 0u8 { s.local_note_step(mut cmds); return }
+    if s.loc_job == 3u8 { return }
+    let plan = match s.loc.plan.clone() { .Some(p) => p, .None => { s.loc_failed(mut cmds); return } }
+    for n in plan.needs {
+        if loc_part_at(s.loc.parts, n.key) is .Some(_) { continue }
+        let asked = false
+        for o in s.loc.out { if o.1 == n.key { asked = true } }
+        if asked { continue }
+        if s.loc.out.len() >= LOC_HANDS { break }
+        s.loc_do(plan.work(n), n.key, mut cmds)
+        if !s.loc.beside { break }
+    }
+    s.ensure_levels()
+    let added: u64 = 0
+    while s.loc_at < plan.needs.len() && added < LOC_ADDS {
+        let n = plan.needs[s.loc_at]
+        match loc_part_at(s.loc.parts, n.key) { .Some(i) => s.loc_add(n, i), .None => break }
+        s.loc_at += 1u64
+        added += 1u64
+    }
+    s.loc_count()
+    if s.loc_at >= plan.needs.len() { s.loc_finish(mut cmds) }
+    else if !s.loc.beside || loc_part_at(s.loc.parts, plan.needs[s.loc_at].key) is .Some(_) { s.loc_tick(mut cmds) }
+}
+
+/// Adds the kept part `i` to the mix where it belongs, as loud as its instrument is.
+priv fn App.loc_add(mut s: App, n: LocNeed, i: u64) {
+    let level = if n.slot < s.levels.len() { s.levels[n.slot] } else { 1.0f32 }
+    if !(level > 0.0) || bit_on(s.muted, n.slot) || (s.soloed != 0u64 && !bit_on(s.soloed, n.slot)) { return }
+    let many = s.loc.parts[i].sound.left.len()
+    if s.loc_job == 2u8 {
+        // What rings past the scene's end comes back at its start.
+        if s.loc_frames == 0u64 { return }
+        for k in 0..many {
+            let at = k % s.loc_frames
+            s.loc_mix_l[at] += s.loc.parts[i].sound.left[k] * level
+            s.loc_mix_r[at] += s.loc.parts[i].sound.right[k] * level
+        }
+        return
+    }
+    let frames = std.num.min<u64>(many, s.loc_frames.saturating_sub(n.start))
+    for k in 0..frames {
+        s.loc_mix_l[n.start + k] += s.loc.parts[i].sound.left[k] * level
+        s.loc_mix_r[n.start + k] += s.loc.parts[i].sound.right[k] * level
+    }
+    if !s.loc.going { s.wave_take(n.start, frames) }
+}
+
+/// The mix is whole: brought under its peak and written as a file. `local_wrote` plays it.
+priv fn App.loc_finish(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    let looped = s.loc_job == 2u8
+    if s.loc.going && !looped { s.wave = []; s.wave_take(0u64, s.loc_frames) }
+    s.loc.mixes += 1u64
+    s.loc_path = "tmp:local_${if looped { "loop" } else { "mix" }}_${s.loc.mixes % 3u64}.wav"
+    let sum = engine.Stereo { left: s.loc_mix_l.clone(), right: s.loc_mix_r.clone() }
+    s.loc_mix_l = []
+    s.loc_mix_r = []
+    s.loc_job = 3u8
+    s.loc_do(.Mix { path: s.loc_path.clone(), sum, looped }, "", mut cmds)
+}
+
+/// A file is written: a mix takes over in the player, a note or a stretch of a recording is heard.
+pub fn App.local_wrote(mut s: App, path: str, mut cmds: ui.Cmds<Msg>) {
+    if path.starts_with("tmp:local_note") || path.starts_with("tmp:hear") { let _ = sound.play(mut cmds, path, 1.0); return }
+    if path != s.loc_path || s.loc_job != 3u8 { return }
+    s.loc_job = 0u8
+    s.status = "ready"
+    s.error = ""
+    if s.notice == LOC_CHANGING { s.notice = "" }
+    let long = s.loc_frames.to_f64() / 48000.0
+    let was_going = s.loc.going
+    s.loc.going = false
+    s.loc_loop = s.loc.next_loop
+    let looped = s.loc_loop >= 0
+    // The player counts inside its file: a loop's begins with its scene. The song's length and the playhead stay in
+    // song time.
+    let start = s.loc_start()
+    if !looped { s.total = long }
+    let plays = if was_going { s.playing } else { s.loc_resume || s.want_play }
+    let at = if !was_going && s.loc_resume { s.loc_pos } else { s.pos }
+    if looped && (at < start || at >= start + long) { at = start }
+    if !looped && at >= s.total - 0.02 && !was_going && !s.loc_resume && plays { at = 0.0 }
+    s.pos = std.num.clamp<f64>(at, start, start + long)
+    if s.loc_started && !plays && s.player_id != 0u64 { player.cancel(mut cmds, s.player_id) }
+    s.loc_started = false
+    s.player_id = 0u64
+    s.playing = false
+    s.want_play = false
+    s.loc_resume = false
+    if plays { s.loc_play(mut cmds) }
+    s.local_after_render(mut cmds)
+}
+
+/// Where the file in the player begins in the song, in seconds.
+pub fn App.loc_start(s: App) -> f64 {
+    if s.loc_loop < 0 || s.loc_loop.to_u64() >= s.meta.scenes.len() { 0.0 } else { s.meta.scenes[s.loc_loop.to_u64()].start }
+}
+
+/// Plays the mix from the playhead.
+pub fn App.loc_play(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    s.player_id = player.play(mut cmds, player.Track { source: s.loc_path.clone(), title: s.meta.title.clone(), from: std.num.max<f64>(s.pos - s.loc_start(), 0.0), loops: s.loc_loop >= 0 })
+    s.loc_started = true
+    s.playing = true
+}
+
+/// A name for a short sound's file, never the one that sounds.
+pub fn App.loc_short(mut s: App, kind: str) -> str {
+    s.loc.shorts += 1u64
+    "tmp:${kind}_${s.loc.shorts % 8u64}.wav"
+}
+
+/// Saves a file: where the person says, through the system's own window, or among the app's files without it.
+pub fn App.local_save(mut s: App, name: str, bytes: Vec<u8>, mut cmds: ui.Cmds<Msg>) {
+    s.loc_save = if s.loc.here { "tmp:save/$name" } else { name.clone() }
+    let _ = files.write(mut cmds, s.loc_save, bytes)
+}
+
+/// What the `mac` plugin says.
+pub fn App.local_mac(mut s: App, ev: mac.Event, mut cmds: ui.Cmds<Msg>) {
+    match ev {
+        .Here { threads } => { s.loc.here = true; s.loc.beside = threads },
+        .Ran(ticket) => s.loc_ran(ticket.to_u64(), mut cmds),
+        .Saved(name) => { s.loc_save = ""; s.notice = "Saved $name" },
+        .Folder { name } => s.pack_copied(name, mut cmds),
+        .Decoded(path) => { s.loc.take_from = path.clone(); let _ = files.read(mut cmds, path) },
+        .Failed(err) => {
+            // A build without the plugin: the app does its work between the frames.
+            if !s.loc.here { return }
+            if s.cap_busy == "reading" { s.cap_busy = "" }
+            s.loc.pack_to = ""
+            s.notice = if !err.cancelled() { err.words.clone() } else if s.loc_save != "" { "Not saved" } else { "" }
+            s.loc_save = ""
+        }
+    }
+}

@@ -28,7 +28,7 @@ pub fn App.local_start(mut s: App, mut cmds: ui.Cmds<Msg>) {
     if s.local { return }
     s.local = true
     // The sounds manifest as a file, instead of through the plugin: the Sounds page lists what ships.
-    let _ = files.read_text(mut cmds, "asset:sounds/manifest.json")
+    s.local_sounds(mut cmds)
     if s.applying {
         s.local_accept(mut cmds)
         return
@@ -45,7 +45,9 @@ pub fn App.local_accept(mut s: App, mut cmds: ui.Cmds<Msg>) {
     let rpanel = s.resume_panel
     let redit = s.resume_editor
     let rpos = s.resume_pos
+    let rloop = s.resume_loop
     let rctl = s.resume_controls
+    let opcap = s.pending_cap_panel
     s.applying = false
     s.resume_play = false
     s.resume_panel = -1
@@ -76,6 +78,8 @@ pub fn App.local_accept(mut s: App, mut cmds: ui.Cmds<Msg>) {
         },
         .Ok(_) => {
             s.use_score(text.clone())
+            s.add_pending = false
+            s.pending_cap_panel = false
             s.kept.score = s.score.clone()
             s.kept.draft = if redit { s.draft.clone() } else { "" }
             // The moved controls belonged to the score just replaced, and this load supersedes any pending change.
@@ -83,207 +87,26 @@ pub fn App.local_accept(mut s: App, mut cmds: ui.Cmds<Msg>) {
             s.loc_again = false
             s.dirty = true
             s.editor_open = redit
+            let still = rplay && s.playing && s.loc_started
             s.panel = -1
             s.recording = false
             s.rec_count = 0u64
             s.lit_note = -1
             s.loop_scene = -1
-            s.playing = false
-            s.pos = 0.0
+            // A change to the song that plays is heard when it is ready; the song goes on until then.
+            s.playing = still
+            if !still { s.pos = 0.0 }
             s.controls = [0.5f32, 0.5f32, 0.5f32]
             s.notice = if s.pending_notice != "" { s.pending_notice.clone() } else if s.opened_name != "" { "Opened ${s.opened_name}" } else { "Score applied" }
             s.pending_notice = ""
             s.opened_name = ""
             s.run = 0u8
-            if rpanel >= 0 && rpanel < COUNT.to_i64() {
-                s.panel = rpanel
-                s.controls = rctl
-                s.key_base = inst_mid_base(rpanel.to_u64())
-            }
-            s.local_begin(1u8, -1, rplay, rpos, mut cmds)
+            s.back_to_panel(opcap, rpanel, rctl)
+            // A scene that was looping is still looping, if the new score still has it.
+            let looping = rloop >= 0 && rloop < s.meta.scenes.len().to_i64()
+            if looping { s.loop_scene = rloop }
+            s.local_begin(if looping { 2u8 } else { 1u8 }, if looping { rloop } else { -1 }, rplay, rpos, mut cmds)
         },
-    }
-}
-
-/// Starts a render, piece by piece: job 1 the whole mix, job 2 one scene's seamless loop. The mix that is playing
-/// stops while its replacement renders; `resume` at `pos` brings it back. Levels, mute and solo are read as each
-/// piece is added, so a change mid-render is already in what is left of it.
-pub fn App.local_begin(mut s: App, job: u8, loop_scene: i64, resume: bool, pos: f64, mut cmds: ui.Cmds<Msg>) {
-    let score = match (try engine.read(std.bytes.of_str(engine.edit.without_captured(s.score.clone())))).ok() {
-        .Some(v) => v,
-        .None => {
-            s.error = "The score in play could not be read here".clone()
-            s.status = "failed"
-            return
-        },
-    }
-    // Panel controls moved since this score was loaded go over its parts now, at the moment the render begins.
-    local_apply_ctl(mut score, s.loc_ctl.clone())
-    if s.loc_started && s.player_id != 0u64 {
-        player.cancel(mut cmds, s.player_id)
-        s.player_id = 0u64
-        s.loc_started = false
-    }
-    s.playing = false
-    let queue: Vec<(u64, u64)> = []
-    let starts: Vec<u64> = []
-    let acc: u64 = 0
-    // The furthest frame any queued part reaches, tail included: the mix is at least the scenes' own
-    // length, and longer where the last notes ring on past it, as the web synth's mix is.
-    let end: u64 = 0
-    for si in 0..score.scenes.len() {
-        starts.push(acc)
-        if job == 2u8 && loop_scene >= 0 && si == loop_scene.to_u64() {
-            for inst in 0..engine.instruments.COUNT {
-                if engine.part_frames(score.clone(), si, inst) > 0 { queue.push((si, inst)) }
-            }
-        } else if job == 1u8 {
-            for inst in 0..engine.instruments.COUNT {
-                let pf = engine.part_frames(score.clone(), si, inst)
-                if pf > 0 {
-                    queue.push((si, inst))
-                    if acc + pf > end { end = acc + pf }
-                }
-            }
-        }
-        acc += score.scenes[si].frames()
-    }
-    let frames = if job == 2u8 && loop_scene >= 0 && loop_scene.to_u64() < score.scenes.len() {
-        score.scenes[loop_scene.to_u64()].frames()
-    } else if acc > end {
-        acc
-    } else {
-        end
-    }
-    s.loc_score = .Some(score)
-    s.loc_queue = queue.clone()
-    s.loc_starts = starts
-    s.loc_at = 0u64
-    s.loc_done = 0u64
-    s.loc_total = queue.len()
-    s.loc_frames = frames
-    s.loc_mix_l = Vec.filled(frames, 0.0)
-    s.loc_mix_r = Vec.filled(frames, 0.0)
-    if job == 1u8 { s.wave = [] }
-    s.loc_job = job
-    s.loc_loop = if job == 2u8 { loop_scene } else { -1 }
-    s.loc_resume = resume
-    s.loc_pos = pos
-    s.status = "loading"
-    s.error = ""
-    s.render_done = 0
-    s.render_total = queue.len().to_i64()
-    if queue.len() == 0u64 {
-        s.loc_finish(mut cmds)
-        return
-    }
-    cmds.after(std.time.millis(16i64), Msg.LocalTick)
-}
-
-/// One tick of the render: one queued part added to the mix, then the next tick asked for. Rendering between
-/// frames keeps the desk drawing; the clock in the header counts the pieces as they land.
-pub fn App.local_step(mut s: App, mut cmds: ui.Cmds<Msg>) {
-    if s.loc_job == 0u8 {
-        s.local_note_step(mut cmds)
-        return
-    }
-    if s.loc_job == 3u8 { return }
-    let score = match s.loc_score.clone() {
-        .Some(v) => v,
-        .None => { s.loc_job = 0u8; s.local_after_render(mut cmds); return },
-    }
-    if s.loc_at >= s.loc_queue.len() {
-        s.loc_finish(mut cmds)
-        return
-    }
-    let (scene, inst) = s.loc_queue[s.loc_at].clone()
-    s.loc_at += 1u64
-    let i = inst
-    s.ensure_levels()
-    let level = if i < s.levels.len() { s.levels[i] } else { 1.0f32 }
-    let audible = level > 0.0 && !bit_on(s.muted, i) && (s.soloed == 0u64 || bit_on(s.soloed, i))
-    if audible {
-        let part = if s.loc_job == 2u8 { engine.raw_loop(score.clone(), scene, inst) } else { engine.render_part(score.clone(), scene, inst) }
-        let base = if s.loc_job == 2u8 { 0u64 } else if scene < s.loc_starts.len() { s.loc_starts[scene] } else { 0u64 }
-        let room = s.loc_frames.saturating_sub(base)
-        let n = std.num.min<u64>(part.frames(), room)
-        for k in 0..n {
-            s.loc_mix_l[base + k] += part.left[k] * level
-            s.loc_mix_r[base + k] += part.right[k] * level
-        }
-        if s.loc_job == 1u8 { s.wave_take(base, n) }
-    }
-    s.loc_done += 1u64
-    s.render_done = s.loc_done.to_i64()
-    s.render_total = s.loc_total.to_i64()
-    if s.loc_at < s.loc_queue.len() {
-        cmds.after(std.time.millis(16i64), Msg.LocalTick)
-    } else {
-        s.loc_finish(mut cmds)
-    }
-}
-
-/// The mix is whole: one gain for it (its peak to at most 0.89, as the engine's own mixes), the WAV written as a
-/// file, and the player asked for it when the file lands.
-pub fn App.loc_finish(mut s: App, mut cmds: ui.Cmds<Msg>) {
-    let peak: f32 = 0.0
-    for i in 0..s.loc_mix_l.len() {
-        let a = s.loc_mix_l[i].abs()
-        if a > peak { peak = a }
-        let b = s.loc_mix_r[i].abs()
-        if b > peak { peak = b }
-    }
-    let g = if peak > engine.PEAK_LIMIT { engine.PEAK_LIMIT / peak } else { 1.0f32 }
-    if g != 1.0f32 {
-        for i in 0..s.loc_mix_l.len() {
-            s.loc_mix_l[i] *= g
-            s.loc_mix_r[i] *= g
-        }
-    }
-    s.loc_path = if s.loc_job == 2u8 { "tmp:local_loop.wav".clone() } else { "tmp:local_mix.wav".clone() }
-    let stereo = engine.Stereo { left: s.loc_mix_l.clone(), right: s.loc_mix_r.clone() }
-    let wav = if s.loc_job == 2u8 { engine.wav_loop(stereo) } else { engine.wav(stereo) }
-    s.loc_job = 3u8
-    let _ = files.write(mut cmds, s.loc_path.clone(), wav)
-}
-
-/// A file the local synth wrote is on the device: a mix starts (or resumes) in the player, a note is played.
-pub fn App.local_wrote(mut s: App, path: str, mut cmds: ui.Cmds<Msg>) {
-    if path == s.loc_path && s.loc_job == 3u8 {
-        s.loc_job = 0u8
-        s.status = "ready"
-        s.error = ""
-        let is_loop = s.loc_loop >= 0
-        let file_secs = s.loc_frames.to_f64() / 48000.0
-        if !is_loop {
-            // The mix file's length is the song's length, tail included. A loop file is only its scene, so
-            // while it loops the song's length and the playhead stay in song time.
-            s.total = file_secs
-            if s.pos > s.total { s.pos = s.total }
-        }
-        let from = if is_loop {
-            let start = if s.loc_loop.to_u64() < s.meta.scenes.len() { s.meta.scenes[s.loc_loop.to_u64()].start } else { 0.0 }
-            // The player counts inside the loop file, from the scene's start.
-            if s.loc_resume { std.num.clamp<f64>(s.loc_pos - start, 0.0, file_secs) } else { 0.0 }
-        } else if s.loc_resume {
-            std.num.min<f64>(std.num.max<f64>(s.loc_pos, 0.0), s.total)
-        } else if s.want_play {
-            if s.loop_scene < 0 && s.pos >= s.total - 0.02 { 0.0 } else { s.pos }
-        } else {
-            s.pos
-        }
-        let track = player.Track { source: path.clone(), title: s.meta.title.clone(), from, loops: s.loc_loop >= 0 }
-        s.player_id = player.play(mut cmds, track)
-        s.loc_started = true
-        s.playing = s.loc_resume || s.want_play
-        if !s.playing { player.pause(mut cmds, s.player_id) }
-        s.want_play = false
-        s.loc_resume = false
-        s.local_after_render(mut cmds)
-        return
-    }
-    if path == "tmp:local_note.wav" {
-        let _ = sound.play(mut cmds, path.clone(), 1.0)
     }
 }
 
@@ -293,8 +116,12 @@ pub fn App.local_files(mut s: App, ev: files.Event, mut cmds: ui.Cmds<Msg>) {
     match ev {
         .Done(path) => {
             if s.loc_save != "" && path == s.loc_save {
-                s.notice = "Saved $path"
-                s.loc_save = ""
+                if s.loc.here {
+                    let _ = native.send(mut cmds, mac.Call.Save { path: path.clone() })
+                } else {
+                    s.notice = "Saved $path"
+                    s.loc_save = ""
+                }
             } else {
                 s.local_wrote(path.clone(), mut cmds)
             }
@@ -306,7 +133,7 @@ pub fn App.local_files(mut s: App, ev: files.Event, mut cmds: ui.Cmds<Msg>) {
                 s.loc_opening = false
                 s.heard_opened(name.clone(), text.clone(), mut cmds)
             } else if path.ends_with("manifest.json") {
-                let _ = s.hear_sounds(text.clone(), "", false)
+                s.local_manifest(path, text, mut cmds)
             }
         },
         .Picked(picked) => {
@@ -314,12 +141,20 @@ pub fn App.local_files(mut s: App, ev: files.Event, mut cmds: ui.Cmds<Msg>) {
                 let first = picked[0].clone()
                 s.loc_open_name = first.name.clone()
                 let _ = files.read_text(mut cmds, first.path.clone())
+            } else if s.loc.picking && picked.len() > 0u64 {
+                s.local_take_from(picked[0].path.clone(), picked[0].name.clone(), mut cmds)
             }
+            s.loc.picking = false
         },
-        .Data { path, bytes } => s.local_data(path.clone(), bytes.clone(), mut cmds),
+        .Data { path, bytes } => if s.loc.take_from != "" && path == s.loc.take_from { s.local_take_read(bytes.clone(), mut cmds) } else { s.local_data(path.clone(), bytes.clone(), mut cmds) },
         .Failed(err) => {
             if s.local {
-                s.notice = err.words.clone()
+                if s.pack_unread(mut cmds) { return }
+                s.notice = if err.cancelled() { "" } else { err.words.clone() }
+                if s.cap_busy == "reading" { s.cap_busy = "" }
+                s.loc.picking = false
+                s.loc.take_from = ""
+                s.loc_save = ""
                 s.loc_opening = false
                 s.loc_open_name = ""
                 s.loc_snd_from = ""
@@ -327,7 +162,7 @@ pub fn App.local_files(mut s: App, ev: files.Event, mut cmds: ui.Cmds<Msg>) {
                 s.loc_pack = []
                 s.loc_pack_done = []
                 s.loc_pack_text = ""
-                if s.loc_job == 3u8 { s.loc_job = 0u8; s.status = if s.total > 0.0 { "ready" } else { "failed" }; s.local_after_render(mut cmds) }
+                if s.loc_job == 3u8 { s.loc_failed(mut cmds) }
             }
         },
         .Names { .. } | .Info(_) => (),
@@ -350,7 +185,7 @@ pub fn App.play_tick(mut s: App, mut cmds: ui.Cmds<Msg>) {
 pub fn App.local_player(mut s: App, ev: player.Event, mut cmds: ui.Cmds<Msg>) {
     match ev {
         .At { seconds, .. } => {
-            let start = if s.loc_loop < 0 { 0.0 } else if s.loc_loop.to_u64() < s.meta.scenes.len() { s.meta.scenes[s.loc_loop.to_u64()].start } else { 0.0 }
+            let start = s.loc_start()
             let at = start + seconds
             // A hair ahead of the player is no reason to jump back.
             if !(s.loc_rolls && s.pos > at && s.pos - at < 0.2) { s.pos = at }
@@ -381,13 +216,10 @@ pub fn App.local_player(mut s: App, ev: player.Event, mut cmds: ui.Cmds<Msg>) {
 /// Play becomes pause and pause becomes play, in the player. Before the first render lands, the play is remembered.
 pub fn App.local_toggle_play(mut s: App, mut cmds: ui.Cmds<Msg>) {
     s.live.pos_gen += 1u64
-    if s.status != "ready" && s.loc_job == 0u8 {
+    let sounds = s.loc_started && s.player_id != 0u64
+    if !sounds && (s.status != "ready" || s.loc_job != 0u8) {
         s.want_play = !s.want_play
         s.notice = if s.want_play { "Will start when the score is ready" } else { "" }
-        return
-    }
-    if s.loc_job != 0u8 {
-        s.want_play = !s.want_play
         return
     }
     if s.playing {
@@ -403,25 +235,18 @@ pub fn App.local_toggle_play(mut s: App, mut cmds: ui.Cmds<Msg>) {
     }
     if s.loc_started && s.player_id != 0u64 {
         player.resume(mut cmds, s.player_id)
+        s.playing = true
     } else {
-        // The player counts inside the loop file, so a looping play starts from the place inside its scene.
-        let from = if s.loc_loop >= 0 {
-            let start = if s.loc_loop.to_u64() < s.meta.scenes.len() { s.meta.scenes[s.loc_loop.to_u64()].start } else { 0.0 }
-            std.num.max<f64>(s.pos - start, 0.0)
-        } else {
-            s.pos
-        }
-        let track = player.Track { source: s.loc_path.clone(), title: s.meta.title.clone(), from, loops: s.loc_loop >= 0 }
-        s.player_id = player.play(mut cmds, track)
-        s.loc_started = true
+        s.loc_play(mut cmds)
     }
-    s.playing = true
 }
 
 /// A seek in the player: inside a loop, by the scene's own count; leaving the loop re-renders the mix from there.
 pub fn App.local_seek(mut s: App, mut cmds: ui.Cmds<Msg>) {
     if s.loc_loop >= 0 && s.loop_scene < 0 {
         let was = s.playing
+        // The loop's own file has nothing for the place asked for: it stops, and the song takes over there.
+        s.playing = false
         s.loc_loop = -1
         s.local_begin(1u8, -1, was, s.pos, mut cmds)
         return
@@ -429,13 +254,7 @@ pub fn App.local_seek(mut s: App, mut cmds: ui.Cmds<Msg>) {
     // A render under way goes on from the place asked for last.
     if s.loc_job != 0u8 { s.loc_pos = s.pos }
     if !s.loc_started || s.player_id == 0u64 { return }
-    let at = if s.loc_loop >= 0 {
-        let start = if s.loc_loop.to_u64() < s.meta.scenes.len() { s.meta.scenes[s.loc_loop.to_u64()].start } else { 0.0 }
-        std.num.max<f64>(s.pos - start, 0.0)
-    } else {
-        s.pos
-    }
-    player.seek(mut cmds, s.player_id, at)
+    player.seek(mut cmds, s.player_id, std.num.max<f64>(s.pos - s.loc_start(), 0.0))
 }
 
 /// Loop the scene under the playhead, or stop looping: the loop's own file is rendered, as the mix is.
@@ -444,21 +263,23 @@ pub fn App.local_toggle_loop(mut s: App, mut cmds: ui.Cmds<Msg>) {
         s.loop_scene = -1
         s.loc_loop = -1
         s.notice = "Loop off"
-        if s.loc_started {
-            s.local_begin(1u8, -1, s.playing, s.pos, mut cmds)
-        }
+        if s.loc_started || s.loc_path != "" { s.local_begin(1u8, -1, s.playing, s.pos, mut cmds) }
         return
     }
     if s.meta.scenes.len() == 0u64 { return }
     let scene = s.scene_index()
     s.loop_scene = scene.to_i64()
     s.notice = "Looping ${s.meta.scenes[scene].name}"
-    let start = s.meta.scenes[scene].start
-    s.local_begin(2u8, scene.to_i64(), s.playing, start, mut cmds)
+    s.local_begin(2u8, scene.to_i64(), s.playing, s.pos, mut cmds)
 }
 
 /// Queue a note for the panel's keys: rendered in its turn between frames, written, and played.
 pub fn App.local_note(mut s: App, inst: u64, midi: f64, vel: f64, secs: f64, a: f32, b: f32, c: f32, mut cmds: ui.Cmds<Msg>) {
+    if s.loc.here {
+        let path = s.loc_short("local_note")
+        s.loc_do(.Note { path, note: LocNote { inst, midi, vel, secs, a, b, c } }, "", mut cmds)
+        return
+    }
     let was_empty = s.loc_notes.len() == 0u64
     s.loc_notes.push(LocNote { inst, midi, vel, secs, a, b, c })
     if was_empty && s.loc_job == 0u8 {
@@ -470,9 +291,8 @@ pub fn App.local_note(mut s: App, inst: u64, midi: f64, vel: f64, secs: f64, a: 
 pub fn App.local_sound(mut s: App, i: u64, mut cmds: ui.Cmds<Msg>) {
     let dry = s.is_dry(i)
     let file = if dry { s.sounds[i].dry[0].clone() } else if s.sounds[i].files.len() > 0u64 { s.sounds[i].files[0].clone() } else { return }
-    let stem = if file.ends_with(".ogg") { file[0..file.len() - 4u64].clone() } else { return }
     s.live.snd_now = i.to_i64()
-    let _ = sound.play(mut cmds, "asset:sounds/$stem.wav", 1.0)
+    let _ = sound.play(mut cmds, s.sound_path(file), 1.0)
 }
 
 /// The sound plugin answering on the local synth: the playing tile's light and place, from what it has.
@@ -492,6 +312,7 @@ pub fn App.local_sound_ev(mut s: App, ev: sound.Event) {
             s.live.sound_prog[idx] = 0.0
             s.live.snd_now = -1
         },
+        .Failed(err) => { s.live.sound_on[idx] = 0.0; s.live.snd_now = -1; s.notice = err.words.clone() },
         _ => (),
     }
 }
@@ -611,7 +432,7 @@ priv fn local_apply_ctl(mut score: engine.Score, ctl: Vec<LocCtl>) {
 /// Some synth calls have no counterpart in the Mac build: refuse one of them in a plain sentence, before
 /// anything is changed or remembered for an answer that will never come. False off the Mac synth.
 pub fn App.local_refuse(mut s: App, words: str) -> bool {
-    if !s.local { return false }
+    if !s.local || s.loc.here { return false }
     s.notice = words.clone()
     true
 }

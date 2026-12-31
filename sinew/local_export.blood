@@ -18,8 +18,7 @@ pub fn App.local_data(mut s: App, path: str, bytes: Vec<u8>, mut cmds: ui.Cmds<M
         let name = s.loc_snd_name.clone()
         s.loc_snd_from = ""
         s.loc_snd_name = ""
-        s.loc_save = name.clone()
-        let _ = files.write(mut cmds, name.clone(), bytes.clone())
+        s.local_save(name, bytes, mut cmds)
         return
     }
     if s.loc_pack.len() > 0u64 && path == s.loc_pack[0].from {
@@ -46,8 +45,7 @@ pub fn App.local_pack_finish(mut s: App, mut cmds: ui.Cmds<Msg>) {
     s.loc_pack_done = []
     s.loc_pack_text = ""
     let bytes = engine.zip_store(items.clone(), 0, 0x21)
-    s.loc_save = "sinew_sounds.zip"
-    let _ = files.write(mut cmds, "sinew_sounds.zip".clone(), bytes.clone())
+    s.local_save("sinew_sounds.zip", bytes, mut cmds)
 }
 
 /// Saves one sound on the Mac synth: its shipped WAV asset is read and written into Documents under its WAV name.
@@ -55,7 +53,7 @@ pub fn App.local_save_sound(mut s: App, i: u64, mut cmds: ui.Cmds<Msg>) {
     if i >= s.sounds.len() { return }
     let e = s.sounds[i].clone()
     let (file, wav) = sound_export_names(e.clone(), s.is_dry(i))
-    s.loc_snd_from = "asset:sounds/${wav_stem(file.clone())}.wav"
+    s.loc_snd_from = s.sound_path(file)
     s.loc_snd_name = wav.clone()
     s.notice = "Saving ${e.name}…"
     let _ = files.read(mut cmds, s.loc_snd_from.clone())
@@ -69,7 +67,7 @@ pub fn App.local_save_all_sounds(mut s: App, mut cmds: ui.Cmds<Msg>) {
     s.loc_pack_done = []
     s.loc_pack_text = manifest.clone()
     for f in files_list.clone() {
-        s.loc_pack.push(LocFile { from: "asset:sounds/${wav_stem(f.from.clone())}.wav", to: f.to.clone(), data: [] })
+        s.loc_pack.push(LocFile { from: s.sound_path(f.from), to: f.to.clone(), data: [] })
     }
     s.notice = "Saving all sounds…"
     if s.loc_pack.len() == 0u64 {
@@ -79,32 +77,84 @@ pub fn App.local_save_all_sounds(mut s: App, mut cmds: ui.Cmds<Msg>) {
     let _ = files.read(mut cmds, s.loc_pack[0].from.clone())
 }
 
-priv fn local_sum(score: engine.Score) -> (Vec<engine.Stereo>, engine.Stereo, f64) {
-    // Every stem, its length padded to the longest (as the web synth's placed buffers made every stem), the raw
-    // sum over that length, and the one f64 gain of its peak.
-    let raw = engine.raw_stems(score.clone())
-    let total: u64 = 0
-    for st in raw.clone() {
-        if st.left.len() > total { total = st.left.len() }
-    }
-    let stems: Vec<engine.Stereo> = []
-    let sum_l: Vec<f32> = Vec.filled(total, 0.0)
-    let sum_r: Vec<f32> = Vec.filled(total, 0.0)
-    for st in raw.clone() {
-        let l: Vec<f32> = Vec.filled(total, 0.0)
-        let r: Vec<f32> = Vec.filled(total, 0.0)
-        for i in 0..st.left.len() {
-            l[i] = st.left[i]
-            sum_l[i] += st.left[i]
+/// The names of the learned parts of a score, in the order they stand in it.
+priv fn learned_names(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let j = match try engine.edit.read(text) { .Ok(v) => v, .Err(_) => return out }
+    for scene in engine.edit.items(engine.edit.get(j, "scenes")) {
+        for part in engine.edit.items(engine.edit.get(scene, "parts")) {
+            if engine.edit.word(engine.edit.get(part, "instrument")) != "captured" { continue }
+            let name = engine.edit.word(engine.edit.get(part, "name"))
+            out.push(if name == "" { "Captured ${out.len() + 1u64}" } else { name })
         }
-        for i in 0..st.right.len() {
-            r[i] = st.right[i]
-            sum_r[i] += st.right[i]
-        }
-        stems.push(engine.Stereo { left: l, right: r })
     }
-    let peak = engine.peak_of(sum_l.view_of(), sum_r.view_of())
-    (stems, engine.Stereo { left: sum_l, right: sum_r }, engine.gain_of(peak))
+    out
+}
+
+/// Every instrument's sound over the whole song (or, of `scene`, folded into its seamless loop), all as long as each
+/// other, in the order of the instruments, learned ones last. Parts not among `parts` are rendered here.
+priv fn export_stems(plan: LocPlan, scene: Option<u64>, parts: Vec<LocPart>) -> Vec<(u64, engine.Stereo)> {
+    let stems: Vec<(u64, engine.Stereo)> = []
+    let frames = match scene { .Some(si) => plan.score.scenes[si].frames(), .None => plan.sounding }
+    let slots: Vec<u64> = []
+    for n in plan.needs { if !slots.contains(n.slot) { slots.push(n.slot) } }
+    slots.sort()
+    for slot in slots {
+        let sum = engine.Stereo { left: Vec.filled(frames, 0.0f32), right: Vec.filled(frames, 0.0f32) }
+        let any = false
+        for n in plan.needs {
+            if n.slot != slot || (scene is .Some(si) && n.scene != si) { continue }
+            any = true
+            let sound = match loc_part_at(parts, n.key) {
+                .Some(i) => parts[i].sound.clone(),
+                .None => match work_done(plan.work(n)) { .Sound(p) => p.sound, _ => continue }
+            }
+            let at = n.start
+            if scene is .Some(_) {
+                engine.fold_slice(mut sound.left.view_of_mut(), mut sound.right.view_of_mut(), frames)
+                at = 0u64
+            }
+            engine.add_at(mut sum.left.view_of_mut(), mut sum.right.view_of_mut(), sound.left.view_of(), sound.right.view_of(), at)
+        }
+        if any { stems.push((slot, move sum)) }
+    }
+    stems
+}
+
+/// One export of the score `text` as a file: the mix, its stems, one scene's seamless loop, or that loop's stems,
+/// under the names the web synth gives them.
+pub fn export_file(what: str, scene: i64, text: str, parts: Vec<LocPart>) -> Result<engine.ZipItem, str> {
+    let plan = match loc_plan(text, []) { .Some(p) => p, .None => return .Err("The score in play could not be read here") }
+    let base = slug(plan.score.title, "sinew")
+    let names = learned_names(text)
+    let looped = what == "loop" || what == "loop_stems"
+    if !looped && what != "mix" && what != "stems" { return .Err("Unknown export \"$what\".") }
+    if looped && (scene < 0 || scene.to_u64() >= plan.score.scenes.len()) { return .Err("There is no scene ${scene + 1i64} to loop.") }
+    let si = if looped { scene.to_u64() } else { 0u64 }
+    let stems = export_stems(plan, if looped { .Some(si) } else { .None }, parts)
+    let frames = if looped { plan.score.scenes[si].frames() } else { plan.sounding }
+    let sum = engine.Stereo { left: Vec.filled(frames, 0.0f32), right: Vec.filled(frames, 0.0f32) }
+    for (_, st) in stems { engine.add_at(mut sum.left.view_of_mut(), mut sum.right.view_of_mut(), st.left.view_of(), st.right.view_of(), 0u64) }
+    let g = engine.gain_of(engine.peak_of(sum.left.view_of(), sum.right.view_of()))
+    let sc = plan.score.scenes[si]
+    if what == "mix" { return .Ok(engine.ZipItem { name: "${base}_mix.wav", data: engine.wav_gain(sum, g, false) }) }
+    if what == "loop" {
+        engine.scale_slice(mut sum.left.view_of_mut(), mut sum.right.view_of_mut(), g)
+        return .Ok(engine.ZipItem { name: loop_wav_name(base, sc.name, si), data: engine.wav_gain(sum, 1.0, true) })
+    }
+    let dir = if looped { loop_dir_name(base, sc.name, si) } else { "${base}_stems/" }
+    let items: Vec<engine.ZipItem> = []
+    for (slot, st) in stems {
+        let name = "$dir${stem_basename(slot, if slot >= COUNT && slot - COUNT < names.len() { names[slot - COUNT] } else { "" })}"
+        // A loop is scaled as samples and a stem as it is written, as the web synth does: the last bit is the same.
+        let own = st.clone()
+        if looped { engine.scale_slice(mut own.left.view_of_mut(), mut own.right.view_of_mut(), g) }
+        items.push(engine.ZipItem { name, data: engine.wav_gain(own, if looped { 1.0 } else { g }, looped) })
+    }
+    let sorted = local_sorted(items)
+    if looped { sorted.push(engine.ZipItem { name: "${dir}loop.json", data: std.bytes.of_str(loop_text(sc.name, sc.bpm.to_f64(), sc.bars, sc.beats_per_bar.to_f64(), frames)) }) }
+    let name = if looped { "${base}_loop_${slug(sc.name, "scene_${si + 1u64}")}_stems.zip" } else { "${base}_stems.zip" }
+    .Ok(engine.ZipItem { name, data: engine.zip_store(sorted, 0, 0x21) })
 }
 
 priv fn local_sorted(items: Vec<engine.ZipItem>) -> Vec<engine.ZipItem> {
@@ -119,95 +169,3 @@ priv fn local_sorted(items: Vec<engine.ZipItem>) -> Vec<engine.ZipItem> {
     }
     out
 }
-
-/// Exports the score on the Mac synth with the files plugin: the same mixes, stems and loops (learned parts
-/// left out, as they cannot render here), the same file names, written into Documents. Rendering is synchronous
-/// here, where the desk's own playback render goes piece by piece between frames.
-pub fn App.local_export(mut s: App, what: str, scene: i64, mut cmds: ui.Cmds<Msg>) {
-    let stripped = engine.edit.without_captured(s.score.clone())
-    let score = match try engine.read(std.bytes.of_str(stripped)) {
-        .Ok(v) => v
-        .Err(e) => { s.notice = e.message.clone(); return }
-    }
-    let base = slug(score.title.clone(), "sinew")
-    if what == "mix" {
-        let (_stems, sum, g) = local_sum(score.clone())
-        let name = "${base}_mix.wav"
-        s.loc_save = name.clone()
-        let _ = files.write(mut cmds, name.clone(), engine.wav_gain(sum, g, false))
-        return
-    }
-    if what == "stems" {
-        let (stems, _sum, g) = local_sum(score.clone())
-        let items: Vec<engine.ZipItem> = []
-        for inst in 0..engine.instruments.COUNT {
-            let st = stems[inst].clone()
-            let has = false
-            for si in 0..score.scenes.len() {
-                if engine.part_frames(score.clone(), si, inst) > 0u64 { has = true }
-            }
-            if !has { continue }
-            items.push(engine.ZipItem { name: "${base}_stems/${stem_basename(inst, "")}", data: engine.wav_gain(st.clone(), g, false) })
-        }
-        let sorted = local_sorted(items.clone())
-        let name = "${base}_stems.zip"
-        s.loc_save = name.clone()
-        let _ = files.write(mut cmds, name.clone(), engine.zip_store(sorted.clone(), 0, 0x21))
-        return
-    }
-    if what == "loop" || what == "loop_stems" {
-        if scene < 0 || scene.to_u64() >= score.scenes.len() {
-            s.notice = "There is no scene ${scene + 1i64} to loop."
-            return
-        }
-        let si = scene.to_u64()
-        let st = score.scenes[si].clone()
-        let frames = st.frames()
-        let dir = loop_dir_name(base.clone(), st.name.clone(), si)
-        let raws: Vec<(u64, engine.Stereo)> = []
-        for inst in 0..engine.instruments.COUNT {
-            let has = false
-            for part in st.parts.clone() {
-                if part.instrument == inst { has = true }
-            }
-            if has {
-                raws.push((inst.clone(), engine.raw_loop(score.clone(), si, inst)))
-            }
-        }
-        let sum_l: Vec<f32> = Vec.filled(frames, 0.0)
-        let sum_r: Vec<f32> = Vec.filled(frames, 0.0)
-        for (_inst, raw) in raws.clone() {
-            for i in 0..raw.left.len() {
-                if i < frames { sum_l[i] += raw.left[i] }
-            }
-            for i in 0..raw.right.len() {
-                if i < frames { sum_r[i] += raw.right[i] }
-            }
-        }
-        let peak = engine.peak_of(sum_l.view_of(), sum_r.view_of())
-        let g = engine.gain_of(peak)
-        if what == "loop" {
-            let mix = engine.Stereo { left: sum_l, right: sum_r }
-            let scaled = mix.clone()
-            engine.scale_slice(mut scaled.left.view_of_mut(), mut scaled.right.view_of_mut(), g)
-            let name = loop_wav_name(base.clone(), st.name.clone(), si)
-            s.loc_save = name.clone()
-            let _ = files.write(mut cmds, name.clone(), engine.wav_gain(scaled, 1.0, true))
-            return
-        }
-        let items: Vec<engine.ZipItem> = []
-        for (inst, raw) in raws.clone() {
-            let scaled = raw.clone()
-            engine.scale_slice(mut scaled.left.view_of_mut(), mut scaled.right.view_of_mut(), g)
-            items.push(engine.ZipItem { name: "${dir}${stem_basename(inst, "")}", data: engine.wav_gain(scaled, 1.0, true) })
-        }
-        let sorted = local_sorted(items.clone())
-        sorted.push(engine.ZipItem { name: "${dir}loop.json", data: std.bytes.of_str(loop_text(st.name.clone(), st.bpm.to_f64(), st.bars, st.beats_per_bar.to_f64(), frames)) })
-        let name = "${base}_loop_${slug(st.name.clone(), "scene_${si + 1u64}")}_stems.zip"
-        s.loc_save = name.clone()
-        let _ = files.write(mut cmds, name.clone(), engine.zip_store(sorted.clone(), 0, 0x21))
-        return
-    }
-    s.notice = "Unknown export \"$what\"."
-}
-
