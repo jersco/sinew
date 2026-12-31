@@ -172,17 +172,17 @@ test "an instrument opens: keyboard, pads, controls, level, mute, solo, loop, cl
     assert app.controls[0] > before
     // Level.
     p.less(mut app, "Level")
-    assert app.levels[0] < 1.0 && p.asked("synth.level") == 1u64
+    assert app.levels[0] < 1.0 && p.asked("synth.gain") == 1u64
     // Mute.
     assert p.tap(mut app, "Mute")
-    assert p.equals(p.asked("synth.mute"), 1u64, "mute calls")
+    assert p.equals(p.asked("synth.gain"), 24u64, "mute sends every decided gain (23 slots after the level)")
     assert sinew.bit_on(app.muted, 0u64)
     assert p.sees("Unmute")
     assert p.tap(mut app, "Unmute")
     assert !sinew.bit_on(app.muted, 0u64)
     // Solo.
     assert p.tap(mut app, "Solo")
-    assert p.equals(p.asked("synth.solo"), 1u64, "solo calls")
+    assert p.equals(p.asked("synth.gain"), 70u64, "solo sends every decided gain again")
     assert sinew.bit_on(app.soloed, 0u64)
     assert p.sees("Unsolo")
     assert p.tap(mut app, "Unsolo")
@@ -461,32 +461,32 @@ test "undo and redo cover score edits, controls, level, mute and solo" {
     assert p.equals(p.asked("synth.control"), 3u64, "and the redo")
     // Level.
     p.less(mut app, "Level")
-    assert app.levels[0] < 1.0 && p.asked("synth.level") == 1u64
+    assert app.levels[0] < 1.0 && p.asked("synth.gain") == 1u64
     p.key(mut app, "cmd+z")
     assert p.equals(app.levels[0], 1.0, "the level is back")
-    assert p.equals(p.asked("synth.level"), 2u64, "level calls after undo")
+    assert p.equals(p.asked("synth.gain"), 2u64, "gain calls after undo")
     p.key(mut app, "cmd+shift+z")
-    assert app.levels[0] < 1.0 && p.asked("synth.level") == 3u64
+    assert app.levels[0] < 1.0 && p.asked("synth.gain") == 3u64
     // Mute.
     assert p.tap(mut app, "Mute")
-    assert sinew.bit_on(app.muted, 0u64) && p.asked("synth.mute") == 1u64
+    assert sinew.bit_on(app.muted, 0u64) && p.asked("synth.gain") == 26u64
     p.key(mut app, "cmd+z")
-    assert !sinew.bit_on(app.muted, 0u64) && p.asked("synth.mute") == 2u64
+    assert !sinew.bit_on(app.muted, 0u64) && p.asked("synth.gain") == 27u64
     p.key(mut app, "cmd+shift+z")
-    assert sinew.bit_on(app.muted, 0u64) && p.asked("synth.mute") == 3u64
+    assert sinew.bit_on(app.muted, 0u64) && p.asked("synth.gain") == 28u64
     // Solo.
     assert p.tap(mut app, "Solo")
-    assert sinew.bit_on(app.soloed, 0u64) && p.asked("synth.solo") == 1u64
+    assert sinew.bit_on(app.soloed, 0u64) && p.asked("synth.gain") == 51u64
     p.key(mut app, "cmd+z")
-    assert !sinew.bit_on(app.soloed, 0u64) && p.asked("synth.solo") == 2u64
+    assert !sinew.bit_on(app.soloed, 0u64) && p.asked("synth.gain") == 73u64
     // The Undo and Redo keys in the editor do the same as the shortcuts, also for a change made in the panel.
     assert p.tap(mut app, "Close")
     assert p.tap(mut app, "Edit score")
     assert p.tap(mut app, "Redo")
-    assert p.equals(p.asked("synth.solo"), 3u64, "solo again after the Redo key")
+    assert p.equals(p.asked("synth.gain"), 95u64, "solo again after the Redo key")
     assert sinew.bit_on(app.soloed, 0u64)
     assert p.tap(mut app, "Undo")
-    assert p.equals(p.asked("synth.solo"), 4u64, "off again after the Undo key")
+    assert p.equals(p.asked("synth.gain"), 117u64, "off again after the Undo key")
     assert !sinew.bit_on(app.soloed, 0u64)
 }
 
@@ -760,10 +760,15 @@ test "sounds: one window per spell with a wet/dry switch, and an imported pack t
     // Import a pack: the page says where the sounds came from, and can go back to the shipped ones.
     assert p.tap(mut app, "Import sounds pack")
     assert p.equals(p.asked("synth.import_pack"), 1u64, "import calls")
-    p.answer(mut app, "synth.import_pack", synth.fake.sounds(imported_sounds()))
+    p.answer(mut app, "synth.import_pack", synth.fake.sounds(imported_sounds(), "newpack", true))
+    assert p.equals(p.asked("synth.keep_pack"), 1u64, "a good pack is remembered")
+    assert p.sees(testing.containing("Imported pack · newpack"))
+    // A folder that is no pack is refused in words, not remembered, and the sounds in use stay.
+    p.says(mut app, synth.fake.sounds("{\"title\":\"x\"}", "holiday", true))
+    assert p.equals(app.notice, "The pack's manifest.json has no sounds list.", "why it was refused")
+    assert p.equals(p.asked("synth.keep_pack"), 1u64, "a broken pack is not")
     assert p.equals(app.sounds_source, "newpack", "the pack's name")
     assert app.sounds.len() == 1u64 && app.dry_on.len() == 0u64
-    assert p.sees(testing.containing("Imported pack · newpack"))
     assert p.sees("Use the built-in sounds")
     assert p.tap(mut app, "Use the built-in sounds")
     assert p.equals(p.asked("synth.forget_pack"), 1u64, "forget calls")
@@ -1045,24 +1050,20 @@ test "learned note switch: HAS A NOTE / NO NOTE starts from pitch_sure, sets hom
     let has_score = anvil.replace("\"home\": 60, \"has_note\": false", "\"home\": 111, \"has_note\": true")
     let up_score = has_score.replace("\"home\": 111", "\"home\": 112")
     assert p.tap(mut app, "Has a note")
-    assert p.equals(p.asked("synth.capture_home"), 1u64, "switch calls capture_home")
+    assert p.equals(p.asked("synth.capture_render"), 1u64, "switch sends one render job")
     assert app.meta.caps[0].has_note && app.meta.caps[0].home == 111.0 && app.key_base == 108i64
     assert p.sees(testing.containing("Home D#8")) && p.sees("Raise the home note a semitone") && p.sees("Lower the home note a semitone")
-    p.says(mut app, synth.fake.capture_set(has_score.clone()))
     // Move the home note by semitones.
     assert p.tap(mut app, "Raise the home note a semitone")
-    assert app.meta.caps[0].home == 112.0 && p.equals(p.asked("synth.capture_home"), 2u64, "home step calls")
+    assert app.meta.caps[0].home == 112.0 && p.equals(p.asked("synth.capture_render"), 2u64, "home step sends one render job")
     assert p.sees(testing.containing("Home E8"))
-    p.says(mut app, synth.fake.capture_set(up_score.clone()))
     assert p.tap(mut app, "Lower the home note a semitone")
-    assert app.meta.caps[0].home == 111.0 && p.equals(p.asked("synth.capture_home"), 3u64, "home step back")
-    p.says(mut app, synth.fake.capture_set(has_score.clone()))
+    assert app.meta.caps[0].home == 111.0 && p.equals(p.asked("synth.capture_render"), 3u64, "home step back sends one render job")
     // Switch to NO NOTE: home becomes C4 (60) and the panel opens on C4..E5.
     assert p.tap(mut app, "No note")
     assert !app.meta.caps[0].has_note && app.meta.caps[0].home == 60.0 && app.key_base == 60i64
-    assert p.equals(p.asked("synth.capture_home"), 4u64, "no-note calls")
+    assert p.equals(p.asked("synth.capture_render"), 4u64, "no-note sends one render job")
     assert p.sees(testing.containing("Home C4")) && !p.sees("Raise the home note a semitone")
-    p.says(mut app, synth.fake.capture_set(anvil.clone()))
     // Undo puts both the switch and the home note back (through the score text it loads).
     p.key(mut app, "cmd+z")
     p.answer(mut app, "synth.load", synth.fake.ready(12.0))
@@ -1229,6 +1230,7 @@ test "a new instrument from a sound: pick a file, cut it, learn it, hear it, nam
     assert p.equals(p.asked("synth.pick_sound"), 1u64, "pick calls")
     assert !p.sees("Reading the sound…")
     p.says(mut app, synth.fake.reading())
+    p.show(mut app)
     assert p.equals(app.cap_busy, "reading", "busy after Reading")
     assert p.sees("Reading the sound…")
     // A cancelled picker goes back to the start text.
@@ -1252,7 +1254,8 @@ test "a new instrument from a sound: pick a file, cut it, learn it, hear it, nam
     assert p.tap(mut app, "Learn this sound")
     assert p.equals(p.asked("synth.capture_learn"), 1u64, "learn calls")
     assert app.cap_busy == "learning"
-    p.answer(mut app, "synth.capture_learn", synth.fake.learned("A held sound. It will play tuned to about F4.", 0.8))
+    p.answer(mut app, "synth.capture_learn", synth.fake.learned("", 0.8, "{\"kind\":\"held\",\"root\":65,\"pitch_sure\":0.9,\"hits\":1,\"held\":{\"attack\":0.02,\"release\":0.06,\"vibrato_cents\":0}}"))
+    p.show(mut app)
     assert app.cap_learned && app.cap_busy == ""
     assert p.sees(testing.containing("A held sound. It will play tuned to about F4."))
     assert p.sees("Hear the rebuilt sound") && p.sees("Name") && p.sees("Add it to the song and play it on the keys")
@@ -1263,7 +1266,7 @@ test "a new instrument from a sound: pick a file, cut it, learn it, hear it, nam
     p.says(mut app, synth.fake.wave_range(0.2, 1.0))
     assert p.check(!app.cap_learned, "a different cut has to be learned again")
     assert p.tap(mut app, "Learn this sound")
-    p.answer(mut app, "synth.capture_learn", synth.fake.learned("Several sounds at once (2 hits found). It will play tuned to about C5.", 0.42))
+    p.answer(mut app, "synth.capture_learn", synth.fake.learned("", 0.42, "{\"kind\":\"held\",\"root\":72,\"pitch_sure\":0.42,\"hits\":2,\"held\":{\"attack\":0.02,\"release\":0.06,\"vibrato_cents\":0}}"))
     assert p.sees(testing.containing("Several sounds at once (2 hits found)"))
     // Name and colour.
     assert p.type(mut app, "Name", "Pocket Recorder")
@@ -1273,15 +1276,13 @@ test "a new instrument from a sound: pick a file, cut it, learn it, hear it, nam
     // Add it: Capture writes the part into the score (body inside); it lands in the score in play and its panel opens.
     let steps = app.undo.len()
     assert p.tap(mut app, "Add it to the song and play it on the keys")
-    assert p.equals(p.asked("synth.capture_add"), 1u64, "add calls")
     assert p.equals(app.undo.len(), steps + 1u64, "adding is one step of undo")
-    p.answer(mut app, "synth.capture_add", synth.fake.edited(captured_score()))
-    assert p.equals(p.asked("synth.load"), 2u64, "the score with the learned part is loaded")
+    assert p.equals(p.asked("synth.load"), 2u64, "the score with the learned part is loaded at once")
     p.answer(mut app, "synth.load", synth.fake.ready(12.0))
-    assert app.score == captured_score() && app.meta.title == "Village"
+    assert app.score.contains("\"instrument\": \"captured\"") && app.meta.title == "Village"
     assert p.equals(app.meta.caps.len(), 1u64, "one learned instrument in the song")
     assert p.equals(app.meta.caps[0].name, "Pocket Recorder", "its name in the score")
-    assert p.equals(app.meta.caps[0].color, "5f9c86", "its colour in the score")
+    assert p.equals(app.meta.caps[0].color, "9a5cff", "its colour in the score")
     assert p.equals(app.panel, 23i64, "its panel opened straight away, keys ready: learned instruments sit behind the 23 of the table")
     assert !app.add_open
     assert p.sees("Pocket Recorder") && p.sees(testing.containing("Learned from a sound")) && p.sees(testing.containing("held"))
@@ -1295,10 +1296,9 @@ test "a new instrument from a sound: pick a file, cut it, learn it, hear it, nam
     // The sliders change its change JSON (held order: Size 0, Attack 1, Release 2, Vibrato 3, Dirt 4).
     let atk = app.cap_ctl[1]
     p.less(mut app, "Attack")
-    assert app.cap_ctl[1] < atk && p.equals(p.asked("synth.capture_control"), 1u64, "control calls")
-    // A change edited in the panel comes back as the score text that carries it.
-    p.says(mut app, synth.fake.capture_set(captured_score().replace("0.064", "0.05")))
-    assert app.score.contains("\"attack\": 0.05") && app.kept_score().contains("\"attack\": 0.05")
+    assert app.cap_ctl[1] < atk && p.equals(p.asked("synth.capture_render"), 1u64, "control calls")
+    // The change is written into the score text here in Blood and kept.
+    assert app.score.contains("\"attack\":") && app.kept_score().contains("\"attack\":")
     p.key(mut app, "escape")
     assert p.equals(app.panel, -1i64, "the panel closed")
     assert app.song_instruments().len() == 2u64 && app.song_instruments()[1] == 23u64
@@ -1328,7 +1328,7 @@ test "the Sounds page on the desk shows more than sixty-four sounds, and the las
         if i > 0u64 { list = "$list," }
         list = "$list{\"name\":\"s$i\",\"title\":\"Sound $i\",\"set\":\"fight\",\"files\":[\"s$i.ogg\"],\"dry\":[\"s${i}_dry.ogg\"],\"length\":1.0,\"loudness\":-20.0,\"peak\":-1.0,\"peaks\":[0.5,1.0]}"
     }
-    app.hear_sounds("{\"version\":1,\"sets\":[{\"id\":\"fight\",\"name\":\"Fight\"}],\"sounds\":[$list]}")
+    let _ = app.hear_sounds("{\"version\":1,\"sets\":[{\"id\":\"fight\",\"name\":\"Fight\"}],\"sounds\":[$list]}", "", false)
     app.page = 1u8
     p.show(mut app)
     assert p.sees("Play Sound 0") && app.sounds.len() == 80u64

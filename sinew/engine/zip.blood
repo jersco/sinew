@@ -1,0 +1,209 @@
+/// An uncompressed (stored) zip, byte for byte as the browser synth wrote it: local headers, central directory,
+/// end record, CRC-32 (IEEE) per file. The DOS time and date are the caller's (the web worker passes the clock's;
+/// the Mac app passes a fixed stamp, as it has no clock of its own here).
+namespace engine
+
+/// One file in a stored zip.
+pub struct ZipItem {
+    pub name: str
+    pub data: Vec<u8>
+}
+
+/// CRC-32 of `bytes` (the zip polynomial, table built on each call).
+pub fn crc32(bytes: [u8]) -> u32 {
+    let table: Vec<u32> = Vec.filled(256, 0u32)
+    for n in 0..256u64 {
+        let c = n.to_u32()
+        for _ in 0..8 {
+            c = if (c & 1u32) != 0u32 { 0xedb88320u32 ^ (c >> 1u32) } else { c >> 1u32 }
+        }
+        table[n] = c
+    }
+    let crc: u32 = 0xffffffffu32
+    for i in 0..bytes.len() {
+        let k = ((crc ^ bytes[i].to_u32()) & 0xffu32).to_u64()
+        crc = table[k] ^ (crc >> 8u32)
+    }
+    crc ^ 0xffffffffu32
+}
+
+priv fn put_u16(mut out: [u8], at: u64, v: u32) {
+    if at < out.len() { out[at] = (v & 0xffu32).to_u8() }
+    if at + 1u64 < out.len() { out[at + 1u64] = ((v >> 8u32) & 0xffu32).to_u8() }
+}
+
+priv fn put_u32(mut out: [u8], at: u64, v: u32) {
+    put_u16(mut out, at, v & 0xffffu32)
+    put_u16(mut out, at + 2u64, (v >> 16u32) & 0xffffu32)
+}
+
+/// Bytes a stored zip of `items` needs: each local header and file, each central entry, the end record.
+pub fn zip_needed(items: Vec<ZipItem>) -> u64 {
+    let total: u64 = 22
+    for it in items {
+        total += (30 + it.name.len()) + it.data.len() + (46 + it.name.len())
+    }
+    total
+}
+
+/// Bytes a packed zip needs. `table` holds four u32 per file: name offset, name length, data offset, data length,
+/// all into `packed`.
+pub fn zip_needed_packed(table: [u32]) -> u64 {
+    let total: u64 = 22
+    let i: u64 = 0
+    while i + 3u64 < table.len() {
+        total += (30 + table[i + 1u64].to_u64()) + table[i + 3u64].to_u64() + (46 + table[i + 1u64].to_u64())
+        i += 4u64
+    }
+    total
+}
+
+/// Writes a stored zip of the packed files into `out` (the caller sizes it with `zip_needed_packed`) and returns
+/// the zip's size. Nothing is written past `out`.
+pub fn zip_write_packed(mut out: [u8], packed: [u8], table: [u32], time: u32, date: u32) -> u64 {
+    let count = table.len() / 4u64
+    // Local headers and file data first, remembering each file's crc and local offset for the central directory.
+    let crcs: Vec<u32> = []
+    let locals: Vec<u64> = []
+    let at: u64 = 0
+    let i: u64 = 0
+    while i < count {
+        let name_at = table[i * 4u64].to_u64()
+        let name_len = table[i * 4u64 + 1u64].to_u64()
+        let data_at = table[i * 4u64 + 2u64].to_u64()
+        let data_len = table[i * 4u64 + 3u64].to_u64()
+        let crc: u32 = 0xffffffffu32
+        let table_crc: Vec<u32> = crc_table()
+        for k in 0..data_len {
+            let s = data_at + k
+            let b = if s < packed.len() { packed[s] } else { 0u8 }
+            let idx = ((crc ^ b.to_u32()) & 0xffu32).to_u64()
+            crc = table_crc[idx] ^ (crc >> 8u32)
+        }
+        crc = crc ^ 0xffffffffu32
+        crcs.push(crc)
+        locals.push(at)
+        put_u32(mut out, at, 0x04034b50u32)
+        put_u16(mut out, at + 4u64, 20)
+        put_u16(mut out, at + 6u64, 0)
+        put_u16(mut out, at + 8u64, 0)
+        put_u16(mut out, at + 10u64, time)
+        put_u16(mut out, at + 12u64, date)
+        put_u32(mut out, at + 14u64, crc)
+        put_u32(mut out, at + 18u64, data_len.to_u32())
+        put_u32(mut out, at + 22u64, data_len.to_u32())
+        put_u16(mut out, at + 26u64, name_len.to_u32())
+        put_u16(mut out, at + 28u64, 0)
+        at += 30u64
+        for k in 0..name_len {
+            let s = name_at + k
+            if at < out.len() && s < packed.len() { out[at] = packed[s] }
+            at += 1u64
+        }
+        for k in 0..data_len {
+            let s = data_at + k
+            if at < out.len() && s < packed.len() { out[at] = packed[s] }
+            at += 1u64
+        }
+        i += 1u64
+    }
+    let central_at = at
+    let j: u64 = 0
+    while j < count {
+        let name_at = table[j * 4u64].to_u64()
+        let name_len = table[j * 4u64 + 1u64].to_u64()
+        let data_len = table[j * 4u64 + 3u64].to_u64()
+        put_u32(mut out, at, 0x02014b50u32)
+        put_u16(mut out, at + 4u64, 20)
+        put_u16(mut out, at + 6u64, 20)
+        put_u16(mut out, at + 8u64, 0)
+        put_u16(mut out, at + 10u64, 0)
+        put_u16(mut out, at + 12u64, time)
+        put_u16(mut out, at + 14u64, date)
+        put_u32(mut out, at + 16u64, crcs[j])
+        put_u32(mut out, at + 20u64, data_len.to_u32())
+        put_u32(mut out, at + 24u64, data_len.to_u32())
+        put_u16(mut out, at + 28u64, name_len.to_u32())
+        put_u16(mut out, at + 30u64, 0)
+        put_u16(mut out, at + 32u64, 0)
+        put_u16(mut out, at + 34u64, 0)
+        put_u16(mut out, at + 36u64, 0)
+        put_u32(mut out, at + 38u64, 0)
+        put_u32(mut out, at + 42u64, locals[j].to_u32())
+        at += 46u64
+        for k in 0..name_len {
+            let s = name_at + k
+            if at < out.len() && s < packed.len() { out[at] = packed[s] }
+            at += 1u64
+        }
+        j += 1u64
+    }
+    let central_size = at - central_at
+    put_u32(mut out, at, 0x06054b50u32)
+    put_u16(mut out, at + 4u64, 0)
+    put_u16(mut out, at + 6u64, 0)
+    put_u16(mut out, at + 8u64, count.to_u32())
+    put_u16(mut out, at + 10u64, count.to_u32())
+    put_u32(mut out, at + 12u64, central_size.to_u32())
+    put_u32(mut out, at + 16u64, central_at.to_u32())
+    put_u16(mut out, at + 20u64, 0)
+    at + 22u64
+}
+
+priv fn crc_table() -> Vec<u32> {
+    let table: Vec<u32> = Vec.filled(256, 0u32)
+    for n in 0..256u64 {
+        let c = n.to_u32()
+        for _ in 0..8 {
+            c = if (c & 1u32) != 0u32 { 0xedb88320u32 ^ (c >> 1u32) } else { c >> 1u32 }
+        }
+        table[n] = c
+    }
+    table
+}
+
+/// A stored zip of `items`, exactly as the browser synth's `zipBytes` wrote it.
+pub fn zip_store(items: Vec<ZipItem>, time: u32, date: u32) -> Vec<u8> {
+    let packed: Vec<u8> = []
+    let table: Vec<u32> = []
+    for it in items {
+        let name_at = packed.len()
+        for i in 0..it.name.len() { packed.push(it.name.byte(i)) }
+        let data_at = packed.len()
+        for b in it.data { packed.push(b) }
+        table.push(name_at.to_u32())
+        table.push(it.name.len().to_u32())
+        table.push(data_at.to_u32())
+        table.push(it.data.len().to_u32())
+    }
+    let need = zip_needed_packed(table.view_of())
+    let out: Vec<u8> = Vec.filled(need, 0u8)
+    let _ = zip_write_packed(mut out.view_of_mut(), packed.view_of(), table.view_of(), time, date)
+    out
+}
+
+test "crc32 matches the standard check values" {
+    assert crc32(std.bytes.of_str("123456789").view_of()) == 0xcbf43926u32
+    assert crc32(std.bytes.of_str("").view_of()) == 0u32
+    assert crc32(std.bytes.of_str("The quick brown fox jumps over the lazy dog").view_of()) == 0x414fa339u32
+}
+
+test "a stored zip has the old synth's layout" {
+    let items: Vec<ZipItem> = []
+    items.push(ZipItem { name: "a.txt".clone(), data: std.bytes.of_str("hi") })
+    items.push(ZipItem { name: "dir/b.wav".clone(), data: [1u8, 2, 3] })
+    let z = zip_store(items.clone(), 0x4a21, 0x5821)
+    assert z.len() == zip_needed(items)
+    // First local header: signature, version 20, stored, crc of "hi", sizes, name length.
+    assert z[0] == 0x50u8 && z[1] == 0x4bu8 && z[2] == 0x03u8 && z[3] == 0x04u8
+    assert z[4] == 20u8 && z[8] == 0u8
+    assert z[30] == 'a' && z[35] == 'h' && z[36] == 'i'
+    let crc = crc32(std.bytes.of_str("hi").view_of())
+    assert z[14] == (crc & 0xffu32).to_u8()
+    // Central directory starts after both files: (30+5+2) + (30+9+3) = 79.
+    assert z[79] == 0x50u8 && z[80] == 0x4bu8 && z[81] == 0x01u8 && z[82] == 0x02u8
+    // End record: two entries.
+    let end = z.len() - 22u64
+    assert z[end] == 0x50u8 && z[end + 1u64] == 0x4bu8 && z[end + 2u64] == 0x05u8 && z[end + 3u64] == 0x06u8
+    assert z[end + 8u64] == 2u8 && z[end + 10u64] == 2u8
+}

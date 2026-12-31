@@ -1,0 +1,107 @@
+/// The play plan: slugs, note lengths, clamped changes, and the plan itself (keys, placements, learned notes).
+namespace sinew.playplan_tests
+
+priv const SONG: str = "{\"title\":\"Night Watch\",\"subtitle\":\"Test\",\"seed\":7,\"room\":{\"size\":0.6,\"damp\":0.4,\"wet\":0.2},\"scenes\":[{\"name\":\"One\",\"about\":\"First\",\"color\":\"8fa3c4\",\"bpm\":120,\"beats_per_bar\":4,\"bars\":2,\"parts\":[{\"instrument\":\"piano\",\"gain\":0.8,\"pan\":0.0,\"controls\":{\"felt\":[[0,0.5]]},\"notes\":[[0,1,60,0.6]]}]},{\"name\":\"Two\",\"about\":\"\",\"color\":\"b23a48\",\"bpm\":100,\"tempo\":[[0,120],[8,60]],\"beats_per_bar\":4,\"bars\":2,\"parts\":[{\"instrument\":\"piano\",\"gain\":0.8,\"pan\":0.0,\"controls\":{\"felt\":[[0,0.5]]},\"notes\":[[0,1,60,0.6]]},{\"instrument\":\"captured\",\"id\":\"cap_1\",\"name\":\"Anvil\",\"color\":\"b87a4a\",\"body\":{\"kind\":\"struck\",\"root\":65.05,\"pitch_sure\":0.9},\"home\":60,\"has_note\":true,\"change\":{\"attack\":0.064},\"gain\":0.85,\"pan\":0.0,\"controls\":{},\"notes\":[[0,2,65,0.65]]}]}]}"
+
+test "slug makes file names the old synth made" {
+    assert sinew.slug("Night Watch", "sinew") == "night_watch"
+    assert sinew.slug("  --A--B-- ", "x") == "a_b"
+    assert sinew.slug("!!!", "fb") == "fb"
+    assert sinew.slug("", "fb") == "fb"
+    assert sinew.slug("One99", "x") == "one99"
+    assert sinew.slug_file("Night Watch") == "night_watch.json"
+}
+
+test "keyboard note lengths by instrument" {
+    assert sinew.note_seconds(0) == 3.0 && sinew.note_seconds(8) == 2.2 && sinew.note_seconds(10) == 2.2
+    assert sinew.note_seconds(4) == 3.6 && sinew.note_seconds(5) == 3.6 && sinew.note_seconds(11) == 3.6
+    assert sinew.note_seconds(23) == 3.0
+}
+
+test "a change is clamped as Capture reads it, unknown fields kept" {
+    let out = sinew.cap_change_clamped("{\"size\":200,\"material\":-3,\"attack\":0,\"vibrato_hz\":0,\"tension\":9,\"extra\":1,\"legato\":false}")
+    let j = engine.edit.read(out)?
+    assert engine.edit.number(engine.edit.get(j, "size"), -1.0) == 100.0
+    assert engine.edit.number(engine.edit.get(j, "material"), 99.0) == -1.0
+    assert engine.edit.number(engine.edit.get(j, "attack"), -1.0) == 0.002
+    assert engine.edit.get(j, "vibrato_hz") is .None
+    assert engine.edit.number(engine.edit.get(j, "tension"), 99.0) == 0.8
+    assert engine.edit.number(engine.edit.get(j, "extra"), -1.0) == 1.0
+    let out2 = sinew.cap_change_clamped("{\"material\":2,\"vibrato_hz\":99}")
+    let j2 = engine.edit.read(out2)?
+    assert engine.edit.number(engine.edit.get(j2, "material"), -1.0) == 1.0
+    assert engine.edit.number(engine.edit.get(j2, "vibrato_hz"), -1.0) == 12.0
+    assert sinew.cap_change_clamped("not json") == "{}"
+    assert sinew.cap_change_clamped("[]") == "{}"
+}
+
+test "the plan lays out scenes, dedups jobs by key, and transposes learned notes" {
+    let plan = engine.edit.read(sinew.play_plan(SONG))?
+    assert engine.edit.word(engine.edit.get(plan, "title")) == "Night Watch"
+    let scenes = engine.edit.items(engine.edit.get(plan, "scenes"))
+    assert scenes.len() == 2u64
+    // Scene one: 2 bars at 120 bpm, 4 beats a bar = 4 seconds. Scene two starts there.
+    assert engine.edit.number(engine.edit.get(scenes[0], "dur"), -1.0) == 4.0
+    assert engine.edit.number(engine.edit.get(scenes[1], "start"), -1.0) == 4.0
+    // The same piano part in both scenes is one job (one key), placed twice (but a different bar count changes
+    // the key's bars, so expect two piano jobs here: bars are in the key, as the old synth had them).
+    let jobs = engine.edit.items(engine.edit.get(plan, "jobs"))
+    let placements = engine.edit.items(engine.edit.get(plan, "placements"))
+    assert placements.len() == 3u64
+    assert jobs.len() == 3u64
+    let keys: Vec<str> = []
+    for job in jobs.clone() {
+        let k = engine.edit.word(engine.edit.get(job, "key"))
+        assert !keys.contains(k.clone())
+        keys.push(k.clone())
+    }
+    // Placements: scene starts in frames (4 s = 192000).
+    assert engine.edit.number(engine.edit.get(placements[1], "startFrame"), -1.0) == 192000.0
+    // The learned part: slot behind the table, notes transposed by root - home = 5.05, beats to seconds through
+    // the scene's tempo curve (120 falling to 60 over 8 beats: 2 beats = 1.068251141 s).
+    let caps = engine.edit.items(engine.edit.get(plan, "caps"))
+    assert caps.len() == 1u64
+    assert engine.edit.number(engine.edit.get(caps[0], "slot"), -1.0) == sinew.COUNT.to_f64()
+    let notes = engine.edit.read(engine.edit.word(engine.edit.get(caps[0], "notes")))?
+    let row = engine.edit.numbers(engine.edit.items(.Some(notes))[0])
+    assert row.len() == 4u64
+    assert (row[0] - 0.0).abs() < 1e-9 && (row[1] - 1.068251141).abs() < 1e-6
+    assert (row[2] - 70.05).abs() < 1e-9 && (row[3] - 0.65).abs() < 1e-12
+    // Export names from the plan.
+    let export_o = engine.edit.get(plan, "export") ?? engine.edit.object()
+    assert engine.edit.word(engine.edit.get(export_o, "mix")) == "night_watch_mix.wav"
+    assert engine.edit.word(engine.edit.get(export_o, "stemsZip")) == "night_watch_stems.zip"
+    // The same score plans the same plan.
+    assert sinew.play_plan(SONG) == sinew.play_plan(SONG)
+}
+
+test "a refused score plans an error in the engine's words" {
+    let bad = "{\"title\":\"X\",\"mood\":1,\"scenes\":[{\"name\":\"S\",\"bpm\":100,\"beats_per_bar\":4,\"bars\":1,\"parts\":[]}]}"
+    let plan = engine.edit.read(sinew.play_plan(bad))?
+    assert engine.edit.word(engine.edit.get(plan, "error")).contains("unknown score field 'mood'")
+    let broken = sinew.play_plan("{ not json")
+    let bp = engine.edit.read(broken)?
+    assert engine.edit.word(engine.edit.get(bp, "error")) != ""
+}
+
+test "too many learned parts is the old refusal" {
+    let part = "{\"instrument\":\"captured\",\"id\":\"c\",\"name\":\"C\",\"color\":\"b87a4a\",\"body\":{\"kind\":\"struck\",\"root\":60},\"change\":{},\"notes\":[]}"
+    let parts = ""
+    for i in 0..42u64 {
+        if i > 0u64 { parts = "$parts," }
+        parts = "$parts$part"
+    }
+    let score = "{\"title\":\"Many\",\"scenes\":[{\"name\":\"S\",\"bpm\":100,\"beats_per_bar\":4,\"bars\":1,\"parts\":[$parts]}]}"
+    let plan = engine.edit.read(sinew.play_plan(score))?
+    assert engine.edit.word(engine.edit.get(plan, "error")).contains("too many captured parts")
+}
+
+test "loop seconds round as JavaScript toFixed does, ties included" {
+    // 933333 frames = 19.4444375 s exactly: the f64 quotient sits below the tie, so JS rounds down.
+    assert sinew.loop_text("S", 100.0, 4, 4.0, 933333).contains("\"loop_end_seconds\": 19.444437")
+    // 1245405 frames = 25.9459375 s: likewise below.
+    assert sinew.loop_text("S", 100.0, 4, 4.0, 1245405).contains("\"loop_end_seconds\": 25.945937")
+    assert sinew.loop_text("S", 100.0, 4, 4.0, 48000).contains("\"loop_end_seconds\": 1")
+    assert sinew.loop_text("S", 100.0, 4, 4.0, 1).contains("\"loop_end_seconds\": 0.000021")
+    assert sinew.loop_text("S", 100.0, 4, 4.0, 0).contains("\"loop_end_seconds\": 0")
+}

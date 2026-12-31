@@ -30,6 +30,7 @@ priv fn val(kind: engine.json.Kind) -> engine.json.JVal { engine.json.JVal { lin
 
 pub fn num(x: f64) -> engine.json.JVal { val(.Num(x)) }
 pub fn text(s: str) -> engine.json.JVal { val(.Str(s.clone())) }
+pub fn boolean(on: bool) -> engine.json.JVal { val(.Bool(on)) }
 pub fn list(items: Vec<engine.json.JVal>) -> engine.json.JVal { val(.Arr(items.clone())) }
 
 /// The place of `key` in an object, or nothing.
@@ -105,10 +106,83 @@ priv fn write_str(mut out: Vec<u8>, s: str) {
     out.push('"')
 }
 
-/// A number as short as it can be read back.
+/// A number as JavaScript's JSON.stringify writes it: the shortest digits that read back, in plain decimal for
+/// 1e-6 up to 1e21 and in exponential form outside (1e-7, 1e+21), no ".0" on whole numbers, 0 for -0.
 pub fn show_num(x: f64) -> str {
+    if !x.is_finite() { return "null" }
+    if x == 0.0 { return "0" }
     if x == x.floor() && x.abs() < 9.0e15 { return "${x.to_i64()}" }
-    "$x"
+    let s = "$x"
+    // Split the shortest digits from any exponent Blood's Display chose; JS chooses by the same digits.
+    let neg = s.starts_with("-")
+    let body = if neg { s[1..].clone() } else { s.clone() }
+    let exp10: i64 = 0
+    let mant = body.clone()
+    for i in 0..body.len() {
+        if body.byte(i) == 'e' {
+            exp10 = (std.num.parse_i64(body[i + 1..].clone()) catch { _ => 0i64 })
+            mant = body[0..i].clone()
+            break
+        }
+    }
+    let digits: Vec<u8> = []
+    let int_len: i64 = 0
+    let seen_dot = false
+    for i in 0..mant.len() {
+        let c = mant.byte(i)
+        if c == '.' {
+            seen_dot = true
+        } else {
+            digits.push(c)
+            if !seen_dot { int_len += 1i64 }
+        }
+    }
+    if digits.len() == 0u64 { return "0" }
+    // The decimal point sits after `pp` digits of the digit string.
+    let pp = int_len + exp10
+    let sign = if neg { "-" } else { "" }
+    if pp < -5i64 || pp > 21i64 {
+        // Exponential form: one digit, then the rest, then e±exponent (the point's place minus one).
+        let first = digits_text(digits[0..1].to_vec())
+        let rest = if digits.len() > 1u64 { digits_text(digits[1..digits.len()].to_vec()) } else { "" }
+        let e = pp - 1i64
+        if rest.is_empty() {
+            if e >= 0i64 { return "$sign${first}e+$e" }
+            return "$sign${first}e$e"
+        }
+        if e >= 0i64 { return "$sign${first}.${rest}e+$e" }
+        return "$sign${first}.${rest}e$e"
+    }
+    if pp <= 0i64 {
+        let zeros = ""
+        for _ in 0..(-pp).to_u64() { zeros.push("0") }
+        let dig = digits_text(digits.clone())
+        return trim_frac("${sign}0.${zeros}${dig}")
+    }
+    if pp >= digits.len().to_i64() {
+        let dig = digits_text(digits.clone())
+        let zeros = ""
+        for _ in 0..(pp - digits.len().to_i64()).to_u64() { zeros.push("0") }
+        return "$sign$dig$zeros"
+    }
+    let at = pp.to_u64()
+    let left = digits_text(digits[0..at].to_vec())
+    let right = digits_text(digits[at..digits.len()].to_vec())
+    trim_frac("$sign$left.$right")
+}
+
+priv fn digits_text(digits: Vec<u8>) -> str {
+    std.text.from_utf8(digits.clone()) catch { _ => "" }
+}
+
+/// Drops a fractional part that is all zeros (and the point with it), as JSON.stringify leaves none behind.
+priv fn trim_frac(s: str) -> str {
+    if !s.contains(".") { return s.clone() }
+    let bytes = std.bytes.of_str(s.clone())
+    let end = bytes.len()
+    while end > 0u64 && bytes[end - 1u64] == '0' { end -= 1u64 }
+    if end > 0u64 && bytes[end - 1u64] == '.' { end -= 1u64 }
+    std.text.from_utf8(bytes[0..end].to_vec()) catch { _ => s.clone() }
 }
 
 priv fn write_in(mut out: Vec<u8>, v: engine.json.JVal, depth: u64) {
@@ -321,4 +395,395 @@ pub fn change(score: str, at: Where, what: Change) -> str fails { EditError } {
     put(mut scenes[found.0], "parts", list(parts))
     put(mut j, "scenes", list(scenes))
     write(j)
+}
+
+// ---- compact writing, learned parts, live chunks ----
+
+priv fn write_compact_in(mut out: Vec<u8>, v: engine.json.JVal) {
+    match v.kind {
+        .Null => { for b in std.bytes.of_str("null") { out.push(b) } }
+        .Bool(on) => { for b in std.bytes.of_str(if on { "true" } else { "false" }) { out.push(b) } }
+        .Num(x) => { for b in std.bytes.of_str(show_num(x)) { out.push(b) } }
+        .Str(s) => write_str(mut out, s)
+        .Arr(a) => {
+            out.push('[')
+            for i in 0..a.len() {
+                if i > 0u64 { out.push(',') }
+                write_compact_in(mut out, a[i])
+            }
+            out.push(']')
+        }
+        .Obj(o) => {
+            out.push('{')
+            for i in 0..o.len() {
+                if i > 0u64 { out.push(',') }
+                write_str(mut out, o[i].key)
+                out.push(':')
+                write_compact_in(mut out, o[i].value)
+            }
+            out.push('}')
+        }
+    }
+}
+
+/// The whole text in one line, as JSON.stringify writes it (numbers as short as they read back).
+pub fn compact(v: engine.json.JVal) -> str {
+    let out: Vec<u8> = []
+    write_compact_in(mut out, v)
+    out.to_str() catch { _ => "" }
+}
+
+/// The score as the engine sees it: learned parts (which only Capture renders) left out. What is not JSON, or has
+/// no learned part in it, comes back as it was.
+pub fn without_captured(text: str) -> str {
+    if !text.contains("\"captured\"") { return text.clone() }
+    let j = match try read(text) {
+        .Ok(v) => v
+        .Err(_) => return text.clone()
+    }
+    let scenes = items(get(j, "scenes"))
+    let out_scenes: Vec<engine.json.JVal> = []
+    for s in scenes.clone() {
+        let parts = items(get(s, "parts"))
+        let kept: Vec<engine.json.JVal> = []
+        for p in parts {
+            if word(get(p, "instrument")) != "captured" { kept.push(p.clone()) }
+        }
+        let sc = s.clone()
+        put(mut sc, "parts", list(kept))
+        out_scenes.push(sc.clone())
+    }
+    let whole = j.clone()
+    put(mut whole, "scenes", list(out_scenes))
+    compact(whole)
+}
+
+/// Adds a learned part to a scene: its body inside the score, one first note at `home`, its change, and the next
+/// free `cap_N` id. The part's fields are in the order the synth has always written them.
+pub fn captured_add(score: str, scene: i64, name: str, color: str, body: engine.json.JVal, home: f64, has_note: bool, change: engine.json.JVal) -> str fails { EditError } {
+    let j = read(score)?
+    let scenes = items(get(j, "scenes"))
+    if scene < 0 || scene.to_u64() >= scenes.len() {
+        fail fail_with("There is no scene to add the instrument to.")
+    }
+    let used: Vec<str> = []
+    for s in scenes.clone() {
+        for p in items(get(s, "parts")) {
+            if word(get(p, "instrument")) == "captured" {
+                let id = word(get(p, "id"))
+                if id != "" { used.push(id.clone()) }
+            }
+        }
+    }
+    let fresh_id = ""
+    let fresh_n: u64 = 1
+    loop {
+        let cand = "cap_$fresh_n"
+        let taken = false
+        for u in used.clone() { if u == cand { taken = true } }
+        if !taken { fresh_id = cand.clone(); break }
+        fresh_n += 1u64
+    }
+    let part = object()
+    put(mut part, "instrument", text("captured"))
+    put(mut part, "id", text(fresh_id.clone()))
+    put(mut part, "name", text(name.clone()))
+    put(mut part, "color", text(color.clone()))
+    put(mut part, "body", body.clone())
+    put(mut part, "home", num(home))
+    put(mut part, "has_note", val(.Bool(has_note)))
+    put(mut part, "change", change.clone())
+    put(mut part, "gain", num(0.85))
+    put(mut part, "pan", num(0.0))
+    put(mut part, "controls", object())
+    put(mut part, "notes", list([list([num(0.0), num(2.0), num(home), num(0.65)])]))
+    let si = scene.to_u64()
+    let sc = scenes[si].clone()
+    let parts = items(get(sc, "parts"))
+    parts.push(part.clone())
+    put(mut sc, "parts", list(parts))
+    scenes[si] = sc.clone()
+    let whole = j.clone()
+    put(mut whole, "scenes", list(scenes.clone()))
+    write(whole)
+}
+
+/// Writes fields of the learned part `ordinal` (counted through the whole score) and returns the whole score text.
+pub fn captured_set_fields(score: str, ordinal: u64, fields: Vec<(str, engine.json.JVal)>) -> str fails { EditError } {
+    let j = read(score)?
+    let place = match learned_at(j, ordinal) {
+        .Some(p) => p
+        .None => fail fail_with("That learned instrument is not in the score.")
+    }
+    let scenes = items(get(j, "scenes"))
+    let sc = scenes[place.0].clone()
+    let parts = items(get(sc, "parts"))
+    let part = parts[place.1].clone()
+    for (k, v) in fields {
+        put(mut part, k.clone(), v.clone())
+    }
+    parts[place.1] = part.clone()
+    put(mut sc, "parts", list(parts))
+    scenes[place.0] = sc.clone()
+    let whole = j.clone()
+    put(mut whole, "scenes", list(scenes.clone()))
+    write(whole)
+}
+
+priv fn round_up(x: f64) -> f64 { (x + 0.5).floor() }
+
+/// A scene's tempo as the synth reads it for playing: its bpm (100 when missing or 0) and the finite positive
+/// points of its `tempo` list, in beat order (stable, as a sort keeps equal beats).
+pub fn tempo_of(scene: engine.json.JVal) -> engine.Tempo {
+    let raw_bpm = number(get(scene, "bpm"), 100.0)
+    let bpm: f32 = (if raw_bpm == 0.0 { 100.0 } else { raw_bpm }).to_f32()
+    let pts: Vec<engine.TempoPoint> = []
+    for item in items(get(scene, "tempo")) {
+        let ns = numbers(item)
+        if ns.len() >= 2u64 {
+            let beat = ns[0]
+            let v = ns[1]
+            if beat == beat && v == v && v > 0.0 && beat.abs() < 1.0e30 && v.abs() < 1.0e30 {
+                let pt = engine.TempoPoint { beat: beat.to_f32(), bpm: v.to_f32() }
+                let mut_at = pts.len()
+                while mut_at > 0u64 && pts[mut_at - 1u64].beat > pt.beat { mut_at -= 1u64 }
+                pts.push(pt.clone())
+                let k = pts.len() - 1u64
+                while k > mut_at { pts[k] = pts[k - 1u64].clone(); k -= 1u64 }
+                pts[mut_at] = pt.clone()
+            }
+        }
+    }
+    engine.Tempo { bpm, points: pts }
+}
+
+priv fn num_field(v: engine.json.JVal, i: u64) -> f64 {
+    if v.kind is .Arr(a) {
+        if i < a.len() {
+            if a[i].kind is .Num(x) { return x }
+        }
+    }
+    0.0
+}
+
+priv fn is_num_at(v: engine.json.JVal, i: u64) -> bool {
+    if v.kind is .Arr(a) {
+        if i < a.len() {
+            if a[i].kind is .Num(_) { return true }
+        }
+    }
+    false
+}
+
+/// The value of a sorted control line at `t` seconds, straight between its points (the synth's `valAt`).
+priv fn line_value_at(secs: Vec<f64>, vals: Vec<f64>, order: Vec<u64>, t: f64) -> f64 {
+    let first = order[0]
+    if t <= secs[first] { return vals[first] }
+    let idx: u64 = 1
+    while idx < order.len() {
+        let cur = order[idx]
+        if t <= secs[cur] {
+            let prev = order[idx - 1u64]
+            let span = secs[cur] - secs[prev]
+            let d = if span < 1e-9 { 1e-9 } else { span }
+            return vals[prev] + ((vals[cur] - vals[prev]) * (t - secs[prev])) / d
+        }
+        idx += 1u64
+    }
+    vals[order[order.len() - 1u64]]
+}
+
+/// One control line ([[beat, value], ...]) as [[second * bpb, value], ...] for a chunk starting at `t0` seconds
+/// of the scene and lasting `dur`, ending at beat `new_total`. Beats become seconds through the tempo curve.
+pub fn shift_line(line: engine.json.JVal, tempo: engine.Tempo, t0: f64, dur: f64, bpb: f64, new_total: f64) -> engine.json.JVal {
+    let secs: Vec<f64> = []
+    let vals: Vec<f64> = []
+    for item in items(.Some(line.clone())) {
+        if is_num_at(item, 0u64) {
+            let beat = num_field(item, 0u64)
+            if beat == beat && beat.abs() < 1.0e30 {
+                secs.push(tempo.seconds_at(beat))
+                vals.push(num_field(item, 1u64))
+            }
+        }
+    }
+    if secs.len() == 0u64 {
+        return list([list([num(0.0), num(0.5)]), list([num(new_total), num(0.5)])])
+    }
+    // Stable insertion sort by second, as the synth sorted its points.
+    let order: Vec<u64> = []
+    for i in 0..secs.len() {
+        let mut_at = order.len()
+        while mut_at > 0u64 && secs[order[mut_at - 1u64]] > secs[i] { mut_at -= 1u64 }
+        order.push(i.clone())
+        let k = order.len() - 1u64
+        while k > mut_at { order[k] = order[k - 1u64].clone(); k -= 1u64 }
+        order[mut_at] = i.clone()
+    }
+    let at0 = line_value_at(secs.clone(), vals.clone(), order.clone(), t0)
+    let out: Vec<engine.json.JVal> = []
+    out.push(list([num(0.0), num(at0)]))
+    for oi in order.clone() {
+        let t = secs[oi]
+        if t > t0 + 1e-6 && t < t0 + dur - 1e-6 {
+            out.push(list([num((t - t0) * bpb), num(vals[oi])]))
+        }
+    }
+    out.push(list([num(new_total), num(line_value_at(secs.clone(), vals.clone(), order.clone(), t0 + dur))]))
+    list(out.clone())
+}
+
+/// One slice of a scene to re-render live: its short score (a tempo of one bar per second, so the slice is whole
+/// bars), its place in the scene in seconds, and how many frames to skip and to keep.
+pub struct LiveChunk {
+    pub text: str = ""
+    pub a: f64 = 0.0
+    pub b: f64 = 0.0
+    pub lb: f64 = 0.0
+    pub skip: u64 = 0u64
+    pub want: u64 = 0u64
+}
+
+priv fn part_named(scene: engine.json.JVal, inst_name: str) -> Option<engine.json.JVal> {
+    for p in items(get(scene, "parts")) {
+        if word(get(p, "instrument")) == inst_name { return .Some(p.clone()) }
+    }
+    .None
+}
+
+/// The score with one control of one part held flat at `value` through its scene, compact: the text a whole-part
+/// or loop re-render uses. Nothing when the scene or part is not there.
+pub fn live_score(score: str, scene: u64, inst_name: str, control_name: str, value: f64) -> Option<str> {
+    let j = match try read(score) {
+        .Ok(v) => v
+        .Err(_) => return .None
+    }
+    let scenes = items(get(j, "scenes"))
+    if scene >= scenes.len() { return .None }
+    let sc = scenes[scene].clone()
+    let parts = items(get(sc, "parts"))
+    let mut_at: i64 = -1
+    for i in 0..parts.len() {
+        if mut_at < 0 && word(get(parts[i], "instrument")) == inst_name { mut_at = i.to_i64() }
+    }
+    if mut_at < 0 { return .None }
+    let pi = mut_at.to_u64()
+    let part = parts[pi].clone()
+    let bars = number(get(sc, "bars"), 0.0)
+    let bpb_raw = number(get(sc, "beats_per_bar"), 0.0)
+    let bpb = if bpb_raw == 0.0 { 4.0 } else { bpb_raw }
+    let total_beats = bars * bpb
+    let controls = match get(part, "controls") {
+        .Some(cv) => {
+            if cv.kind is .Obj(_) { cv } else { object() }
+        }
+        .None => object()
+    }
+    put(mut controls, control_name.clone(), list([list([num(0.0), num(value)]), list([num(total_beats), num(value)])]))
+    put(mut part, "controls", controls.clone())
+    parts[pi] = part.clone()
+    put(mut sc, "parts", list(parts))
+    scenes[scene] = sc.clone()
+    let whole = j.clone()
+    put(mut whole, "scenes", list(scenes.clone()))
+    .Some(compact(whole))
+}
+
+/// The slices a live control change renders while the scene plays: from `origin` seconds of the scene to its end
+/// (`scene_dur`), each slice with a second of lookback (less at the scene's start), as the synth planned them.
+pub fn live_chunks(score: str, scene: u64, inst_name: str, control_name: str, value: f64, origin: f64, scene_dur: f64) -> Vec<LiveChunk> {
+    let out: Vec<LiveChunk> = []
+    let j = match try read(score) {
+        .Ok(v) => v
+        .Err(_) => return out
+    }
+    let scenes = items(get(j, "scenes"))
+    if scene >= scenes.len() { return out }
+    let src = scenes[scene].clone()
+    let part_opt = part_named(src, inst_name.clone())
+    let part = match part_opt {
+        .Some(p) => p
+        .None => return out
+    }
+    let tempo = tempo_of(src)
+    let bpb_raw = number(get(src, "beats_per_bar"), 0.0)
+    let bpb = if bpb_raw == 0.0 { 4.0 } else { bpb_raw }
+    let from = if origin > 0.0 { origin } else { 0.0 }
+    let whole_dur = scene_dur
+    let count_f = ((whole_dur - from) / 2.6).ceil()
+    let count: u64 = if count_f < 1.0 { 1 } else { count_f.to_u64() }
+    if count > 5u64 { count = 5 }
+    if !(whole_dur - from > 0.0) { return out }
+    let advance = (whole_dur - from) / count.to_f64()
+    for i in 0..count {
+        let a = from + i.to_f64() * advance
+        let b = if i == count - 1u64 { whole_dur } else { a + advance }
+        if !(b - a > 0.01) { continue }
+        let lb = if a < 1.0 { a } else { 1.0 }
+        let t0 = a - lb
+        let dur = (b - a) + lb
+        let bars_f = (dur - 1e-6).ceil()
+        let bars = if bars_f < 1.0 { 1.0 } else { bars_f }
+        let new_total = bars * bpb
+        let sbpm = bpb * 60.0
+        let controls = object()
+        if get(part, "controls") is .Some(cv) {
+            if cv.kind is .Obj(members) {
+                for m in members.clone() {
+                    put(mut controls, m.key.clone(), shift_line(m.value.clone(), tempo, t0, dur, bpb, new_total))
+                }
+            }
+        }
+        // The moved control rides flat in the slice, as the full re-render holds it (added when the part had none).
+        put(mut controls, control_name.clone(), list([list([num(0.0), num(value)]), list([num(new_total), num(value)])]))
+        let notes: Vec<engine.json.JVal> = []
+        for n in items(get(part, "notes")) {
+            let beat = num_field(n, 0u64)
+            let len = num_field(n, 1u64)
+            let onset = tempo.seconds_at(beat)
+            let off = tempo.seconds_at(beat + len)
+            if onset < t0 - 1e-3 || onset > t0 + dur + 1e-3 { continue }
+            let keep2: engine.json.JVal = if n.kind is .Arr(a2) { if a2.len() > 2u64 { a2[2].clone() } else { num(0.0) } } else { num(0.0) }
+            let keep3: engine.json.JVal = if n.kind is .Arr(a3) { if a3.len() > 3u64 { a3[3].clone() } else { num(0.0) } } else { num(0.0) }
+            let at_beat = (onset - t0) * bpb
+            let long_beats = (off - onset) * bpb
+            notes.push(list([
+                num(if at_beat > 0.0 { at_beat } else { 0.0 }),
+                num(if long_beats < 0.02 { 0.02 } else { long_beats }),
+                keep2,
+                keep3,
+            ]))
+        }
+        let gain_v = match get(part, "gain") { .Some(g) => g, .None => num(1.0) }
+        let pan_v = match get(part, "pan") { .Some(g) => g, .None => num(0.0) }
+        let new_part = object()
+        put(mut new_part, "instrument", text(inst_name.clone()))
+        put(mut new_part, "gain", gain_v.clone())
+        put(mut new_part, "pan", pan_v.clone())
+        put(mut new_part, "controls", controls.clone())
+        put(mut new_part, "notes", list(notes.clone()))
+        let new_scene = object()
+        put(mut new_scene, "name", text("live"))
+        put(mut new_scene, "about", text(""))
+        if get(src, "color") is .Some(col) { put(mut new_scene, "color", col.clone()) }
+        put(mut new_scene, "bpm", num(sbpm))
+        put(mut new_scene, "beats_per_bar", num(bpb))
+        put(mut new_scene, "bars", num(bars))
+        put(mut new_scene, "parts", list([new_part.clone()]))
+        let chunk = object()
+        put(mut chunk, "title", text("live"))
+        put(mut chunk, "subtitle", text(""))
+        if get(j, "seed") is .Some(sd) { put(mut chunk, "seed", sd.clone()) }
+        if get(j, "room") is .Some(rm) { put(mut chunk, "room", rm.clone()) }
+        put(mut chunk, "scenes", list([new_scene.clone()]))
+        out.push(LiveChunk {
+            text: compact(chunk),
+            a,
+            b,
+            lb,
+            skip: round_up(lb * 48000.0).to_u64(),
+            want: round_up((b - a) * 48000.0).to_u64() + round_up(0.06 * 48000.0).to_u64(),
+        })
+    }
+    out
 }

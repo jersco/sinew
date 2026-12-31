@@ -1,5 +1,5 @@
 Package {
     name: "sinew_wasm"
     deps: [Dep { name: "engine", source: .Path { path: "../engine" }, caps: [] }]
-    ffi: Ffi { symbols: ["sinew_check", "sinew_frames", "sinew_part", "sinew_note", "sinew_loop", "sinew_loop_raw"] }
+    ffi: Ffi { symbols: ["sinew_check", "sinew_frames", "sinew_part", "sinew_note", "sinew_loop", "sinew_loop_raw", "sinew_sum_gain", "sinew_fold_stereo", "sinew_scale_stereo", "sinew_loop_build", "sinew_wav_mix", "sinew_wav_data", "sinew_zip", "sinew_mono", "sinew_take_peaks", "sinew_mix_samples"] }
 }

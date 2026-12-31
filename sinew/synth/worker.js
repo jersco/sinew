@@ -11,7 +11,7 @@ const ready = (async () => {
   const { instance } = await WebAssembly.instantiate(bytes, {})
   E = instance.exports
   if (E.__wasm_call_ctors) E.__wasm_call_ctors()
-  for (const name of ['memory', 'blood_alloc', 'blood_free', 'sinew_check', 'sinew_frames', 'sinew_part', 'sinew_note', 'sinew_loop']) {
+  for (const name of ['memory', 'blood_alloc', 'blood_free', 'sinew_check', 'sinew_frames', 'sinew_part', 'sinew_note', 'sinew_loop', 'sinew_sum_gain', 'sinew_fold_stereo', 'sinew_scale_stereo', 'sinew_loop_build', 'sinew_wav_mix', 'sinew_wav_data', 'sinew_zip', 'sinew_mono', 'sinew_take_peaks']) {
     if (!(name in E)) throw new Error(`engine.wasm has no ${name}.`)
   }
 })()
@@ -98,13 +98,165 @@ function part(score, scene, instrument) {
   }
 }
 
-function loop(score, scene, instrument, frames) {
-  const [sp, len] = putScore(score)
+// ---- Packed buffers for the Blood sample maths (sinew_sum_gain and friends in wasm/wasm.blood) ----
+// The worker only packs copies into the engine's memory and reads results back; every sum, peak, scale, fold,
+// WAV byte and zip byte is computed in Blood.
+
+function putF32(arr) {
+  const p = alloc(Math.max(4, arr.byteLength))
+  if (arr.length) new Float32Array(E.memory.buffer, p, arr.length).set(arr)
+  return p
+}
+function putF64(v) {
+  const p = alloc(8)
+  new Float64Array(E.memory.buffer, p, 1)[0] = v
+  return p
+}
+function putU32(arr) {
+  const p = alloc(Math.max(4, arr.byteLength))
+  new Uint32Array(E.memory.buffer, p, arr.length).set(arr)
+  return p
+}
+function putBytes(bytes) {
+  const p = alloc(Math.max(1, bytes.byteLength))
+  if (bytes.length) new Uint8Array(E.memory.buffer, p, bytes.length).set(bytes)
+  return p
+}
+function freeAll(list) { for (const [p, n] of list) E.blood_free(p, Math.max(1, n)) }
+
+/** Packs placed parts ([{at, left, right}]) back to back; returns pointers and the offset/length tables. */
+function packParts(parts) {
+  const totalL = parts.reduce((a, p) => a + p.left.length, 0)
+  const pl = new Float32Array(totalL), pr = new Float32Array(totalL)
+  const off = new Uint32Array(parts.length), len = new Uint32Array(parts.length)
+  let at = 0
+  parts.forEach((p, i) => { off[i] = p.at; len[i] = p.left.length; pl.set(p.left, at); pr.set(p.right, at); at += p.left.length })
+  const lp = putF32(pl), rp = putF32(pr), op = putU32(off), np = putU32(len)
+  return { lp, rp, op, np, off, len, pl, pr, ptrs: [[lp, pl.byteLength], [rp, pr.byteLength], [op, off.byteLength], [np, len.byteLength]] }
+}
+
+/** The one mix gain of the placed parts summed to `total` frames (sinew_sum_gain). */
+function sumGain({ parts, total }) {
+  const pk = packParts(parts)
+  const gp = alloc(16)
   try {
-    return render(frames, (lp, rp, n) => E.sinew_loop(sp, len, scene, instrument, lp, n, rp, n))
-  } finally {
-    E.blood_free(sp, Math.max(1, len))
-  }
+    const r = E.sinew_sum_gain(pk.lp, pk.pl.length, pk.rp, pk.pr.length, pk.op, pk.off.length, pk.np, pk.len.length, total, gp, 2)
+    if (r !== 0) throw new Error('The sound engine could not sum this mix.')
+    const gv = new Float64Array(E.memory.buffer, gp, 2); return { gain: gv[0], peak: gv[1] }
+  } finally { freeAll([...pk.ptrs, [gp, 16]]) }
+}
+
+/** Folds one rendered part onto a loop of `frames` (sinew_fold_stereo), returning the loop's buffers. */
+function foldBuf({ left, right, frames }) {
+  const lp = putF32(left), rp = putF32(right)
+  try {
+    const r = E.sinew_fold_stereo(lp, left.length, rp, right.length, frames)
+    if (r !== frames) throw new Error('The sound engine could not fold this loop.')
+    return { frames, left: new Float32Array(E.memory.buffer, lp, frames).slice().buffer, right: new Float32Array(E.memory.buffer, rp, frames).slice().buffer }
+  } finally { freeAll([[lp, left.byteLength], [rp, right.byteLength]]) }
+}
+
+/** A scaled copy of one buffer (sinew_scale_stereo). */
+function scaleBuf({ left, right, gain }) {
+  const lp = putF32(left), rp = putF32(right), gp = putF64(gain)
+  try {
+    const r = E.sinew_scale_stereo(lp, left.length, rp, right.length, gp, 1)
+    if (r !== 0) throw new Error('The sound engine could not scale this sound.')
+    return { frames: left.length, left: new Float32Array(E.memory.buffer, lp, left.length).slice().buffer, right: new Float32Array(E.memory.buffer, rp, right.length).slice().buffer }
+  } finally { freeAll([[lp, left.byteLength], [rp, right.byteLength], [gp, 8]]) }
+}
+
+/** The scaled loop mix and stems of packed raw loops (sinew_loop_build): one slab, mix first then stems. */
+function loopBuild({ parts, frames }) {
+  const count = parts.length
+  const pl = new Float32Array(count * frames), pr = new Float32Array(count * frames)
+  parts.forEach((p, i) => { pl.set(p.left.subarray(0, frames), i * frames); pr.set(p.right.subarray(0, frames), i * frames) })
+  const lp = putF32(pl), rp = putF32(pr), gp = putF64(0)
+  const need = (count + 1) * frames * 2
+  const op = alloc(Math.max(4, need * 4))
+  try {
+    const r = E.sinew_loop_build(lp, pl.length, rp, pr.length, frames, count, gp, 1, op, need)
+    if (r !== 0) throw new Error('The sound engine could not build this loop.')
+    return { frames, scale: new Float64Array(E.memory.buffer, gp, 1)[0], slab: new Float32Array(E.memory.buffer, op, need).slice().buffer }
+  } finally { freeAll([[lp, pl.byteLength], [rp, pr.byteLength], [gp, 8], [op, need * 4]]) }
+}
+
+/** A 24-bit WAV of placed parts at `gain`, two passes (sinew_wav_mix asks its size first). */
+function wavMix({ parts, total, gain, loop }) {
+  const pk = packParts(parts)
+  const gp = putF64(gain)
+  try {
+    const need = E.sinew_wav_mix(pk.lp, pk.pl.length, pk.rp, pk.pr.length, pk.op, pk.off.length, pk.np, pk.len.length, total, gp, 1, loop ? 1 : 0, 0, 0)
+    if (!(need > 0)) throw new Error('The sound engine could not write this WAV.')
+    const op = alloc(need)
+    try {
+      const r = E.sinew_wav_mix(pk.lp, pk.pl.length, pk.rp, pk.pr.length, pk.op, pk.off.length, pk.np, pk.len.length, total, gp, 1, loop ? 1 : 0, op, need)
+      if (r !== need) throw new Error('The sound engine could not write this WAV.')
+      return { bytes: new Uint8Array(E.memory.buffer, op, need).slice().buffer }
+    } finally { freeAll([[op, need]]) }
+  } finally { freeAll([...pk.ptrs, [gp, 8]]) }
+}
+
+/** A 24-bit WAV of decoded channels (sinew_wav_data), two passes. */
+function wavData({ chans, rate }) {
+  const frames = chans[0].length
+  const packed = new Float32Array(frames * chans.length)
+  chans.forEach((c, i) => packed.set(c, i * frames))
+  const pp = putF32(packed)
+  try {
+    const need = E.sinew_wav_data(pp, packed.length, frames, chans.length, rate, 0, 0)
+    if (!(need > 0)) throw new Error('The sound engine could not write this WAV.')
+    const op = alloc(need)
+    try {
+      const r = E.sinew_wav_data(pp, packed.length, frames, chans.length, rate, op, need)
+      if (r !== need) throw new Error('The sound engine could not write this WAV.')
+      return { bytes: new Uint8Array(E.memory.buffer, op, need).slice().buffer }
+    } finally { freeAll([[op, need]]) }
+  } finally { freeAll([[pp, packed.byteLength]]) }
+}
+
+/** A stored zip of [{name, bytes}] stamped with DOS `time`/`date` (sinew_zip), two passes. */
+function zipOf(files, time, date) {
+  const enc = new TextEncoder()
+  let total = 0
+  const names = files.map((f) => enc.encode(f.name))
+  files.forEach((f, i) => { total += names[i].length + f.bytes.length })
+  const packed = new Uint8Array(total)
+  const table = new Uint32Array(files.length * 4)
+  let at = 0
+  files.forEach((f, i) => {
+    table[i * 4] = at; packed.set(names[i], at); at += names[i].length
+    table[i * 4 + 1] = names[i].length; table[i * 4 + 2] = at; packed.set(f.bytes, at); table[i * 4 + 3] = f.bytes.length; at += f.bytes.length
+  })
+  const pp = putBytes(packed), tp = putU32(table)
+  try {
+    const need = E.sinew_zip(pp, packed.length, tp, table.length, time, date, 0, 0)
+    if (!(need > 0)) throw new Error('The sound engine could not write this zip.')
+    const op = alloc(need)
+    try {
+      const r = E.sinew_zip(pp, packed.length, tp, table.length, time, date, op, need)
+      if (r !== need) throw new Error('The sound engine could not write this zip.')
+      return { bytes: new Uint8Array(E.memory.buffer, op, need).slice().buffer }
+    } finally { freeAll([[op, need]]) }
+  } finally { freeAll([[pp, packed.byteLength], [tp, table.byteLength]]) }
+}
+
+function zipFiles({ files, time, date }) {
+  return zipOf(files.map((f) => ({ name: f.name, bytes: f.bytes instanceof Uint8Array ? f.bytes : new Uint8Array(f.bytes) })), time, date)
+}
+
+// The sounds zip is built file by file on one pinned worker (zipAdd…zipFinish): each decoded sound's WAV joins
+// the pack as its own chunk, so no decoded sound waits in the page. The zip bytes themselves are Blood's.
+let packChunks = []
+function zipAdd({ name, bytes }) {
+  packChunks.push({ name, bytes: bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes) })
+  return {}
+}
+function zipFinish({ time, date, extraName, extraBytes }) {
+  const files = [...packChunks]
+  packChunks = []
+  if (extraName) files.push({ name: extraName, bytes: extraBytes instanceof Uint8Array ? extraBytes : new Uint8Array(extraBytes) })
+  return zipOf(files, time, date)
 }
 
 /** One instrument's raw (unscaled) loop of a scene, folded to its exact length: fast, renders only that instrument. */
@@ -166,20 +318,61 @@ function capPart({ body, notes, change }) {
   }
 }
 
+/** A decoded take prepared for the wave view: downmixed to mono and its peaks measured, both in Blood
+ *  (sinew_mono, sinew_take_peaks). Channels arrive as decoded channel data. */
+function takePrep({ chans, rate }) {
+  const frames = chans[0].length
+  const packed = new Float32Array(frames * chans.length)
+  chans.forEach((c, i) => packed.set(c, i * frames))
+  const pp = putF32(packed)
+  const mp = alloc(Math.max(4, frames * 4))
+  const kp = alloc(Math.max(4, 240 * 4))
+  const ep = alloc(8)
+  try {
+    if (E.sinew_mono(pp, packed.length, chans.length, frames, mp, frames) !== 0) throw new Error('The sound engine could not read this take.')
+    const got = E.sinew_take_peaks(mp, frames, kp, 240, ep, 1)
+    if (got !== frames) throw new Error('The sound engine could not read this take.')
+    return {
+      samples: new Float32Array(E.memory.buffer, mp, frames).slice().buffer,
+      peaks: new Float32Array(E.memory.buffer, kp, 240).slice().buffer,
+      peak: new Float32Array(E.memory.buffer, ep, 1)[0],
+      seconds: frames / rate,
+    }
+  } finally { freeAll([[pp, packed.byteLength], [mp, frames * 4], [kp, 240 * 4], [ep, 8]]) }
+}
+
 function handle(job) {
   switch (job.op) {
     case 'check':
       return { out: check(job.score), transfer: [] }
     case 'part':
       return { out: part(job.score, job.scene, job.instrument), transfer: ['left', 'right'] }
-    case 'loop':
-      return { out: loop(job.score, job.scene, job.instrument, job.frames), transfer: ['left', 'right'] }
+    case 'sumGain':
+      return { out: sumGain(job), transfer: [] }
+    case 'fold':
+      return { out: foldBuf(job), transfer: ['left', 'right'] }
+    case 'scaleBuf':
+      return { out: scaleBuf(job), transfer: ['left', 'right'] }
+    case 'loopBuild':
+      return { out: loopBuild(job), transfer: ['slab'] }
+    case 'wavMix':
+      return { out: wavMix(job), transfer: ['bytes'] }
+    case 'wavData':
+      return { out: wavData(job), transfer: ['bytes'] }
+    case 'zipFiles':
+      return { out: zipFiles(job), transfer: ['bytes'] }
+    case 'zipAdd':
+      return { out: zipAdd(job), transfer: [] }
+    case 'zipFinish':
+      return { out: zipFinish(job), transfer: ['bytes'] }
     case 'loopRaw':
       return { out: loopRaw(job.score, job.scene, job.instrument, job.frames), transfer: ['left', 'right'] }
     case 'note':
       return { out: note(job), transfer: ['left', 'right'] }
     case 'capPart':
       return { out: capPart(job), transfer: ['left', 'right'] }
+    case 'takePrep':
+      return { out: takePrep(job), transfer: ['samples', 'peaks'] }
     case 'capLearn':
       return { out: capLearn(job), transfer: [] }
     default:

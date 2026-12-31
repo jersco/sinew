@@ -91,8 +91,7 @@ export const reducedMotion = () => typeof matchMedia === 'function' && matchMedi
 export const S = {
   host: null,
   look: false, // whether look.blood's palette has arrived
-  scoreText: '',
-  piece: null, // { title, subtitle, seed, room, scenes: [{ name, about, color, bpm, bpb, bars, start, dur, parts: [{ instrument, index, part }] , frames }], total }
+  piece: null, // the plan's piece for the views: { title, subtitle, length, scenes: [{ name, about, color, bpm, bpb, bars, start, dur, frames, stems }], caps, capCount, placements, engineScore, export }
   status: 'empty', // empty | loading | ready | failed
   total: 0,
   pos: 0,
@@ -106,9 +105,8 @@ export const S = {
   mixGain: 1, // the piece's one gain: min(1, 0.89 / peak of the whole mix)
   peak: 0, // the raw peak of the summed parts, before that gain
   liveGain: 1, // what the master gain is set to now: mixGain, or 1 while a loop (already normalised) plays
-  levels: Array.from({ length: MAXI }, () => 1),
-  mutes: Array.from({ length: MAXI }, () => false),
-  solos: Array.from({ length: MAXI }, () => false),
+  // Each instrument's decided gain node value (level, mute and solo folded in by the app, in Blood).
+  gains: Array.from({ length: MAXI }, () => 1),
   // Rendered parts of the piece in play: "s:i" -> { key, scene, instrument, start, frames, dur, left, right }
   buffers: new Map(),
   // Content cache of rendered parts: key -> { left, right, frames }. A part whose content did not change is not
@@ -142,12 +140,8 @@ export const S = {
   soundBuffers: new Map(),
   soundNow: new Map(),
   soundBus: null,
-  // A control changed while the music plays: the newest ask per instrument, rendered once the slider rests a moment.
-  liveAsk: new Map(),
-  liveTimer: 0,
   // Capture: the sound being turned into an instrument (its take and learned body) while the New instrument panel is open.
   capture: { take: null, learned: null, recorder: null, stream: null },
-  capSeq: 0,
 }
 
 /** The studio's own debug handle, for a browser's console and for checking a build. */
@@ -198,9 +192,9 @@ export function audio() {
   }
   split.connect(scopeL, 0)
   split.connect(scopeR, 1)
-  const inst = Array.from({ length: MAXI }, () => {
+  const inst = Array.from({ length: MAXI }, (_, i) => {
     const gain = ctx.createGain()
-    gain.gain.value = 1
+    gain.gain.value = S.gains[i] !== undefined ? S.gains[i] : 1
     const analyser = ctx.createAnalyser()
     analyser.fftSize = 2048
     analyser.smoothingTimeConstant = 0.74
@@ -211,20 +205,7 @@ export function audio() {
     return { gain, analyser }
   })
   S.audio = { ctx, master, limiter, scopeL, scopeR, inst }
-  applyGains()
   return S.audio
-}
-
-/** What each instrument's gain is now: its level, silent when muted or when something else is soloed. */
-export function applyGains() {
-  const a = S.audio
-  if (!a) return
-  const soloing = S.solos.slice(0, SLOTS()).some(Boolean)
-  for (let i = 0; i < SLOTS(); i++) {
-    const audible = !S.mutes[i] && (!soloing || S.solos[i])
-    const target = audible ? clamp01(S.levels[i]) : 0
-    a.inst[i].gain.gain.setTargetAtTime(target, a.ctx.currentTime, 0.012)
-  }
 }
 
 /** How many instruments can sound now: the table's, plus one for each instrument learned from a sound in the piece. */
@@ -249,8 +230,3 @@ export function sceneAt(pos) {
   return 0
 }
 
-/** A file name made from the title: "Night Watch" -> "night_watch". */
-export function slug(text, fallback = 'sinew') {
-  const s = String(text || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '')
-  return s || fallback
-}

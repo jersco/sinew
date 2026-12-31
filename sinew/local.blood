@@ -52,7 +52,7 @@ pub fn App.local_accept(mut s: App, mut cmds: ui.Cmds<Msg>) {
     s.resume_editor = false
     s.resume_loop = -1
     s.resume_pos = 0.0
-    let bytes = std.bytes.of_str(text.clone())
+    let bytes = std.bytes.of_str(engine.edit.without_captured(text.clone()))
     let r = try engine.read(bytes)
     match r {
         .Err(e) => {
@@ -109,7 +109,7 @@ pub fn App.local_accept(mut s: App, mut cmds: ui.Cmds<Msg>) {
 /// stops while its replacement renders; `resume` at `pos` brings it back. Levels, mute and solo are read as each
 /// piece is added, so a change mid-render is already in what is left of it.
 pub fn App.local_begin(mut s: App, job: u8, loop_scene: i64, resume: bool, pos: f64, mut cmds: ui.Cmds<Msg>) {
-    let score = match (try engine.read(std.bytes.of_str(s.score.clone()))).ok() {
+    let score = match (try engine.read(std.bytes.of_str(engine.edit.without_captured(s.score.clone())))).ok() {
         .Some(v) => v,
         .None => {
             s.error = "The score in play could not be read here".clone()
@@ -287,20 +287,50 @@ pub fn App.local_wrote(mut s: App, path: str, mut cmds: ui.Cmds<Msg>) {
     }
 }
 
-/// Files answering the local synth: a written mix or note, the sounds manifest, or a failure to say plainly.
+/// Files answering the local synth: a written mix, note, score or export, the sounds manifest, a picked score
+/// copy being read, sound assets being gathered, or a failure to say plainly.
 pub fn App.local_files(mut s: App, ev: files.Event, mut cmds: ui.Cmds<Msg>) {
     match ev {
-        .Done(path) => s.local_wrote(path.clone(), mut cmds),
-        .Text { path, text } => {
-            if path.ends_with("manifest.json") { s.hear_sounds(text.clone()) }
+        .Done(path) => {
+            if s.loc_save != "" && path == s.loc_save {
+                s.notice = "Saved $path"
+                s.loc_save = ""
+            } else {
+                s.local_wrote(path.clone(), mut cmds)
+            }
         },
+        .Text { path, text } => {
+            if s.loc_opening || s.loc_open_name != "" {
+                let name = s.loc_open_name.clone()
+                s.loc_open_name = ""
+                s.loc_opening = false
+                s.heard_opened(name.clone(), text.clone(), mut cmds)
+            } else if path.ends_with("manifest.json") {
+                let _ = s.hear_sounds(text.clone(), "", false)
+            }
+        },
+        .Picked(picked) => {
+            if s.loc_opening && picked.len() > 0u64 {
+                let first = picked[0].clone()
+                s.loc_open_name = first.name.clone()
+                let _ = files.read_text(mut cmds, first.path.clone())
+            }
+        },
+        .Data { path, bytes } => s.local_data(path.clone(), bytes.clone(), mut cmds),
         .Failed(err) => {
             if s.local {
                 s.notice = err.words.clone()
+                s.loc_opening = false
+                s.loc_open_name = ""
+                s.loc_snd_from = ""
+                s.loc_snd_name = ""
+                s.loc_pack = []
+                s.loc_pack_done = []
+                s.loc_pack_text = ""
                 if s.loc_job == 3u8 { s.loc_job = 0u8; s.status = if s.total > 0.0 { "ready" } else { "failed" }; s.local_after_render(mut cmds) }
             }
         },
-        .Data { .. } | .Names { .. } | .Info(_) | .Picked(_) => (),
+        .Names { .. } | .Info(_) => (),
     }
 }
 

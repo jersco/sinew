@@ -77,6 +77,18 @@ function removeSlot(slot) {
   if (at >= 0) pool.workers.splice(at, 1)
   const i = pool.idle.indexOf(slot)
   if (i >= 0) pool.idle.splice(i, 1)
+  // Jobs pinned to this worker (a pack built file by file on one worker) fail rather than hang.
+  for (let q = pool.queue.length - 1; q >= 0; q--) {
+    if (pool.queue[q].slot === slot) {
+      const job = pool.queue.splice(q, 1)[0]
+      job.reject(new Error('A sound worker stopped while a pack was being built.'))
+    }
+  }
+}
+
+/** The first live worker, as a pin for `runJob` (one worker's building work stays together). */
+export function packWorker() {
+  return pool.workers.find((w) => !w.dead && w.up) || null
 }
 
 /** Fails the whole pool: every queued and running job is answered with the failure, and no worker is left. */
@@ -143,20 +155,28 @@ function replace(old, attempts) {
 }
 
 function pump() {
-  while (pool.queue.length && pool.idle.length) {
-    const slot = pool.idle.pop()
-    if (!slot || slot.dead) continue
-    const job = pool.queue.shift()
-    slot.job = job
-    slot.worker.postMessage({ id: job.id, op: job.op, ...job.args })
+  let progressed = true
+  while (progressed) {
+    progressed = false
+    for (const slot of [...pool.idle]) {
+      if (slot.dead || !pool.idle.includes(slot)) continue
+      const at = pool.queue.findIndex((j) => !j.slot || j.slot === slot)
+      if (at < 0) continue
+      const job = pool.queue.splice(at, 1)[0]
+      pool.idle.splice(pool.idle.indexOf(slot), 1)
+      slot.job = job
+      slot.worker.postMessage({ id: job.id, op: job.op, ...job.args })
+      progressed = true
+    }
   }
 }
 
-/** Runs one job on the pool. `args` are plain values (the score text is sent each time: it is small). */
-export function runJob(op, args) {
+/** Runs one job on the pool. `args` are plain values (the score text is sent each time: it is small).
+ *  `slot` (from `packWorker`) pins the job to one worker. */
+export function runJob(op, args, slot = null) {
   return new Promise((resolve, reject) => {
     if (!pool.workers.length) { reject(new Error('The sound workers are not running.')); return }
-    pool.queue.push({ id: pool.nextId++, op, args, resolve, reject })
+    pool.queue.push({ id: pool.nextId++, op, args, resolve, reject, slot })
     pump()
   })
 }

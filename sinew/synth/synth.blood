@@ -9,8 +9,9 @@ pub enum Call {
     /// set of numbers, written in `look.blood`.
     @native.Calls(silent: true)
     Look { palette: str }
-    /// Checks the score, renders every part whose content changed, and answers `Ready` with the piece's length.
-    Load { score: str }
+    /// Renders every part of the plan whose content changed (the app built the plan in Blood: keys, placements,
+    /// learned bodies), and answers `Ready` with the piece's length.
+    Load { plan: str }
     /// Starts playing at `from` seconds (0 starts at the beginning).
     @native.Calls(silent: true)
     Play { from: f64 }
@@ -20,25 +21,20 @@ pub enum Call {
     /// Moves to `at` seconds, playing on from there if it was playing.
     @native.Calls(silent: true)
     Seek { at: f64 }
-    /// Sets the level of one instrument, 0 to 1.
+    /// Sets one instrument's gain node to the decided gain (level, mute and solo already folded in by the app).
     @native.Calls(silent: true)
-    Level { instrument: i64, gain: f64 }
-    /// Mutes or unmutes one instrument.
-    @native.Calls(silent: true)
-    Mute { instrument: i64, on: bool }
-    /// Solos one instrument, or stops soloing it.
-    @native.Calls(silent: true)
-    Solo { instrument: i64, on: bool }
+    Gain { instrument: i64, gain: f64 }
     /// Loops one scene, or all of the piece when `scene` is -1.
     @native.Calls(silent: true)
     Loop { scene: i64 }
-    /// Plays one note on an instrument at once, with its three controls `a`, `b` and `c`.
+    /// Plays one note on an instrument at once, with its three controls `a`, `b` and `c`, for `seconds`.
     @native.Calls(silent: true)
-    Note { instrument: i64, midi: f64, velocity: f64, a: f64, b: f64, c: f64 }
-    /// A control of the instrument playing now was changed while the music plays: that one instrument's part of
-    /// this scene is rendered again with the control at `value` and cross-faded in where the old one is, no gap.
+    Note { instrument: i64, midi: f64, velocity: f64, seconds: f64, a: f64, b: f64, c: f64 }
+    /// A control changed while the music plays: `plan` (built in Blood) says how — re-render that one instrument's
+    /// part of this scene whole, loop it again, or render the rest of the scene in slices — and the cross-fade
+    /// times to use. The plugin only runs it and schedules it on its clock.
     @native.Calls(silent: true)
-    Control { instrument: i64, k: i64, value: f64 }
+    Control { plan: str }
     /// Exports `what`: "mix", "stems", "loop" or "loop_stems" (the last two for `scene`) as a download, and answers
     /// `Exported` with the file's name.
     Export { what: str, scene: i64 }
@@ -51,14 +47,18 @@ pub enum Call {
     /// Plays one sound of the manifest, at a variation of it chosen here; `dry` picks its dry version when it has one.
     @native.Calls(silent: true)
     PlaySound { name: str, dry: bool }
-    /// Saves one sound of the manifest as a WAV (`file` 0 is its base file, 1.. its variations; `dry`: its dry version);
+    /// Saves one manifest sound file as a WAV: `file` is the sound file to read, `wav` the name to save it under;
     /// answers `Exported`.
-    ExportSound { name: str, file: i64, dry: bool }
-    /// Saves every sound of the manifest as one uncompressed zip; answers `Exported`.
-    ExportSounds
-    /// Asks for a folder holding a Foundry pack (`manifest.json` and its WAV files) and remembers it for this browser;
-    /// answered with `Sounds` carrying the folder's manifest.
+    ExportSound { file: str, wav: str }
+    /// Saves every sound of the manifest as one uncompressed zip, following `plan` (built in Blood from the
+    /// manifest: which files, under which names, and the manifest text inside the zip); answers `Exported`.
+    ExportSounds { plan: str }
+    /// Asks for a folder holding a Foundry pack (`manifest.json` and its WAV files) ;
+    /// answered with `Sounds` carrying the folder's manifest, and kept once the app says `KeepPack`.
     ImportPack
+    /// Remembers the folder just read as this browser's pack, now that the app has found it good.
+    @native.Calls(silent: true)
+    KeepPack
     /// Forgets the imported pack and goes back to the sounds shipped with the build; answers `Sounds`.
     ForgetPack
     /// Picks a sound file (wav, mp3 or ogg); the browser decodes it and answers `Take`.
@@ -71,27 +71,21 @@ pub enum Call {
     MicStop
     /// Learns a body from the take between `start` and `end` seconds; answers `Learned` with plain words about it.
     CaptureLearn { start: f64, end: f64 }
-    /// Adds the learned sound to the score as a new part (its body and `change` JSON saved inside the score) with a
-    /// name and a colour; answers `Edited` with the whole new score text.
-    CaptureAdd { score: str, scene: i64, name: str, color: str, change: str }
-    /// Plays one note on a learned instrument at once (its note path), with its `change` JSON.
+    /// Plays one note on a learned instrument at once (its note path), with its `change` JSON; `midi` is already
+    /// the body note (the app transposed the key).
     @native.Calls(silent: true)
     CaptureNote { slot: i64, midi: f64, velocity: f64, seconds: f64, change: str }
-    /// A control of a learned instrument changed: the `change` JSON replaces the part's change, the part is rendered
-    /// again and swapped in while playing, and the score text carries the new change (answered with `CaptureSet`).
+    /// A learned part's change or home note changed in the score (written in Blood): `plan` is its plain render
+    /// job (body, notes, change, placement), rendered again and swapped in live while playing.
     @native.Calls(silent: true)
-    CaptureControl { slot: i64, change: str }
-    /// A learned instrument's note switch / home note changed: `home` (MIDI key that plays the recorded pitch) and
-    /// `has_note` are written beside its body in the score, and the part is rendered again and swapped in live
-    /// (answered with `CaptureSet`).
-    @native.Calls(silent: true)
-    CaptureHome { slot: i64, home: f64, has_note: bool }
+    CaptureRender { plan: str }
     /// Plays the cut of the recording being turned into an instrument (the sound as it was picked or recorded).
     @native.Calls(silent: true)
     CaptureHearCut { start: f64, end: f64 }
-    /// Plays the learned body rebuilt from the cut (neutral change, one note at its root), to compare with the cut.
+    /// Plays the learned body rebuilt from the cut (neutral change, one note at its root for `dur` seconds), to
+    /// compare with the cut. `body` is the learned body's JSON.
     @native.Calls(silent: true)
-    CaptureHearRebuilt { start: f64, end: f64 }
+    CaptureHearRebuilt { body: str, root: f64, dur: f64 }
 }
 
 /// What the synth tells the app.
@@ -111,8 +105,8 @@ pub enum Event {
     Opened { name: str, score: str }
     /// What could not be done.
     Failed(native.Error)
-    /// The sounds manifest, as JSON text.
-    Sounds { json: str }
+    /// The sounds manifest, as JSON text; `pack`: they come from an imported folder, named `source`.
+    Sounds { json: str, source: str, pack: bool }
     /// A sounds window was clicked in the browser: the `Sound` view handles its own pointer and says so.
     Played { name: str }
     /// A card was clicked in the browser: the `Stem` view handles its own pointer and says so; open this instrument.
@@ -134,10 +128,8 @@ pub enum Event {
     Take { name: str, seconds: f64 }
     /// The start and end cut chosen on the waveform, in seconds.
     WaveRange { start: f64, end: f64 }
-    /// capture_learn finished on the cut: plain words about what was found, and the sure value.
-    Learned { summary: str, sure: f64 }
-    /// A learned instrument's change was edited: the score text now carries it.
-    CaptureSet { score: str }
+    /// capture_learn finished on the cut: the body's JSON text and the sure value (the app words the summary).
+    Learned { summary: str, sure: f64, body: str }
 }
 
 /// What it can put in a screen, drawn on a canvas from the analysers at the screen's own rate.

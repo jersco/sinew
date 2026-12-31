@@ -1,0 +1,191 @@
+/// Learned instruments in the app: what the body JSON says in plain words, adding a learned part to the score
+/// (the engine writes the text, `engine.edit`), and writing its change and home note back into the score. The
+/// plugin only renders and plays; it decides nothing about the score any more.
+namespace sinew
+
+priv fn floor_div(a: i64, b: i64) -> i64 {
+    let q = a / b
+    if a % b != 0i64 && ((a < 0i64) != (b < 0i64)) { q - 1i64 } else { q }
+}
+
+///Rounds half up (JavaScript's Math.round) to a whole number.
+priv fn round_i64(x: f64) -> i64 { (x + 0.5).floor().to_i64() }
+
+/// "C4", "Eb3": the name of a MIDI note, in the synth's spellings (0 = C-1).
+pub fn learned_note_name(midi: f64) -> str {
+    let names: [str; 12] = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
+    let m = round_i64(midi)
+    let pc = ((m % 12i64) + 12i64) % 12i64
+    "${names[pc.to_u64()]}${floor_div(m, 12i64) - 1i64}"
+}
+
+/// Plain words about a learned body (its JSON text): several hits, or one struck or held sound, and the note it
+/// will play tuned to. Only a recording with several hits is spoken of as several sounds.
+pub fn learned_summary(body_text: str, sure: f64) -> str {
+    let _ = sure
+    let body = match try engine.edit.read(body_text.clone()) {
+        .Ok(v) => v
+        .Err(_) => engine.edit.object()
+    }
+    let kind = engine.edit.word(engine.edit.get(body, "kind"))
+    if kind == "" { kind = "struck" }
+    let root = engine.edit.number(engine.edit.get(body, "root"), 0.0)
+    let x = if root > 0.0 && root == root { learned_note_name(root) } else { "its own pitch".clone() }
+    let hits: i64 = match engine.edit.get(body, "hits") {
+        .Some(v) => {
+            if v.kind is .Num(n) {
+                let r = round_i64(n)
+                if r < 1i64 { 1 } else { r }
+            } else { 1 }
+        }
+        .None => 1
+    }
+    let pitch_clear: Option<bool> = match engine.edit.get(body, "pitch_sure") {
+        .Some(v) => {
+            if v.kind is .Bool(b) { .Some(b) } else if v.kind is .Num(n) { .Some(n >= 0.5) } else { .Some(false) }
+        }
+        .None => .None
+    }
+    if hits > 1i64 {
+        return "Several sounds at once ($hits hits found). It will play tuned to about $x."
+    }
+    if kind == "held" {
+        if pitch_clear == .Some(false) {
+            return "A held sound without a clear pitch. It will play tuned to about $x."
+        }
+        return "A held sound. It will play tuned to about $x."
+    }
+    if pitch_clear == .Some(true) {
+        return "A struck sound with a clear pitch. It will play tuned to about $x."
+    }
+    "A struck sound without a clear pitch. It will play tuned to about $x."
+}
+
+/// The body's root as the synth kept it: its learned pitch, 60 when it gives none.
+pub fn cap_body_root(body_text: str) -> f64 {
+    let body = match try engine.edit.read(body_text.clone()) {
+        .Ok(v) => v
+        .Err(_) => return 60.0
+    }
+    let root = engine.edit.number(engine.edit.get(body, "root"), 0.0)
+    if root == 0.0 { 60.0 } else { root }
+}
+
+/// The body note for a written key on a learned instrument, from what the score says of it: body note = key +
+/// (root as recorded - home key), the home key being the saved one or, in old scores, the root itself.
+pub fn cap_body_midi(c: CapInfo, midi: f64) -> f64 {
+    let root60 = if c.root == 0.0 { 60.0 } else { c.root }
+    let home_key = if c.home > 0.0 { c.home } else { root60 }
+    midi + (c.root - home_key)
+}
+
+/// Adds the learned sound (its body JSON text) to the score as a new part in `scene`: the home key is C4 when
+/// the body's pitch is unclear (so C4 plays it as recorded), else the rounded root; the note switch follows how
+/// clear the pitch is. `change_text` is clamped as Capture reads it. Answers the new score text, or the refusal.
+pub fn cap_add_text(score: str, scene: i64, name: str, color: str, body_text: str, change_text: str) -> Result<str, str> {
+    let body = match try engine.edit.read(body_text.clone()) {
+        .Ok(v) => v
+        .Err(_) => return .Err("The sound could not be learned.")
+    }
+    let root_body = engine.edit.number(engine.edit.get(body, "root"), 0.0)
+    let root60 = if root_body == 0.0 { 60.0 } else { root_body }
+    let sure: f64 = match engine.edit.get(body, "pitch_sure") {
+        .Some(v) => {
+            if v.kind is .Num(n) { n } else { 1.0 }
+        }
+        .None => 1.0
+    }
+    let home = if sure < 0.5 { 60.0 } else { std.num.clamp<f64>(round_i64(root60).to_f64(), 0.0, 127.0) }
+    let change_text = cap_change_clamped(change_text.clone())
+    let change = match try engine.edit.read(change_text.clone()) {
+        .Ok(v) => v
+        .Err(_) => engine.edit.object()
+    }
+    let clean = name.trim()
+    let clean = if clean == "" { "My sound".clone() } else { clean.clone() }
+    match try engine.edit.captured_add(score.clone(), scene, clean.clone(), color.clone(), body, home, sure >= 0.5, change) {
+        .Ok(t) => .Ok(t),
+        .Err(e) => .Err(e.message.clone())
+    }
+}
+
+/// The score text with a learned change or home written in is now the score in play (and the draft, when the
+/// editor is open), as the synth's CaptureSet answer once did from JavaScript.
+pub fn App.capture_wrote(mut s: App, text: str) {
+    s.score = text.clone()
+    s.meta = parse_meta(text.clone()) ?? s.meta
+    s.kept.score = text.clone()
+    if s.editor_open {
+        s.draft = text.clone()
+        s.kept.draft = text.clone()
+    }
+    s.dirty = true
+}
+
+/// Asks the plugin to render a learned part again from its plain job in `text` (or, on the Mac synth, to render
+/// the stripped score again: learned parts have no Mac rendering yet, their text edits still land).
+pub fn App.send_capture_render(mut s: App, text: str, slot: i64, mut cmds: ui.Cmds<Msg>) {
+    if s.local {
+        s.local_changed(mut cmds)
+        return
+    }
+    let plan = capture_render_plan(text.clone(), slot)
+    if plan != "" {
+        let _ = native.send(mut cmds, synth.Call.CaptureRender { plan })
+    }
+}
+
+/// A score file was chosen (in the browser, or read back on the Mac): it is checked like an applied draft.
+pub fn App.heard_opened(mut s: App, name: str, score: str, mut cmds: ui.Cmds<Msg>) {
+    s.opened_name = name.clone()
+    s.pending_notice = ""
+    s.pending_score = score.clone()
+    s.applying = true
+    s.resume_play = false
+    s.resume_panel = -1
+    s.resume_editor = false
+    s.resume_loop = -1
+    s.recording = false
+    s.editor_open = false
+    s.panel = -1
+    s.notice = "Opening $name…"
+    s.draft = s.pending_score.clone()
+    send_load(mut cmds, s.pending_score.clone())
+}
+
+
+/// A learned instrument's slider moved: its field of the change JSON (neutral fields omitted, known fields
+/// clamped) is written into the score here, and the plugin renders the part again from the plain job.
+pub fn App.learned_slider(mut s: App, k: u64, v: f32, mut cmds: ui.Cmds<Msg>) {
+    let json = cap_change_clamped(s.cap_move_slider(s.panel.to_u64(), k, v).clone())
+    let ordinal = (s.panel - COUNT.to_i64()).to_u64()
+    let change_j = match try engine.edit.read(json.clone()) { .Ok(v) => v, .Err(_) => engine.edit.object() }
+    match try engine.edit.captured_set_fields(s.score.clone(), ordinal, [("change", change_j)]) {
+        .Ok(text) => {
+            s.capture_wrote(text.clone())
+            s.send_capture_render(text.clone(), s.panel, mut cmds)
+        },
+        .Err(e) => { s.notice = e.message.clone() }
+    }
+}
+
+/// A learned instrument's home key and note switch, written beside its body in the score, rendered again live.
+pub fn App.capture_set_home(mut s: App, idx: u64, home: f64, has_note: bool, mut cmds: ui.Cmds<Msg>) {
+    match try engine.edit.captured_set_fields(s.score.clone(), idx, [("home", engine.edit.num(home)), ("has_note", engine.edit.boolean(has_note))]) {
+        .Ok(text) => {
+            s.capture_wrote(text.clone())
+            s.send_capture_render(text.clone(), s.panel, mut cmds)
+        },
+        .Err(e) => { s.notice = e.message.clone() }
+    }
+}
+
+/// One note on a learned instrument through Capture: the key transposed to the body note here, the change its
+/// sliders set (clamped), sounded at once.
+pub fn App.send_capture_note(mut s: App, slot: i64, midi: f64, velocity: f64, seconds: f64, mut cmds: ui.Cmds<Msg>) {
+    if s.local || slot < COUNT.to_i64() { return }
+    let idx = slot.to_u64() - COUNT
+    let body_midi = if idx < s.meta.caps.len() { cap_body_midi(s.meta.caps[idx].clone(), midi) } else { midi }
+    let json = cap_change_clamped(s.cap_change_of(slot.to_u64()).clone())
+    let _ = native.send(mut cmds, synth.Call.CaptureNote { slot, midi: body_midi, velocity, seconds, change: json })
+}

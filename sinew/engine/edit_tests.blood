@@ -30,6 +30,53 @@ test "an instrument the scene has not got gets a part with its controls held thr
     assert t.contains("\"vibrato\": [\n       [\n        0,\n        1\n       ],\n       [\n        8,\n        1\n       ]\n      ]")
 }
 
+test "compact writing is one line and without_captured drops learned parts" {
+    let j = engine.edit.read(SONG)?
+    assert engine.edit.compact(j.clone()) == "{\"title\":\"A\",\"scenes\":[{\"bars\":2,\"beats_per_bar\":4,\"parts\":[{\"instrument\":\"piano\",\"gain\":0.8,\"notes\":[[2,1,60,0.5],[0,1,64,0.5]]},{\"instrument\":\"captured\",\"body\":{\"root\":61.25,\"tiny\":1.25e-7,\"none\":[]},\"notes\":[]}]}]}"
+    let stripped = engine.edit.without_captured(SONG)
+    assert !stripped.contains("captured") && stripped.contains("\"piano\"")
+    assert engine.edit.without_captured("{\"title\":\"A\"}") == "{\"title\":\"A\"}"
+}
+
+test "a learned part is added with the next free id and its fields written" {
+    let body = engine.edit.read("{\"kind\":\"held\",\"root\":65.05}")?
+    let t = engine.edit.captured_add(SONG, 0, "My sound", "b87a4a", body, 65.0, true, engine.edit.object())?
+    let score = engine.edit.read(t)?
+    let parts = engine.edit.items(engine.edit.get(engine.edit.items(engine.edit.get(score, "scenes"))[0], "parts"))
+    assert parts.len() == 3u64
+    let part = parts[2]
+    assert engine.edit.word(engine.edit.get(part, "id")) == "cap_1"
+    assert engine.edit.word(engine.edit.get(part, "name")) == "My sound"
+    assert engine.edit.number(engine.edit.get(part, "home"), -1.0) == 65.0
+    assert engine.edit.number(engine.edit.get(part, "gain"), -1.0) == 0.85
+    let notes = engine.edit.items(engine.edit.get(part, "notes"))
+    assert notes.len() == 1u64 && engine.edit.numbers(notes[0]) == [0.0f64, 2.0, 65.0, 0.65]
+    // The score's own captured part has no id, so cap_1 is free; after adding, a change lands on the new part.
+    let t2 = engine.edit.captured_set_fields(t, 1, [("home", engine.edit.num(60.0))])?
+    assert t2.contains("\"home\": 60")
+}
+
+test "a live score holds one control flat and chunks slice the scene" {
+    let score = "{\"title\":\"L\",\"bpm\":120,\"seed\":7,\"scenes\":[{\"name\":\"S\",\"color\":\"8fa3c4\",\"bpm\":120,\"beats_per_bar\":4,\"bars\":4,\"parts\":[{\"instrument\":\"piano\",\"gain\":0.9,\"controls\":{\"felt\":[[0,0.2],[16,0.8]]},\"notes\":[[0,1,60,0.5],[8,1,64,0.6]]}]}]}"
+    let live = engine.edit.live_score(score, 0, "piano", "felt", 0.3)
+    assert live is .Some(_)
+    let text = live ?? ""
+    assert text.contains("\"felt\":[[0,0.3],[16,0.3]]")
+    assert engine.edit.live_score(score, 0, "flute", "air", 0.3) is .None
+    // At 120 bpm a beat is half a second: the 16-beat scene is 8 s, so from 0 there are 4 slices (last partial).
+    let chunks = engine.edit.live_chunks(score, 0, "piano", "felt", 0.3, 0.0, 8.0)
+    assert chunks.len() == 4u64
+    assert chunks[0].a == 0.0 && chunks[0].lb == 0.0 && chunks[0].skip == 0u64
+    assert chunks[1].lb == 1.0 && chunks[1].skip == 48000u64
+    assert chunks[3].b == 8.0
+    assert chunks[0].want == 96000u64 + 2880u64
+    // The second note (beat 8 = 4 s) rides in the slice that starts at 4 s, at its start.
+    assert chunks[2].text.contains("64")
+    assert !chunks[0].text.contains("64")
+    // The moved control is flat in every slice.
+    assert chunks[1].text.contains("\"felt\":[[0,0.3]")
+}
+
 test "a learned part is counted through the whole score" {
     let first = engine.instruments.COUNT.to_i64()
     let t = engine.edit.change(SONG, at(first), .Add([engine.edit.Played { beat: 1.0, beats: 1.0, midi: 60.0, velocity: 0.5 }]))?

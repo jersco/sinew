@@ -145,9 +145,12 @@ test "local 6: notes are written, and calls the Mac cannot do are refused before
     let steps = app.undo.len()
     assert p.tap(mut app, "Edit score")
     assert p.tap(mut app, "Save the score to a file")
-    assert app.notice == "Saving to a file is not in the Mac app yet"
+    assert app.notice == "Saving the score…"
     assert p.equals(p.asked("synth.save_score"), 0u64, "no save call")
+    assert p.equals(p.asked("files.write", "tiny.json"), 1u64, "the Mac app writes the score itself with the files plugin")
     assert app.undo.len() == steps
+    p.says(mut app, files.Event.Done("tiny.json"))
+    assert app.notice == "Saved tiny.json"
     // A note is written as anywhere else, for the engine does that itself.
     p.says(mut app, synth.fake.rolled("add", 0i64, 2.0, 0.25, 62i64, 0.8))
     assert sinew.roll_data(app.draft.clone(), 0u64, 0u64).contains("2.0,0.25,62,0.8")

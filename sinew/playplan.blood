@@ -1,0 +1,675 @@
+/// The plan for playing a score, decided here in Blood: the app holds the score text, and this reads it once
+/// (through the engine's own reader, `engine.read` on the score without its learned parts) and answers the synth
+/// plugin plain jobs and placements — which parts must render (by content key), where each buffer starts, what
+/// each learned part needs, and the export file names. The JavaScript side only runs the jobs and places the
+/// buffers; it reads no score itself. Keys are the old synth's key texts where the score is the same.
+namespace sinew
+
+/// Places in the audio graph, as the synth has always counted them (its table plus learned parts).
+pub const PLAN_MAXI: u64 = 64
+
+/// A file name made from words: "Night Watch" -> "night_watch", or `fallback` when nothing is left.
+pub fn slug(text: str, fallback: str) -> str {
+    let bytes: Vec<u8> = []
+    let at_sep = true
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let lower = if c >= 'A' && c <= 'Z' { c + 32u8 } else { c }
+        let word = (lower >= 'a' && lower <= 'z') || (lower >= '0' && lower <= '9')
+        if word {
+            if at_sep && bytes.len() > 0u64 { bytes.push('_') }
+            bytes.push(lower)
+            at_sep = false
+        } else {
+            at_sep = true
+        }
+    }
+    if bytes.len() == 0u64 { fallback.clone() } else { std.text.from_utf8(bytes.clone()) catch { _ => fallback.clone() } }
+}
+
+/// The score file name for `title`.
+pub fn slug_file(title: str) -> str { "${slug(title.clone(), "score")}.json" }
+
+/// How long a keyboard note sounds, by instrument (the synth's old table).
+pub fn note_seconds(inst: u64) -> f64 {
+    if inst == 4u64 || inst == 5u64 || inst == 11u64 { 3.6 } else if inst >= 8u64 && inst <= 10u64 { 2.2 } else { 3.0 }
+}
+
+priv fn error_plan(words: str) -> str {
+    let o = engine.edit.object()
+    engine.edit.put(mut o, "error", engine.edit.text(words.clone()))
+    engine.edit.compact(o)
+}
+
+priv fn tempo_obj(t: engine.Tempo) -> engine.json.JVal {
+    let pts: Vec<engine.json.JVal> = []
+    for p in t.points.clone() {
+        pts.push(engine.edit.list([engine.edit.num(p.beat.to_f64()), engine.edit.num(p.bpm.to_f64())]))
+    }
+    let o = engine.edit.object()
+    engine.edit.put(mut o, "bpm", engine.edit.num(t.bpm.to_f64()))
+    engine.edit.put(mut o, "pts", engine.edit.list(pts.clone()))
+    o
+}
+
+priv fn null_val() -> engine.json.JVal { engine.json.JVal { line: 0u32, col: 0u32, kind: .Null } }
+
+priv fn clamp01(x: f64) -> f64 { if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x } }
+
+/// The stem file name piece for one slot: its table id, or `captured_<name>` for a learned body.
+pub fn inst_slug(slot: u64, cap_name: str) -> str {
+    if slot < COUNT { inst_id(slot) } else { "captured_${slug(cap_name.clone(), "sound")}" }
+}
+
+/// One stem's file name inside its folder: "01_piano.wav".
+pub fn stem_basename(slot: u64, cap_name: str) -> str {
+    "${two(slot + 1u64)}_${inst_slug(slot, cap_name.clone())}.wav"
+}
+
+/// A scene loop's export names: the wav, its stems folder and stems zip, from the piece base and scene name.
+pub fn loop_wav_name(base: str, scene_name: str, scene_idx: u64) -> str {
+    "${base}_loop_${slug(scene_name.clone(), "scene_${scene_idx + 1u64}")}.wav"
+}
+
+pub fn loop_dir_name(base: str, scene_name: str, scene_idx: u64) -> str {
+    "${base}_loop_${slug(scene_name.clone(), "scene_${scene_idx + 1u64}")}_stems/"
+}
+
+/// The sign of (the f64 nearest `frames`/48000) - (frames/48000) exactly: +1, 0 or -1, by long division of the
+/// quotient's first 54 significant bits (guard bit and sticky remainder, round-to-nearest-even).
+priv fn fl_sign(frames: u64) -> i64 {
+    let int_part = frames / 48000u64
+    let rem = frames % 48000u64
+    let e: i64 = if int_part > 0u64 {
+        let t = int_part
+        let ee: i64 = 0
+        while t >= 2u64 { t /= 2u64; ee += 1i64 }
+        ee
+    } else {
+        let f = frames
+        let k: i64 = 0
+        while f < 48000u64 { f *= 2u64; k += 1i64 }
+        -k
+    }
+    let sig: u64 = 0
+    let taken: u64 = 0
+    let started = false
+    if e >= 0i64 {
+        let shift = e.to_u64()
+        loop {
+            let bit = (int_part >> shift) & 1u64
+            if bit == 1u64 { started = true }
+            if started && taken < 54u64 { sig = sig * 2u64 + bit; taken += 1u64 }
+            if shift == 0u64 { break }
+            shift -= 1u64
+        }
+    }
+    while taken < 54u64 && rem > 0u64 {
+        rem *= 2u64
+        let bit = rem / 48000u64
+        rem %= 48000u64
+        if bit == 1u64 { started = true }
+        if started { sig = sig * 2u64 + bit; taken += 1u64 }
+    }
+    while taken < 54u64 { sig *= 2u64; taken += 1u64 }
+    let sticky = rem > 0u64
+    let guard = sig & 1u64
+    let m53 = sig >> 1u64
+    if guard == 1u64 && (sticky || (m53 & 1u64) == 1u64) { 1 } else if guard == 0u64 && !sticky { 0 } else { -1 }
+}
+
+/// `frames`/48000 rounded to six decimals as JavaScript's toFixed(6) rounds the f64 quotient: the count of
+/// millionths. Ties (the fraction exactly half a millionth) follow the f64 quotient's side of the true value.
+priv fn loop_micro(frames: u64) -> u64 {
+    if frames == 0u64 { return 0 }
+    let num = frames * 125u64
+    let q = num / 6u64
+    let rem = num % 6u64
+    if rem != 3u64 {
+        if rem > 3u64 { q + 1u64 } else { q }
+    } else if fl_sign(frames) >= 0i64 {
+        q + 1u64
+    } else {
+        q
+    }
+}
+
+/// The loop points in words beside loop stems (the same forward loop every WAV carries in its smpl chunk),
+/// 1-space JSON as the synth wrote it, with a last line end.
+pub fn loop_text(scene_name: str, bpm: f64, bars: u64, bpb: f64, frames: u64) -> str {
+    let end_secs = loop_micro(frames).to_f64() / 1000000.0
+    let o = engine.edit.object()
+    engine.edit.put(mut o, "scene", engine.edit.text(scene_name.clone()))
+    engine.edit.put(mut o, "bpm", engine.edit.num(bpm))
+    engine.edit.put(mut o, "bars", engine.edit.num(bars.to_f64()))
+    engine.edit.put(mut o, "beats_per_bar", engine.edit.num(bpb))
+    engine.edit.put(mut o, "sample_rate", engine.edit.num(48000.0))
+    engine.edit.put(mut o, "frames", engine.edit.num(frames.to_f64()))
+    engine.edit.put(mut o, "loop_start_frames", engine.edit.num(0.0))
+    engine.edit.put(mut o, "loop_end_frames", engine.edit.num((if frames > 0u64 { frames - 1u64 } else { 0 }).to_f64()))
+    engine.edit.put(mut o, "loop_start_seconds", engine.edit.num(0.0))
+    engine.edit.put(mut o, "loop_end_seconds", engine.edit.num(end_secs))
+    engine.edit.put(mut o, "format", engine.edit.text("WAV 24-bit stereo, smpl chunk: forward loop, play once then loop forever"))
+    engine.edit.write(o)
+}
+
+/// What one learned part needs to render, found in a score text at its slot (plans and note transposition).
+pub struct CapAt {
+    pub ordinal: u64 = 0u64
+    pub slot: i64 = 0
+    pub scene: i64 = 0
+    pub start: f64 = 0.0
+    pub start_frame: u64 = 0u64
+    pub body: str = ""
+    pub notes: str = ""
+    pub change: str = ""
+    pub key: str = ""
+    pub root: f64 = 60.0
+    pub home_key: f64 = 60.0
+}
+
+priv fn cap_numbers(part: engine.json.JVal) -> (engine.json.JVal, engine.json.JVal, Vec<engine.json.JVal>, f64, f64) {
+    // (body, change, note items, root as the body gives it (0 when none), home key)
+    let body = match engine.edit.get(part, "body") {
+        .Some(b) => {
+            if b.kind is .Obj(_) { b } else { engine.edit.object() }
+        }
+        .None => engine.edit.object()
+    }
+    let change = match engine.edit.get(part, "change") {
+        .Some(c) => {
+            if c.kind is .Obj(_) { c } else { engine.edit.object() }
+        }
+        .None => engine.edit.object()
+    }
+    let notes = engine.edit.items(engine.edit.get(part, "notes"))
+    let root_body = engine.edit.number(engine.edit.get(body, "root"), 0.0)
+    let root60 = if root_body == 0.0 { 60.0 } else { root_body }
+    let home_raw = engine.edit.number(engine.edit.get(part, "home"), 0.0)
+    let home_key = if home_raw > 0.0 && home_raw == home_raw { home_raw } else { root60 }
+    (body, change, notes, root_body, home_key)
+}
+
+priv fn cap_notes_json(notes: Vec<engine.json.JVal>, tempo: engine.Tempo, root_body: f64, home_key: f64) -> engine.json.JVal {
+    let out: Vec<engine.json.JVal> = []
+    for n in notes.clone() {
+        let ns = engine.edit.numbers(n)
+        let b0 = if ns.len() > 0u64 { ns[0] } else { 0.0 }
+        let ln = if ns.len() > 1u64 { ns[1] } else { 0.0 }
+        let midi = if ns.len() > 2u64 { ns[2] } else { 0.0 }
+        let vel = if ns.len() > 3u64 { ns[3] } else { 0.0 }
+        let t0 = tempo.seconds_at(b0)
+        let t1 = tempo.seconds_at(b0 + ln)
+        out.push(engine.edit.list([
+            engine.edit.num(t0),
+            engine.edit.num(t1 - t0),
+            engine.edit.num(midi + (root_body - home_key)),
+            engine.edit.num(vel),
+        ]))
+    }
+    engine.edit.list(out.clone())
+}
+
+priv fn cap_key_of(tempo: engine.Tempo, body: engine.json.JVal, change: engine.json.JVal, notes: Vec<engine.json.JVal>, home_key: f64) -> str {
+    engine.edit.compact(engine.edit.list([
+        engine.edit.text("cap"),
+        tempo_obj(tempo),
+        body.clone(),
+        change.clone(),
+        engine.edit.list(notes.clone()),
+        engine.edit.num(home_key),
+    ]))
+}
+
+/// The learned part at `slot` in `text`, with its render texts worked out (notes at its scene's tempo, keys
+/// transposed to the body). Nothing when the slot is not a learned part of the score.
+pub fn cap_at(text: str, slot: i64) -> Option<CapAt> {
+    if slot < COUNT.to_i64() { return .None }
+    let want = (slot - COUNT.to_i64()).to_u64()
+    let j = match try engine.edit.read(text) {
+        .Ok(v) => v
+        .Err(_) => return .None
+    }
+    let stripped = engine.edit.without_captured(text.clone())
+    let typed = match try engine.read(std.bytes.of_str(stripped)) {
+        .Ok(v) => v
+        .Err(_) => return .None
+    }
+    let scenes = engine.edit.items(engine.edit.get(j, "scenes"))
+    let ordinal: u64 = 0
+    let frame_at: u64 = 0
+    for si in 0..scenes.len() {
+        if si >= typed.scenes.len() { break }
+        let st = typed.scenes[si].clone()
+        let frames = st.frames()
+        for part in engine.edit.items(engine.edit.get(scenes[si], "parts")) {
+            if engine.edit.word(engine.edit.get(part, "instrument")) == "captured" {
+                if ordinal == want {
+                    let (body, change, notes, root_body, home_key) = cap_numbers(part)
+                    let root60 = if root_body == 0.0 { 60.0 } else { root_body }
+                    return .Some(CapAt {
+                        ordinal: want,
+                        slot,
+                        scene: si.to_i64(),
+                        start: frame_at.to_f64() / 48000.0,
+                        start_frame: frame_at,
+                        body: engine.edit.compact(body.clone()),
+                        notes: engine.edit.compact(cap_notes_json(notes.clone(), st.tempo.clone(), root_body, home_key)),
+                        change: engine.edit.compact(change.clone()),
+                        key: cap_key_of(st.tempo.clone(), body.clone(), change.clone(), notes.clone(), home_key),
+                        root: root60,
+                        home_key,
+                    })
+                }
+                ordinal += 1u64
+            }
+        }
+        frame_at += frames
+    }
+    .None
+}
+
+/// The plain render job for one learned part (after the app has written its change or home into the score):
+/// slot, scene, placement and the body's texts. Empty when the slot is not there.
+pub fn capture_render_plan(text: str, slot: i64) -> str {
+    let cap = match cap_at(text.clone(), slot) {
+        .Some(c) => c
+        .None => return ""
+    }
+    let o = engine.edit.object()
+    engine.edit.put(mut o, "slot", engine.edit.num(slot.to_f64()))
+    engine.edit.put(mut o, "scene", engine.edit.num(cap.scene.to_f64()))
+    engine.edit.put(mut o, "start", engine.edit.num(cap.start))
+    engine.edit.put(mut o, "startFrame", engine.edit.num(cap.start_frame.to_f64()))
+    engine.edit.put(mut o, "body", engine.edit.text(cap.body.clone()))
+    engine.edit.put(mut o, "notes", engine.edit.text(cap.notes.clone()))
+    engine.edit.put(mut o, "change", engine.edit.text(cap.change.clone()))
+    engine.edit.put(mut o, "key", engine.edit.text(cap.key.clone()))
+    // Cross-fade times for swapping the part in live, as the synth always used them.
+    engine.edit.put(mut o, "fadeOut", engine.edit.num(0.035))
+    engine.edit.put(mut o, "stopAfter", engine.edit.num(0.055))
+    engine.edit.put(mut o, "startDelay", engine.edit.num(0.02))
+    engine.edit.put(mut o, "joinFade", engine.edit.num(0.025))
+    engine.edit.put(mut o, "fadeIn", engine.edit.num(0.006))
+    engine.edit.put(mut o, "gainEpsilon", engine.edit.num(1e-9))
+    engine.edit.put(mut o, "tailGuard", engine.edit.num(0.01))
+    engine.edit.put(mut o, "waitBefore", engine.edit.num(0.05))
+    engine.edit.put(mut o, "endGuard", engine.edit.num(0.005))
+    engine.edit.compact(o)
+}
+
+priv fn clamp_between(x: f64, lo: f64, hi: f64) -> f64 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+priv fn set_clamped(out: engine.json.JVal, key: str, lo: f64, hi: f64) -> engine.json.JVal {
+    match engine.edit.get(out.clone(), key.clone()) {
+        .Some(v) => {
+            if v.kind is .Num(x) {
+                let o2 = out.clone()
+                engine.edit.put(mut o2, key.clone(), engine.edit.num(clamp_between(x, lo, hi)))
+                return o2
+            }
+            out.clone()
+        }
+        .None => out.clone()
+    }
+}
+
+/// A change JSON clamped as Capture reads it: known numeric fields in their ranges (material -1 is "as
+/// recorded"), `vibrato_hz` only when positive, everything else kept as written. Compact text back.
+pub fn cap_change_clamped(text: str) -> str {
+    let j = match try engine.edit.read(text) {
+        .Ok(v) => v
+        .Err(_) => return "{}"
+    }
+    if !(j.kind is .Obj(_)) { return "{}" }
+    let out = engine.edit.object()
+    if j.kind is .Obj(members) {
+        for m in members.clone() {
+            engine.edit.put(mut out, m.key.clone(), m.value.clone())
+        }
+    }
+    let cur = out.clone()
+    cur = set_clamped(cur.clone(), "size", 0.02, 100.0)
+    cur = set_clamped(cur.clone(), "hardness", 0.0, 1.0)
+    cur = set_clamped(cur.clone(), "place", 0.0, 1.0)
+    cur = set_clamped(cur.clone(), "tension", -0.6, 0.8)
+    cur = set_clamped(cur.clone(), "drive", 0.0, 1.0)
+    cur = set_clamped(cur.clone(), "attack", 0.002, 2.0)
+    cur = set_clamped(cur.clone(), "release", 0.003, 3.0)
+    cur = set_clamped(cur.clone(), "vibrato", 0.0, 120.0)
+    match engine.edit.get(cur.clone(), "material") {
+        .Some(v) => {
+            if v.kind is .Num(x) {
+                let nv = if x >= 0.0 { clamp_between(x, 0.0, 1.0) } else { -1.0 }
+                engine.edit.put(mut cur, "material", engine.edit.num(nv))
+            }
+        }
+        .None => ()
+    }
+    match engine.edit.get(cur.clone(), "vibrato_hz") {
+        .Some(v) => {
+            let keep = if v.kind is .Num(x) { x > 0.0 && x == x } else { false }
+            if keep {
+                if v.kind is .Num(x) {
+                    engine.edit.put(mut cur, "vibrato_hz", engine.edit.num(clamp_between(x, 0.5, 12.0)))
+                }
+            } else {
+                // Rebuild without the field (the synth deleted an unusable vibrato_hz).
+                let kept = engine.edit.object()
+                if cur.kind is .Obj(members2) {
+                    for m in members2.clone() {
+                        if m.key != "vibrato_hz" { engine.edit.put(mut kept, m.key.clone(), m.value.clone()) }
+                    }
+                }
+                cur = kept.clone()
+            }
+        }
+        .None => ()
+    }
+    engine.edit.compact(cur)
+}
+
+/// The whole play plan for a score text as compact JSON, or `{"error": words}` when the score cannot be played
+/// (the engine's reader, on the score without learned parts, has the last word; too many learned parts is the
+/// plugin's old refusal, in its old words).
+pub fn play_plan(text: str) -> str {
+    let j = match try engine.edit.read(text) {
+        .Ok(v) => v
+        .Err(e) => return error_plan(e.message.clone())
+    }
+    let stripped = engine.edit.without_captured(text.clone())
+    let typed = match try engine.read(std.bytes.of_str(stripped.clone())) {
+        .Ok(v) => v
+        .Err(e) => return error_plan(e.message.clone())
+    }
+    let seed_raw = match engine.edit.get(j, "seed") { .Some(v) => v, .None => engine.edit.num(0.0) }
+    let room_raw = match engine.edit.get(j, "room") { .Some(v) => v, .None => null_val() }
+    let base = slug(typed.title.clone(), "sinew")
+    let scenes_j = engine.edit.items(engine.edit.get(j, "scenes"))
+    let scenes_out: Vec<engine.json.JVal> = []
+    let caps_out: Vec<engine.json.JVal> = []
+    let jobs_out: Vec<engine.json.JVal> = []
+    let placements_out: Vec<engine.json.JVal> = []
+    let seen_keys: Vec<str> = []
+    let cap_names: Vec<str> = []
+    let frame_at: u64 = 0
+    for si in 0..scenes_j.len() {
+        if si >= typed.scenes.len() { break }
+        let st = typed.scenes[si].clone()
+        let sj = scenes_j[si].clone()
+        let parts_j = engine.edit.items(engine.edit.get(sj, "parts"))
+        let frames = st.frames()
+        let start = frame_at.to_f64() / 48000.0
+        let dur = frames.to_f64() / 48000.0
+        // Stems for the cards: each instrument's first part in the scene, its controls at their first points.
+        let stems_out: Vec<engine.json.JVal> = []
+        for inst in 0..COUNT {
+            let on = false
+            let cvals: [f64; 3] = [0.5, 0.5, 0.5]
+            for part in parts_j.clone() {
+                let word = engine.edit.word(engine.edit.get(part, "instrument"))
+                if on { break }
+                if word == engine.instruments.name(inst) {
+                    on = true
+                    if engine.edit.get(part, "controls") is .Some(cv) {
+                        if cv.kind is .Obj(members) {
+                            for m in members.clone() {
+                                let slot = match engine.instruments.control_index(inst, m.key.clone()) {
+                                    .Some(k) => k,
+                                    .None => 999u64
+                                }
+                                if slot < 3u64 {
+                                    let line = engine.edit.items(.Some(m.value.clone()))
+                                    if line.len() > 0u64 {
+                                        let first = engine.edit.numbers(line[0].clone())
+                                        if first.len() > 1u64 && first[1] == first[1] {
+                                            cvals[slot] = clamp01(first[1])
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let so = engine.edit.object()
+            engine.edit.put(mut so, "on", engine.json.JVal { line: 0u32, col: 0u32, kind: .Bool(on) })
+            engine.edit.put(mut so, "c0", engine.edit.num(cvals[0]))
+            engine.edit.put(mut so, "c1", engine.edit.num(cvals[1]))
+            engine.edit.put(mut so, "c2", engine.edit.num(cvals[2]))
+            stems_out.push(so.clone())
+        }
+        // Placements and jobs: the first part of each instrument in the scene; learned parts in score order.
+        let seen_inst: Vec<u64> = []
+        let seen_slots: Vec<u64> = []
+        for part in parts_j.clone() {
+            let word = engine.edit.word(engine.edit.get(part, "instrument"))
+            if word == "captured" {
+                let ordinal = cap_names.len()
+                if ordinal >= (PLAN_MAXI - COUNT) {
+                    return error_plan("This score has too many captured parts: the audio graph has ${PLAN_MAXI} places and only ${PLAN_MAXI - COUNT} of them are left for captured parts.")
+                }
+                let slot = COUNT + ordinal
+                if seen_slots.contains(slot) { continue }
+                seen_slots.push(slot.clone())
+                let (body, change, notes, root_body, home_key) = cap_numbers(part.clone())
+                let root60 = if root_body == 0.0 { 60.0 } else { root_body }
+                let cap_name = engine.edit.word(engine.edit.get(part, "name"))
+                if cap_name == "" { cap_name = "Captured ${ordinal + 1u64}" }
+                let cap_id = engine.edit.word(engine.edit.get(part, "id"))
+                if cap_id == "" { cap_id = "cap$slot" }
+                let cap_color = engine.edit.word(engine.edit.get(part, "color"))
+                if cap_color == "" { cap_color = "b87a4a" }
+                cap_names.push(cap_name.clone())
+                let key = cap_key_of(st.tempo.clone(), body.clone(), change.clone(), notes.clone(), home_key)
+                let co = engine.edit.object()
+                engine.edit.put(mut co, "slot", engine.edit.num(slot.to_f64()))
+                engine.edit.put(mut co, "id", engine.edit.text(cap_id.clone()))
+                engine.edit.put(mut co, "name", engine.edit.text(cap_name.clone()))
+                engine.edit.put(mut co, "color", engine.edit.text(cap_color.clone()))
+                engine.edit.put(mut co, "scene", engine.edit.num(si.to_f64()))
+                engine.edit.put(mut co, "root", engine.edit.num(root60))
+                engine.edit.put(mut co, "homeKey", engine.edit.num(home_key))
+                engine.edit.put(mut co, "body", engine.edit.text(engine.edit.compact(body.clone())))
+                engine.edit.put(mut co, "notes", engine.edit.text(engine.edit.compact(cap_notes_json(notes.clone(), st.tempo.clone(), root_body, home_key))))
+                engine.edit.put(mut co, "change", engine.edit.text(engine.edit.compact(change.clone())))
+                engine.edit.put(mut co, "key", engine.edit.text(key.clone()))
+                caps_out.push(co.clone())
+                let po = engine.edit.object()
+                engine.edit.put(mut po, "key", engine.edit.text(key.clone()))
+                engine.edit.put(mut po, "scene", engine.edit.num(si.to_f64()))
+                engine.edit.put(mut po, "slot", engine.edit.num(slot.to_f64()))
+                engine.edit.put(mut po, "startFrame", engine.edit.num(frame_at.to_f64()))
+                engine.edit.put(mut po, "start", engine.edit.num(start))
+                placements_out.push(po.clone())
+                if !seen_keys.contains(key.clone()) {
+                    seen_keys.push(key.clone())
+                    let jo = engine.edit.object()
+                    engine.edit.put(mut jo, "key", engine.edit.text(key.clone()))
+                    engine.edit.put(mut jo, "scene", engine.edit.num(si.to_f64()))
+                    engine.edit.put(mut jo, "slot", engine.edit.num(slot.to_f64()))
+                    engine.edit.put(mut jo, "cap", engine.json.JVal { line: 0u32, col: 0u32, kind: .Bool(true) })
+                    jobs_out.push(jo.clone())
+                }
+                continue
+            }
+            let inst_opt = engine.instruments.index(word.clone())
+            let inst = match inst_opt {
+                .Some(i) => i,
+                .None => continue
+            }
+            if seen_inst.contains(inst) { continue }
+            seen_inst.push(inst.clone())
+            let tempo_o = tempo_obj(st.tempo.clone())
+            let key = engine.edit.compact(engine.edit.list([
+                seed_raw.clone(),
+                room_raw.clone(),
+                tempo_o,
+                engine.edit.num(st.beats_per_bar.to_f64()),
+                engine.edit.num(st.bars.to_f64()),
+                part.clone(),
+            ]))
+            let po = engine.edit.object()
+            engine.edit.put(mut po, "key", engine.edit.text(key.clone()))
+            engine.edit.put(mut po, "scene", engine.edit.num(si.to_f64()))
+            engine.edit.put(mut po, "slot", engine.edit.num(inst.to_f64()))
+            engine.edit.put(mut po, "startFrame", engine.edit.num(frame_at.to_f64()))
+            engine.edit.put(mut po, "start", engine.edit.num(start))
+            placements_out.push(po.clone())
+            if !seen_keys.contains(key.clone()) {
+                seen_keys.push(key.clone())
+                let jo = engine.edit.object()
+                engine.edit.put(mut jo, "key", engine.edit.text(key.clone()))
+                engine.edit.put(mut jo, "scene", engine.edit.num(si.to_f64()))
+                engine.edit.put(mut jo, "slot", engine.edit.num(inst.to_f64()))
+                engine.edit.put(mut jo, "cap", engine.json.JVal { line: 0u32, col: 0u32, kind: .Bool(false) })
+                jobs_out.push(jo.clone())
+            }
+        }
+        let sc = engine.edit.object()
+        engine.edit.put(mut sc, "name", engine.edit.text(st.name.clone()))
+        engine.edit.put(mut sc, "about", engine.edit.text(st.about.clone()))
+        engine.edit.put(mut sc, "color", engine.edit.text(st.color.clone()))
+        engine.edit.put(mut sc, "bpm", engine.edit.num(st.bpm.to_f64()))
+        engine.edit.put(mut sc, "bpb", engine.edit.num(st.beats_per_bar.to_f64()))
+        engine.edit.put(mut sc, "bars", engine.edit.num(st.bars.to_f64()))
+        engine.edit.put(mut sc, "start", engine.edit.num(start))
+        engine.edit.put(mut sc, "dur", engine.edit.num(dur))
+        engine.edit.put(mut sc, "frames", engine.edit.num(frames.to_f64()))
+        engine.edit.put(mut sc, "stems", engine.edit.list(stems_out.clone()))
+        scenes_out.push(sc.clone())
+        frame_at += frames
+    }
+    // Jobs in scene then slot order, as the synth ran them.
+    let jobs_sorted: Vec<engine.json.JVal> = []
+    for job in jobs_out.clone() {
+        let js = engine.edit.number(engine.edit.get(job, "scene"), 0.0)
+        let jl = engine.edit.number(engine.edit.get(job, "slot"), 0.0)
+        let at = jobs_sorted.len()
+        while at > 0u64 {
+            let prev = jobs_sorted[at - 1u64].clone()
+            let ps = engine.edit.number(engine.edit.get(prev, "scene"), 0.0)
+            let pl = engine.edit.number(engine.edit.get(prev, "slot"), 0.0)
+            if ps > js || (ps == js && pl > jl) { at -= 1u64 } else { break }
+        }
+        jobs_sorted.push(job.clone())
+        let k = jobs_sorted.len() - 1u64
+        while k > at { jobs_sorted[k] = jobs_sorted[k - 1u64].clone(); k -= 1u64 }
+        jobs_sorted[at] = job.clone()
+    }
+    // Export names: stems sorted by file name (as the synth sorted its zip entries), loops per scene.
+    let stem_slots: Vec<u64> = []
+    for p in placements_out.clone() {
+        let slot = engine.edit.number(engine.edit.get(p, "slot"), 0.0).to_u64()
+        if !stem_slots.contains(slot) { stem_slots.push(slot.clone()) }
+    }
+    let stem_files: Vec<(str, u64)> = []
+    for slot in stem_slots.clone() {
+        let cap_name = if slot >= COUNT && slot - COUNT < cap_names.len() { cap_names[slot - COUNT].clone() } else { "" }
+        stem_files.push(("${base}_stems/${stem_basename(slot, cap_name.clone())}", slot.clone()))
+    }
+    let stems_sorted: Vec<(str, u64)> = []
+    for f in stem_files.clone() {
+        let at = stems_sorted.len()
+        while at > 0u64 && stems_sorted[at - 1u64].0 > f.0 { at -= 1u64 }
+        stems_sorted.push(f.clone())
+        let k = stems_sorted.len() - 1u64
+        while k > at { stems_sorted[k] = stems_sorted[k - 1u64].clone(); k -= 1u64 }
+        stems_sorted[at] = f.clone()
+    }
+    let stems_json: Vec<engine.json.JVal> = []
+    for (file, slot) in stems_sorted.clone() {
+        let so = engine.edit.object()
+        engine.edit.put(mut so, "slot", engine.edit.num(slot.to_f64()))
+        engine.edit.put(mut so, "file", engine.edit.text(file.clone()))
+        stems_json.push(so.clone())
+    }
+    let loops_json: Vec<engine.json.JVal> = []
+    for si in 0..typed.scenes.len() {
+        let st = typed.scenes[si].clone()
+        let dir = loop_dir_name(base.clone(), st.name.clone(), si)
+        let lslots: Vec<u64> = []
+        for p in placements_out.clone() {
+            if engine.edit.number(engine.edit.get(p, "scene"), -1.0) == si.to_f64() {
+                let slot = engine.edit.number(engine.edit.get(p, "slot"), 0.0).to_u64()
+                if !lslots.contains(slot) { lslots.push(slot.clone()) }
+            }
+        }
+        let lfiles: Vec<(str, u64)> = []
+        for slot in lslots.clone() {
+            let cap_name = if slot >= COUNT && slot - COUNT < cap_names.len() { cap_names[slot - COUNT].clone() } else { "" }
+            lfiles.push(("${dir}${stem_basename(slot, cap_name.clone())}", slot.clone()))
+        }
+        let lsorted: Vec<(str, u64)> = []
+        for f in lfiles.clone() {
+            let at = lsorted.len()
+            while at > 0u64 && lsorted[at - 1u64].0 > f.0 { at -= 1u64 }
+            lsorted.push(f.clone())
+            let k = lsorted.len() - 1u64
+            while k > at { lsorted[k] = lsorted[k - 1u64].clone(); k -= 1u64 }
+            lsorted[at] = f.clone()
+        }
+        let lstems: Vec<engine.json.JVal> = []
+        for (file, slot) in lsorted.clone() {
+            let so = engine.edit.object()
+            engine.edit.put(mut so, "slot", engine.edit.num(slot.to_f64()))
+            engine.edit.put(mut so, "file", engine.edit.text(file.clone()))
+            lstems.push(so.clone())
+        }
+        let lo = engine.edit.object()
+        engine.edit.put(mut lo, "scene", engine.edit.num(si.to_f64()))
+        engine.edit.put(mut lo, "wav", engine.edit.text(loop_wav_name(base.clone(), st.name.clone(), si)))
+        engine.edit.put(mut lo, "zip", engine.edit.text("${base}_loop_${slug(st.name.clone(), "scene_${si + 1u64}")}_stems.zip"))
+        engine.edit.put(mut lo, "stems", engine.edit.list(lstems.clone()))
+        engine.edit.put(mut lo, "loopJsonName", engine.edit.text("${dir}loop.json"))
+        engine.edit.put(mut lo, "loopText", engine.edit.text(loop_text(st.name.clone(), st.bpm.to_f64(), st.bars, st.beats_per_bar.to_f64(), st.frames())))
+        loops_json.push(lo.clone())
+    }
+    let export_o = engine.edit.object()
+    engine.edit.put(mut export_o, "base", engine.edit.text(base.clone()))
+    engine.edit.put(mut export_o, "mix", engine.edit.text("${base}_mix.wav"))
+    engine.edit.put(mut export_o, "stemsZip", engine.edit.text("${base}_stems.zip"))
+    engine.edit.put(mut export_o, "stems", engine.edit.list(stems_json.clone()))
+    engine.edit.put(mut export_o, "loops", engine.edit.list(loops_json.clone()))
+    let plan = engine.edit.object()
+    // The synth's timing constants, as numbers for its clock work (Blood keeps the values, JS keeps the clock).
+    let timing = engine.edit.object()
+    engine.edit.put(mut timing, "addedDelay", engine.edit.num(0.02))
+    engine.edit.put(mut timing, "addedGuard", engine.edit.num(0.015))
+    engine.edit.put(mut timing, "endGuard", engine.edit.num(0.005))
+    engine.edit.put(mut timing, "mixRamp", engine.edit.num(0.05))
+    engine.edit.put(mut timing, "gainSmooth", engine.edit.num(0.012))
+    engine.edit.put(mut timing, "tickMs", engine.edit.num(100.0))
+    engine.edit.put(mut plan, "timing", timing.clone())
+    engine.edit.put(mut plan, "title", engine.edit.text(typed.title.clone()))
+    engine.edit.put(mut plan, "subtitle", engine.edit.text(typed.subtitle.clone()))
+    engine.edit.put(mut plan, "length", engine.edit.num(frame_at.to_f64() / 48000.0))
+    engine.edit.put(mut plan, "frames", engine.edit.num(frame_at.to_f64()))
+    engine.edit.put(mut plan, "engineScore", engine.edit.text(stripped.clone()))
+    engine.edit.put(mut plan, "scenes", engine.edit.list(scenes_out.clone()))
+    engine.edit.put(mut plan, "caps", engine.edit.list(caps_out.clone()))
+    engine.edit.put(mut plan, "jobs", engine.edit.list(jobs_sorted.clone()))
+    engine.edit.put(mut plan, "placements", engine.edit.list(placements_out.clone()))
+    engine.edit.put(mut plan, "export", export_o.clone())
+    engine.edit.compact(plan)
+}
+
+/// Asks the synth to play `text`: the plan is built here and sent as plain jobs and placements.
+pub fn send_load<Msg>(mut cmds: ui.Cmds<Msg>, text: str) {
+    let _ = native.send(mut cmds, synth.Call.Load { plan: play_plan(text.clone()) })
+}
+
+/// Saves the score in play as a file named after its title: a download in the browser, a Documents file on the
+/// Mac synth (the files plugin), answered with the file's name either way.
+pub fn App.write_score_file(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    let file = slug_file(s.meta.title.clone())
+    s.notice = "Saving the score…"
+    if s.local {
+        s.loc_save = file.clone()
+        let _ = files.write_text(mut cmds, file.clone(), s.score.clone())
+    } else {
+        let _ = native.send(mut cmds, synth.Call.SaveScore { text: s.score.clone(), name: file })
+    }
+}

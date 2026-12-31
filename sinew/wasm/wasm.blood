@@ -121,6 +121,144 @@ pub fn sinew_loop(score: [u8], scene: i32, instrument: i32, mut left: [f32], mut
     n.to_i32()
 }
 
+priv fn packed_ok(packed_l: [f32], packed_r: [f32], offsets: [u32], lengths: [u32]) -> bool {
+    if offsets.len() != lengths.len() { return false }
+    let sum: u64 = 0
+    for i in 0..lengths.len() { sum += lengths[i].to_u64() }
+    sum <= packed_l.len() && sum <= packed_r.len()
+}
+
+/// The one mix gain of packed placed parts summed to `total` frames: writes the gain (f64) to `gain_out[0]` and
+/// returns 0, or -1 on bad input. The summing and the peak are Blood's; the worker only packs the buffers.
+@export("sinew_sum_gain")
+pub fn sinew_sum_gain(packed_l: [f32], packed_r: [f32], offsets: [u32], lengths: [u32], total: u32, mut gain_out: [f64]) -> i32 {
+    if gain_out.len() < 1u64 || !packed_ok(packed_l, packed_r, offsets, lengths) { return -1 }
+    let mix = engine.mix_placed(packed_l, packed_r, offsets, lengths, total.to_u64())
+    let peak = engine.peak_of(mix.left.view_of(), mix.right.view_of())
+    gain_out[0] = engine.gain_of(peak)
+    if gain_out.len() > 1u64 { gain_out[1] = peak.to_f64() }
+    0
+}
+
+/// The raw mix of packed placed parts summed to `total` frames into `out_l`/`out_r` (no gain): the same sums
+/// `sinew_sum_gain` peaks, handed back whole. Returns 0, or -1 on bad input.
+@export("sinew_mix_samples")
+pub fn sinew_mix_samples(packed_l: [f32], packed_r: [f32], offsets: [u32], lengths: [u32], total: u32, mut out_l: [f32], mut out_r: [f32]) -> i32 {
+    if out_l.len() < total.to_u64() || out_r.len() < total.to_u64() || !packed_ok(packed_l, packed_r, offsets, lengths) { return -1 }
+    let mix = engine.mix_placed(packed_l, packed_r, offsets, lengths, total.to_u64())
+    for i in 0..total.to_u64() {
+        out_l[i] = mix.left[i]
+        out_r[i] = mix.right[i]
+    }
+    0
+}
+
+/// Folds stereo buffers onto their first `frames` frames in place (a tail wrapped into a loop). Returns `frames`.
+@export("sinew_fold_stereo")
+pub fn sinew_fold_stereo(mut left: [f32], mut right: [f32], frames: u32) -> i32 {
+    if left.len() != right.len() { return -1 }
+    engine.fold_slice(mut left, mut right, frames.to_u64())
+    frames.to_i32()
+}
+
+/// Scales stereo buffers in place by the f64 gain at `gain[0]`. Returns 0, or -1 on bad input.
+@export("sinew_scale_stereo")
+pub fn sinew_scale_stereo(mut left: [f32], mut right: [f32], gain: [f64]) -> i32 {
+    if left.len() != right.len() || gain.len() < 1u64 { return -1 }
+    engine.scale_slice(mut left, mut right, gain[0])
+    0
+}
+
+/// The scaled loop of `count` packed raw loops of `frames` frames: writes the gain to `gain_out[0]` and, into
+/// `out`, the scaled mix (left then right) followed by each scaled stem (left then right) in packed order.
+/// Returns 0, or -1 when `out` is too small.
+@export("sinew_loop_build")
+pub fn sinew_loop_build(packed_l: [f32], packed_r: [f32], frames: u32, count: u32, mut gain_out: [f64], mut out: [f32]) -> i32 {
+    let need: u64 = (count.to_u64() + 1u64) * frames.to_u64() * 2u64
+    if gain_out.len() < 1u64 || out.len() < need { return -1 }
+    if packed_l.len() < frames.to_u64() * count.to_u64() || packed_r.len() < frames.to_u64() * count.to_u64() { return -1 }
+    let (mix, stems, g) = engine.loop_build(packed_l, packed_r, frames.to_u64(), count.to_u64())
+    gain_out[0] = g
+    let at: u64 = 0
+    for i in 0..mix.left.len() { out[at] = mix.left[i]; at += 1u64 }
+    for i in 0..mix.right.len() { out[at] = mix.right[i]; at += 1u64 }
+    for st in stems {
+        for i in 0..st.left.len() { out[at] = st.left[i]; at += 1u64 }
+        for i in 0..st.right.len() { out[at] = st.right[i]; at += 1u64 }
+    }
+    0
+}
+
+priv fn wav_needed(total: u32, looped: i32) -> u64 {
+    total.to_u64() * 6u64 + 44u64 + (if looped != 0 { 68 } else { 0 })
+}
+
+/// A 24-bit WAV of packed placed parts summed to `total` frames at the f64 gain, with a loop chunk when `looped`
+/// is nonzero. Call with an `out` of length 0 to learn the size, then again with room to fill it. Returns the
+/// byte size, or -1 on bad input.
+@export("sinew_wav_mix")
+pub fn sinew_wav_mix(packed_l: [f32], packed_r: [f32], offsets: [u32], lengths: [u32], total: u32, gain: [f64], looped: i32, mut out: [u8]) -> i32 {
+    if gain.len() < 1u64 || !packed_ok(packed_l, packed_r, offsets, lengths) { return -1 }
+    let need = wav_needed(total, looped)
+    if need > 0x7fffffffu64 { return -1 }
+    if out.len() < need { return need.to_i32() }
+    let mix = engine.mix_placed(packed_l, packed_r, offsets, lengths, total.to_u64())
+    let bytes = engine.wav_gain(mix, gain[0], looped != 0)
+    for i in 0..bytes.len() { out[i] = bytes[i] }
+    bytes.len().to_i32()
+}
+
+/// A 24-bit WAV of `channels` decoded sounds packed back to back, `frames` each, at `rate` (the Foundry sounds'
+/// export encoding). Two-pass size like `sinew_wav_mix`.
+@export("sinew_wav_data")
+pub fn sinew_wav_data(packed: [f32], frames: u32, channels: u32, rate: u32, mut out: [u8]) -> i32 {
+    if channels < 1u32 || channels > 2u32 { return -1 }
+    if packed.len() < frames.to_u64() * channels.to_u64() { return -1 }
+    let need: u64 = 44u64 + frames.to_u64() * channels.to_u64() * 3u64
+    if need > 0x7fffffffu64 { return -1 }
+    if out.len() < need { return need.to_i32() }
+    let chans: Vec<Vec<f32>> = []
+    for c in 0..channels.to_u64() {
+        let chan: Vec<f32> = Vec.filled(frames.to_u64(), 0.0)
+        for i in 0..frames.to_u64() { chan[i] = packed[c * frames.to_u64() + i] }
+        chans.push(chan.clone())
+    }
+    let bytes = engine.wav_channels(chans.clone(), rate.to_u64())
+    for i in 0..bytes.len() { out[i] = bytes[i] }
+    bytes.len().to_i32()
+}
+
+/// A stored zip of the packed files in `table` (name offset/length, data offset/length per file) stamped with
+/// DOS `time`/`date`. Two-pass size like `sinew_wav_mix`; CRC-32 is Blood's.
+@export("sinew_zip")
+pub fn sinew_zip(packed: [u8], table: [u32], time: u32, date: u32, mut out: [u8]) -> i32 {
+    if table.len() % 4u64 != 0u64 { return -1 }
+    let need = engine.zip_needed_packed(table)
+    if need > 0x7fffffffu64 { return -1 }
+    if out.len() < need { return need.to_i32() }
+    let _ = engine.zip_write_packed(mut out, packed, table, time, date)
+    need.to_i32()
+}
+
+/// Downmixes `channels` packed sounds of `frames` into mono in `out`. Returns 0, or -1 on bad input.
+@export("sinew_mono")
+pub fn sinew_mono(packed: [f32], channels: u32, frames: u32, mut out: [f32]) -> i32 {
+    if channels < 1u32 || out.len() < frames.to_u64() || packed.len() < frames.to_u64() * channels.to_u64() { return -1 }
+    let mono = engine.mono_sum(packed, channels.to_u64(), frames.to_u64())
+    for i in 0..frames.to_u64() { out[i] = mono[i] }
+    0
+}
+
+/// Measures a take's waveform peaks into `out_peaks` (one per bin) and its peak into `peak_out[0]`.
+@export("sinew_take_peaks")
+pub fn sinew_take_peaks(samples: [f32], mut out_peaks: [f32], mut peak_out: [f32]) -> i32 {
+    if peak_out.len() < 1u64 { return -1 }
+    let (peaks, peak) = engine.take_peaks(samples, out_peaks.len())
+    for i in 0..peaks.len() { out_peaks[i] = peaks[i] }
+    peak_out[0] = peak
+    samples.len().to_i32()
+}
+
 /// One instrument's raw loop of a scene: rendered only for that instrument and folded to the
 /// scene's exact length, WITHOUT the shared loop gain. Call this for each instrument, sum the raw
 /// loops frame by frame, find the peak, and scale every raw loop and the sum by g = 0.89 / peak

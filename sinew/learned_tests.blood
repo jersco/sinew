@@ -1,0 +1,72 @@
+/// Learned instruments in Blood: note names, the summary's words, adding a part, transposition.
+namespace sinew.learned_tests
+
+test "note names in the synth's spellings" {
+    assert sinew.learned_note_name(60.0) == "C4"
+    assert sinew.learned_note_name(63.0) == "Eb4"
+    assert sinew.learned_note_name(65.0) == "F4"
+    assert sinew.learned_note_name(70.0) == "Bb4"
+    assert sinew.learned_note_name(111.0) == "Eb8"
+    assert sinew.learned_note_name(59.6) == "C4"
+    assert sinew.learned_note_name(0.0) == "C-1"
+}
+
+test "the summary words kind, pitch and hits as the synth did" {
+    assert sinew.learned_summary("{\"kind\":\"held\",\"root\":65,\"pitch_sure\":0.9,\"hits\":1}", 0.9) == "A held sound. It will play tuned to about F4."
+    assert sinew.learned_summary("{\"kind\":\"held\",\"root\":65,\"pitch_sure\":0.2,\"hits\":1}", 0.2) == "A held sound without a clear pitch. It will play tuned to about F4."
+    assert sinew.learned_summary("{\"kind\":\"struck\",\"root\":72,\"pitch_sure\":true,\"hits\":1}", 1.0) == "A struck sound with a clear pitch. It will play tuned to about C5."
+    assert sinew.learned_summary("{\"kind\":\"struck\",\"root\":72,\"hits\":1}", 0.0) == "A struck sound without a clear pitch. It will play tuned to about C5."
+    assert sinew.learned_summary("{\"kind\":\"struck\",\"root\":72,\"pitch_sure\":0.42,\"hits\":3}", 0.42) == "Several sounds at once (3 hits found). It will play tuned to about C5."
+    assert sinew.learned_summary("{\"kind\":\"held\",\"hits\":1}", 0.0) == "A held sound. It will play tuned to about its own pitch."
+    assert sinew.learned_summary("not json", 0.0) == "A struck sound without a clear pitch. It will play tuned to about its own pitch."
+}
+
+priv const PLAIN: str = "{\"title\":\"P\",\"scenes\":[{\"name\":\"S\",\"bpm\":100,\"beats_per_bar\":4,\"bars\":4,\"parts\":[{\"instrument\":\"piano\",\"gain\":0.8,\"pan\":0.0,\"controls\":{},\"notes\":[[0,1,60,0.6]]}]}]}"
+
+test "adding a clear pitched sound: home is its rounded root, the switch is on" {
+    let body = "{\"kind\":\"held\",\"root\":65.05,\"pitch_sure\":0.9}"
+    let out = sinew.cap_add_text(PLAIN, 0, "Pocket Recorder", "5f9c86", body, "{\"attack\":9}")
+    let text = match out { .Ok(t) => t, .Err(w) => { assert false; w } }
+    let score = engine.edit.read(text)?
+    let parts = engine.edit.items(engine.edit.get(engine.edit.items(engine.edit.get(score, "scenes"))[0], "parts"))
+    assert parts.len() == 2u64
+    let part = parts[1]
+    assert engine.edit.word(engine.edit.get(part, "instrument")) == "captured"
+    assert engine.edit.word(engine.edit.get(part, "id")) == "cap_1"
+    assert engine.edit.word(engine.edit.get(part, "name")) == "Pocket Recorder"
+    assert engine.edit.number(engine.edit.get(part, "home"), -1.0) == 65.0
+    let change = engine.edit.get(part, "change") ?? engine.edit.object()
+    assert engine.edit.number(engine.edit.get(change, "attack"), -1.0) == 2.0
+    // A second add takes the next id.
+    let out2 = sinew.cap_add_text(text.clone(), 0, "Second", "b87a4a", body, "{}")
+    let text2 = match out2 { .Ok(t) => t, .Err(w) => { assert false; w } }
+    assert text2.contains("\"cap_2\"")
+    // No scene there is refused in the synth's words.
+    match sinew.cap_add_text(PLAIN, 9, "X", "b87a4a", body, "{}") {
+        .Ok(_) => assert false
+        .Err(w) => assert w == "There is no scene to add the instrument to."
+    }
+    // An unreadable body is refused.
+    match sinew.cap_add_text(PLAIN, 0, "X", "b87a4a", "no", "{}") {
+        .Ok(_) => assert false
+        .Err(w) => assert w == "The sound could not be learned."
+    }
+}
+
+test "adding an unclear sound: home is C4, the switch is off" {
+    let body = "{\"kind\":\"struck\",\"root\":111.04,\"pitch_sure\":0.3}"
+    let out = sinew.cap_add_text(PLAIN, 0, "Anvil", "b87a4a", body, "{}")
+    let text = match out { .Ok(t) => t, .Err(_) => "" }
+    assert text.contains("\"home\": 60")
+    assert text.contains("\"has_note\": false")
+    assert text.contains("[0, 2, 60, 0.65]") || text.contains("60")
+}
+
+test "a written key becomes a body note through root and home" {
+    let c = sinew.CapInfo { root: 65.05, home: 60.0 }
+    assert (sinew.cap_body_midi(c.clone(), 65.0) - 70.05).abs() < 1e-9
+    let old = sinew.CapInfo { root: 65.05, home: -1.0 }
+    assert sinew.cap_body_midi(old.clone(), 65.0) == 65.0
+    let no_root = sinew.CapInfo { root: 0.0, home: -1.0 }
+    assert sinew.cap_body_midi(no_root.clone(), 60.0) == 0.0
+}

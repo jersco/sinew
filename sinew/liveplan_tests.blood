@@ -1,0 +1,53 @@
+/// Live plans: a moved control re-rendered whole, looped, or in slices, with the synth's cross-fade times.
+namespace sinew.liveplan_tests
+
+priv const SONG: str = "{\"title\":\"L\",\"seed\":3,\"scenes\":[{\"name\":\"S\",\"color\":\"8fa3c4\",\"bpm\":120,\"beats_per_bar\":4,\"bars\":1,\"parts\":[{\"instrument\":\"piano\",\"gain\":0.8,\"controls\":{\"felt\":[[0,0.5],[4,0.5]],\"pedal\":[[0,0.35],[4,0.35]]},\"notes\":[[0,1,60,0.6]]}]}]}"
+
+test "a control change while not playing that scene plans a background render" {
+    // One scene of 4 beats at 120 bpm = 2 seconds; not playing: the whole part renders in the background.
+    let plan = engine.edit.read(sinew.control_plan(SONG, 0, 0, 0, 0.3, 0.0, false, false))?
+    assert engine.edit.word(engine.edit.get(plan, "mode")) == "background"
+    assert engine.edit.number(engine.edit.get(plan, "startFrame"), -1.0) == 0.0
+    assert engine.edit.word(engine.edit.get(plan, "score")).contains("\"felt\":[[0,0.3],[4,0.3]]")
+    assert engine.edit.number(engine.edit.get(plan, "fadeOut"), -1.0) == 0.035
+    assert engine.edit.number(engine.edit.get(plan, "stopAfter"), -1.0) == 0.055
+}
+
+test "a control change while its scene loops plans that instrument's loop again" {
+    let plan = engine.edit.read(sinew.control_plan(SONG, 0, 0, 1, 0.9, 0.5, true, true))?
+    assert engine.edit.word(engine.edit.get(plan, "mode")) == "loop"
+    assert engine.edit.number(engine.edit.get(plan, "frames"), -1.0) == 96000.0
+    assert engine.edit.word(engine.edit.get(plan, "score")).contains("\"pedal\":[[0,0.9],[4,0.9]]")
+}
+
+test "a control change while playing plans slices with lookback" {
+    // Playhead at 1.0 s of the 2 s scene: one slice from 1 s to the end, a second of lookback before it.
+    let plan = engine.edit.read(sinew.control_plan(SONG, 0, 0, 0, 0.3, 1.0, false, true))?
+    assert engine.edit.word(engine.edit.get(plan, "mode")) == "chunks"
+    let chunks = engine.edit.items(engine.edit.get(plan, "chunks"))
+    assert chunks.len() == 1u64
+    assert engine.edit.number(engine.edit.get(chunks[0], "a"), -1.0) == 1.0
+    assert engine.edit.number(engine.edit.get(chunks[0], "b"), -1.0) == 2.0
+    assert engine.edit.number(engine.edit.get(chunks[0], "lb"), -1.0) == 1.0
+    assert engine.edit.number(engine.edit.get(chunks[0], "skip"), -1.0) == 48000.0
+    assert engine.edit.number(engine.edit.get(chunks[0], "want"), -1.0) == 48000.0 + 2880.0
+    assert engine.edit.word(engine.edit.get(chunks[0], "text")).contains("\"felt\":[[0,0.3]")
+    assert engine.edit.number(engine.edit.get(plan, "overlap"), -1.0) == 0.04
+    assert engine.edit.number(engine.edit.get(plan, "chunkDelay"), -1.0) == 0.035
+}
+
+test "no plan for a control the instrument has not got, or a scene that is not there" {
+    assert sinew.control_plan(SONG, 0, 0, 5, 0.3, 0.0, false, false) == ""
+    assert sinew.control_plan(SONG, 9, 0, 0, 0.3, 0.0, false, false) == ""
+    assert sinew.control_plan(SONG, 0, 99, 0, 0.3, 0.0, false, false) == ""
+    assert sinew.control_plan("{ broken", 0, 0, 0, 0.3, 0.0, false, false) == ""
+}
+
+test "decided gains fold level, mute and solo in Blood" {
+    let levels: Vec<f32> = [0.5, 1.0, 0.25]
+    assert sinew.audible_with(levels.clone(), 0, 0, 3, 0) == 0.5
+    assert sinew.audible_with(levels.clone(), 1, 0, 3, 0) == 0.0
+    assert sinew.audible_with(levels.clone(), 0, 4, 3, 0) == 0.0
+    assert sinew.audible_with(levels.clone(), 0, 4, 3, 2) == 0.25
+    assert sinew.audible_with(levels.clone(), 0, 0, 3, 9) == 1.0
+}

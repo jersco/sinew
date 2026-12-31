@@ -43,6 +43,8 @@ pub struct SoundsManifest {
     pub version: u64 = 1u64
     /// The folder or pack these sounds came from (an imported pack says so; the shipped sounds leave it empty).
     pub source: str = ""
+    /// A pack's own name, used when it was dropped without its folder.
+    pub title: str = ""
     pub sets: Vec<SoundSetInfo> = []
     pub sounds: Vec<SoundEntry> = []
 }
@@ -88,23 +90,185 @@ pub fn fmt_1(x: f64) -> str {
     "$sign${t / 10u64}.${t % 10u64}"
 }
 
-/// Reads the manifest the synth fetched.
-pub fn App.hear_sounds(mut s: App, json: str) {
-    let m = std.json.decode<SoundsManifest>(json) catch { _ => SoundsManifest {} }
+/// Why a manifest text cannot be the wall's sounds, in the pack's old words; nothing when it can. `pack` says the
+/// text came from an imported folder (the words name its manifest.json).
+pub fn pack_check(json: str, pack: bool) -> Option<str> {
+    let v = match try engine.json.parse(std.bytes.of_str(json.clone())) {
+        .Ok(v) => v
+        .Err(e) => {
+            return .Some(if pack { "The pack's manifest.json is not JSON: ${e.show()}" } else { "The sounds manifest could not be read." })
+        }
+    }
+    match engine.edit.get(v, "sounds") {
+        .Some(sv) => {
+            if sv.kind is .Arr(_) { .None } else { .Some(if pack { "The pack's manifest.json has no sounds list." } else { "The sounds manifest could not be read." }) }
+        }
+        .None => .Some(if pack { "The pack's manifest.json has no sounds list." } else { "The sounds manifest could not be read." })
+    }
+}
+
+/// Takes the manifest the synth fetched, keeping its text for the export rewrite, and says whether it can be used.
+/// `pack`: it came from an imported folder, named `source` ("" when its files were dropped without one).
+pub fn App.hear_sounds(mut s: App, json: str, source: str, pack: bool) -> bool {
     s.sounds_loaded = true
+    if pack_check(json.clone(), pack) is .Some(words) {
+        // A folder that is no pack changes nothing: the sounds in use stay.
+        if pack && s.sounds.len() > 0u64 { s.notice = words.clone(); return false }
+        s.sounds_error = words.clone()
+        if pack { s.notice = words.clone() }
+        s.sounds = []
+        s.sound_sets = []
+        s.sounds_source = ""
+        return false
+    }
+    s.sounds_json = json.clone()
+    let m = std.json.decode<SoundsManifest>(json) catch { _ => SoundsManifest {} }
     if m.sets.len() == 0u64 && m.sounds.len() == 0u64 {
         s.sounds_error = "The sounds manifest could not be read."
         s.sounds = []
         s.sound_sets = []
         s.sounds_source = ""
-        return
+        return false
     }
     s.sounds = m.sounds
     s.sound_sets = m.sets
-    s.sounds_source = m.source.clone()
+    s.sounds_source = if !pack { m.source.clone() } else if source != "" { source.clone() } else if m.title != "" { m.title.clone() } else { "imported pack" }
     s.dry_on = []
     s.sounds_error = ""
     if s.sounds_source != "" { s.notice = "Imported pack · ${s.sounds_source}" }
+    true
+}
+
+/// The order the sets export in (the synth's SOUND_SETS); an unknown set sorts first, as an index of -1 did.
+fn export_set_order(set: str) -> i64 {
+    if set == "fight" { 0 } else if set == "magic" { 1 } else if set == "creatures" { 2 } else if set == "building" { 3 } else if set == "city" { 4 } else if set == "nature" { 5 } else if set == "music" { 6 } else { -1 }
+}
+
+/// A sound file name with its extension replaced by .wav (appended when it has none), as the synth's toWav did.
+pub fn wav_basename(f: str) -> str {
+    let stem = wav_stem(f.clone())
+    if stem == f { "$f.wav" } else { "$stem.wav" }
+}
+
+/// A sound file name without its trailing extension (alphanumeric after the last dot), else itself.
+pub fn wav_stem(f: str) -> str {
+    if f.is_empty() { return f.clone() }
+    let dot: i64 = -1
+    for i in 0..f.len() {
+        if f.byte(i) == '.' { dot = i.to_i64() }
+    }
+    if dot <= 0i64 { return f.clone() }
+    let at = dot.to_u64()
+    if at + 1u64 >= f.len() { return f.clone() }
+    for i in at + 1u64..f.len() {
+        let c = f.byte(i)
+        let alnum = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+        if !alnum { return f.clone() }
+    }
+    f[0..at].clone()
+}
+
+/// One file of the sounds export: `from` is the manifest's file, `to` where it lands in the zip.
+pub struct SoundFile {
+    pub from: str = ""
+    pub to: str = ""
+}
+
+/// The manifest text inside the sounds zip: the manifest as read, its files renamed to WAVs, its source set when
+/// a pack was imported. Empty when the manifest text is not there to rewrite.
+pub fn rewrite_manifest_text(json: str, source: str) -> str {
+    if json.is_empty() { return "" }
+    let j = match try engine.edit.read(json.clone()) {
+        .Ok(v) => v
+        .Err(_) => return ""
+    }
+    let sounds = engine.edit.items(engine.edit.get(j, "sounds"))
+    let out_sounds: Vec<engine.json.JVal> = []
+    for entry in sounds.clone() {
+        let e = entry.clone()
+        for key in ["files", "dry"] {
+            if engine.edit.get(e, key) is .Some(list_v) {
+                let items = engine.edit.items(.Some(list_v))
+                let mapped: Vec<engine.json.JVal> = []
+                for it in items.clone() {
+                    if it.kind is .Str(s) {
+                        mapped.push(engine.edit.text(wav_basename(s.clone())))
+                    } else {
+                        mapped.push(it.clone())
+                    }
+                }
+                engine.edit.put(mut e, key.clone(), engine.edit.list(mapped.clone()))
+            }
+        }
+        out_sounds.push(e.clone())
+    }
+    let whole = j.clone()
+    engine.edit.put(mut whole, "sounds", engine.edit.list(out_sounds.clone()))
+    if source != "" {
+        engine.edit.put(mut whole, "source", engine.edit.text(source.clone()))
+    }
+    engine.edit.write(whole)
+}
+
+/// The sounds export as plain data: every sound's files (base, variations, dry) in the synth's order — set
+/// order, then name — under `<set>/<file>.wav`, and the manifest text to zip beside them.
+pub fn App.sounds_export_plan(s: App) -> (Vec<SoundFile>, str) {
+    let order: Vec<u64> = []
+    for i in 0..s.sounds.len() {
+        let at = order.len()
+        while at > 0u64 {
+            let prev = s.sounds[order[at - 1u64]].clone()
+            let cur = s.sounds[i].clone()
+            let po = export_set_order(prev.set.clone())
+            let co = export_set_order(cur.set.clone())
+            if po > co || (po == co && prev.name > cur.name) { at -= 1u64 } else { break }
+        }
+        order.push(i.clone())
+        let k = order.len() - 1u64
+        while k > at { order[k] = order[k - 1u64].clone(); k -= 1u64 }
+        order[at] = i.clone()
+    }
+    let files: Vec<SoundFile> = []
+    for idx in order.clone() {
+        let e = s.sounds[idx].clone()
+        let all: Vec<str> = []
+        for f in e.files.clone() { all.push(f.clone()) }
+        for f in e.dry.clone() { all.push(f.clone()) }
+        for f in all.clone() {
+            files.push(SoundFile { from: f.clone(), to: "${e.set}/${wav_basename(f.clone())}" })
+        }
+    }
+    (files, rewrite_manifest_text(s.sounds_json.clone(), s.sounds_source.clone()))
+}
+
+/// The one sound file an export saves and the WAV name it lands under: its dry version when asked and it has
+/// one, else its base file (or `<name>.ogg` when the manifest lists none).
+pub fn sound_export_names(e: SoundEntry, dry: bool) -> (str, str) {
+    let files: Vec<str> = []
+    if dry && e.dry.len() > 0u64 {
+        for f in e.dry.clone() { files.push(f.clone()) }
+    } else if e.files.len() > 0u64 {
+        for f in e.files.clone() { files.push(f.clone()) }
+    } else {
+        files.push("${e.name}.ogg")
+    }
+    let f = files[0].clone()
+    (f.clone(), wav_basename(f.clone()))
+}
+
+/// The sounds export plan as compact JSON for the plugin: files to fetch and decode, and the manifest text.
+pub fn sounds_plan_json(files: Vec<SoundFile>, manifest: str) -> str {
+    let rows: Vec<engine.json.JVal> = []
+    for f in files.clone() {
+        let o = engine.edit.object()
+        engine.edit.put(mut o, "from", engine.edit.text(f.from.clone()))
+        engine.edit.put(mut o, "to", engine.edit.text(f.to.clone()))
+        rows.push(o.clone())
+    }
+    let plan = engine.edit.object()
+    engine.edit.put(mut plan, "files", engine.edit.list(rows.clone()))
+    engine.edit.put(mut plan, "manifest", engine.edit.text(manifest.clone()))
+    engine.edit.compact(plan)
 }
 
 /// The indices in `s.sounds` of the sounds in set `set_id`, in manifest order.

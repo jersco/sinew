@@ -21,7 +21,7 @@ pub fn exported(name: str = "night_watch_mix.wav") -> synth.Event { .Exported { 
 pub fn opened(name: str = "village.json", score: str = "") -> synth.Event { .Opened { name: name.clone(), score: score.clone() } }
 
 /// The sounds manifest.
-pub fn sounds(json: str = "{\"sets\":[],\"sounds\":[]}") -> synth.Event { .Sounds { json: json.clone() } }
+pub fn sounds(json: str = "{\"sets\":[],\"sounds\":[]}", source: str = "", pack: bool = false) -> synth.Event { .Sounds { json: json.clone(), source: source.clone(), pack } }
 
 /// A sounds window was clicked in the browser.
 pub fn played(name: str = "sword_clash") -> synth.Event { .Played { name: name.clone() } }
@@ -59,10 +59,7 @@ pub fn take(name: str = "recorder-1-original.wav", seconds: f64 = 1.5) -> synth.
 pub fn wave_range(start: f64 = 0.0, end: f64 = 1.5) -> synth.Event { .WaveRange { start, end } }
 
 /// capture_learn finished.
-pub fn learned(summary: str = "a held sound, about F4, quite sure", sure: f64 = 0.8) -> synth.Event { .Learned { summary: summary.clone(), sure } }
-
-/// A learned instrument's change was edited.
-pub fn capture_set(score: str = "") -> synth.Event { .CaptureSet { score: score.clone() } }
+pub fn learned(summary: str = "a held sound, about F4, quite sure", sure: f64 = 0.8, body: str = "{}") -> synth.Event { .Learned { summary: summary.clone(), sure, body: body.clone() } }
 
 /// The engine refused the score, with words for people.
 pub fn failed(words: str = "The score could not be read.") -> synth.Event {

@@ -3,7 +3,7 @@
 namespace sinew
 
 /// A change that could not be made is no step of undo, and nothing about it is left pending.
-fn App.edit_refused(mut s: App, words: str) {
+pub fn App.edit_refused(mut s: App, words: str) {
     s.add_pending = false
     s.pending_cap_panel = false
     s.pending_notice = ""

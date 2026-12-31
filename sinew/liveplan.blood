@@ -1,0 +1,122 @@
+/// Live decisions, in Blood: the gain each instrument's node gets (level, mute and solo folded in) and how a
+/// control moved while the music plays is re-rendered (whole part, loop again, or the rest of the scene in
+/// slices, with the cross-fade times). The plugin runs the plan on its audio clock; it decides none of this.
+namespace sinew
+
+/// How many instruments can sound now: the table's, plus one for each instrument learned from a sound.
+pub fn App.slot_count(s: App) -> u64 { COUNT + s.meta.caps.len() }
+
+pub fn audible_with(levels: Vec<f32>, muted: u64, soloed: u64, slots: u64, i: u64) -> f64 {
+    let soloing = false
+    for k in 0..slots {
+        if bit_on(soloed, k) { soloing = true }
+    }
+    let audible = !bit_on(muted, i) && (!soloing || bit_on(soloed, i))
+    if !audible { return 0.0 }
+    let lvl = if i < levels.len() { levels[i].to_f64() } else { 1.0 }
+    if lvl < 0.0 { 0.0 } else if lvl > 1.0 { 1.0 } else { lvl }
+}
+
+/// The decided gain of instrument `i` now: its level, silent when muted or when something else is soloed.
+pub fn App.audible_gain(s: App, i: u64) -> f64 {
+    audible_with(s.levels.clone(), s.muted, s.soloed, s.slot_count(), i)
+}
+
+/// Sends one instrument's decided gain to the plugin (kept there for when its audio graph is made).
+pub fn App.send_gain(mut s: App, i: u64, mut cmds: ui.Cmds<Msg>) {
+    if s.local || i >= PLAN_MAXI { return }
+    let g = s.audible_gain(i)
+    let _ = native.send(mut cmds, synth.Call.Gain { instrument: i.to_i64(), gain: g })
+}
+
+/// Sends every instrument's decided gain (a mute or solo can move them all).
+pub fn App.send_all_gains(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    if s.local { return }
+    for i in 0..s.slot_count() {
+        s.send_gain(i, mut cmds)
+    }
+}
+
+priv fn plan_num(mut o: engine.json.JVal, key: str, v: f64) {
+    engine.edit.put(mut o, key.clone(), engine.edit.num(v))
+}
+
+/// The live re-render plan for one control moved while the music plays, as compact JSON (empty when there is
+/// nothing to re-render): the mode (loop, chunks or background), the score or slice scores to render, and the
+/// cross-fade times. `rel` is the playhead's place in the scene in seconds, as the app knows it.
+pub fn control_plan(score: str, scene: u64, inst: u64, k: u64, value: f64, rel: f64, looping: bool, playing: bool) -> str {
+    if inst >= COUNT || k >= engine.instruments.control_count(inst) { return "" }
+    let stripped = engine.edit.without_captured(score.clone())
+    let typed = match try engine.read(std.bytes.of_str(stripped)) {
+        .Ok(v) => v
+        .Err(_) => return ""
+    }
+    if scene >= typed.scenes.len() { return "" }
+    let st = typed.scenes[scene].clone()
+    let frames = st.frames()
+    let dur = frames.to_f64() / 48000.0
+    let start_frame = typed.scene_start(scene)
+    let name = engine.instruments.control_name(inst, k)
+    let inst_name = engine.instruments.name(inst)
+    let value = if value < 0.0 { 0.0 } else if value > 1.0 { 1.0 } else { value }
+    let modified = match engine.edit.live_score(score.clone(), scene, inst_name.clone(), name.clone(), value) {
+        .Some(t) => t
+        .None => return ""
+    }
+    let plan = engine.edit.object()
+    // Cross-fade times, as the synth always used them: the old sound fades over 35 ms and stops at 55 ms, a new
+    // one rises over 6 ms (25 ms joining a learned part), slices overlap for 40 ms.
+    plan_num(mut plan, "fadeOut", 0.035)
+    plan_num(mut plan, "stopAfter", 0.055)
+    plan_num(mut plan, "startDelay", 0.02)
+    plan_num(mut plan, "chunkDelay", 0.035)
+    plan_num(mut plan, "overlap", 0.04)
+    plan_num(mut plan, "fadeIn", 0.006)
+    plan_num(mut plan, "gainEpsilon", 1e-9)
+    engine.edit.put(mut plan, "instrument", engine.edit.num(inst.to_f64()))
+    engine.edit.put(mut plan, "scene", engine.edit.num(scene.to_f64()))
+    if looping {
+        engine.edit.put(mut plan, "mode", engine.edit.text("loop"))
+        engine.edit.put(mut plan, "score", engine.edit.text(modified.clone()))
+        plan_num(mut plan, "frames", frames.to_f64())
+        return engine.edit.compact(plan)
+    }
+    let normal_play = playing && rel >= -0.02 && rel < dur - 0.02
+    if !normal_play {
+        engine.edit.put(mut plan, "mode", engine.edit.text("background"))
+        engine.edit.put(mut plan, "score", engine.edit.text(modified.clone()))
+        plan_num(mut plan, "start", start_frame.to_f64() / 48000.0)
+        plan_num(mut plan, "startFrame", start_frame.to_f64())
+        return engine.edit.compact(plan)
+    }
+    let origin = if rel > 0.0 { rel } else { 0.0 }
+    let chunks = engine.edit.live_chunks(score.clone(), scene, inst_name.clone(), name.clone(), value, origin, dur)
+    if chunks.len() == 0u64 { return "" }
+    engine.edit.put(mut plan, "mode", engine.edit.text("chunks"))
+    engine.edit.put(mut plan, "score", engine.edit.text(modified.clone()))
+    let rows: Vec<engine.json.JVal> = []
+    for c in chunks.clone() {
+        let o = engine.edit.object()
+        engine.edit.put(mut o, "text", engine.edit.text(c.text.clone()))
+        plan_num(mut o, "a", c.a)
+        plan_num(mut o, "b", c.b)
+        plan_num(mut o, "lb", c.lb)
+        plan_num(mut o, "skip", c.skip.to_f64())
+        plan_num(mut o, "want", c.want.to_f64())
+        rows.push(o.clone())
+    }
+    engine.edit.put(mut plan, "chunks", engine.edit.list(rows.clone()))
+    engine.edit.compact(plan)
+}
+
+/// Sends the live plan for control `k` of the open instrument, for the scene now playing (or looping).
+pub fn App.send_live_control(mut s: App, inst: i64, k: i64, value: f64, mut cmds: ui.Cmds<Msg>) {
+    if s.local || inst < 0 || inst >= COUNT.to_i64() || k < 0 || s.meta.scenes.len() == 0u64 { return }
+    let looping = s.loop_scene >= 0 && s.loop_scene.to_u64() < s.meta.scenes.len()
+    let scene = if looping { s.loop_scene.to_u64() } else { scene_at(s.meta, s.pos) }
+    let start = s.meta.scenes[scene].start
+    let plan = control_plan(s.score.clone(), scene, inst.to_u64(), k.to_u64(), value, s.pos - start, looping, s.playing)
+    if plan != "" {
+        let _ = native.send(mut cmds, synth.Call.Control { plan })
+    }
+}

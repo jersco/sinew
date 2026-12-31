@@ -1,0 +1,82 @@
+/// Bad input to the sample-maths exports: lengths too long and offsets past the end return -1, never a trap.
+namespace sinew_wasm_tests
+
+test "sinew_sum_gain refuses bad packing" {
+    let pl: Vec<f32> = [1.0, 2.0]
+    let pr: Vec<f32> = [1.0, 2.0]
+    let off: Vec<u32> = [0]
+    let len: Vec<u32> = [2]
+    let gain: Vec<f64> = [0.0]
+    assert sinew_wasm.sinew_sum_gain(pl.view_of(), pr.view_of(), off.view_of(), len.view_of(), 2, mut gain.view_of_mut()) == 0
+    // Lengths past the packed ends.
+    let long: Vec<u32> = [9]
+    assert sinew_wasm.sinew_sum_gain(pl.view_of(), pr.view_of(), off.view_of(), long.view_of(), 2, mut gain.view_of_mut()) == -1
+    // Offsets with no lengths.
+    let empty: Vec<u32> = []
+    assert sinew_wasm.sinew_sum_gain(pl.view_of(), pr.view_of(), off.view_of(), empty.view_of(), 2, mut gain.view_of_mut()) == -1
+    // No gain slot.
+    let none: Vec<f64> = []
+    assert sinew_wasm.sinew_sum_gain(pl.view_of(), pr.view_of(), off.view_of(), len.view_of(), 2, mut none.view_of_mut()) == -1
+}
+
+test "sinew_mix_samples refuses small outs and bad packing" {
+    let pl: Vec<f32> = [1.0, 2.0]
+    let pr: Vec<f32> = [3.0, 4.0]
+    let off: Vec<u32> = [1]
+    let len: Vec<u32> = [2]
+    let ol: Vec<f32> = [0.0, 0.0, 0.0]
+    let orr: Vec<f32> = [0.0, 0.0, 0.0]
+    assert sinew_wasm.sinew_mix_samples(pl.view_of(), pr.view_of(), off.view_of(), len.view_of(), 3, mut ol.view_of_mut(), mut orr.view_of_mut()) == 0
+    assert ol == [0.0f32, 1.0, 2.0] && orr == [0.0f32, 3.0, 4.0]
+    let small: Vec<f32> = [0.0]
+    assert sinew_wasm.sinew_mix_samples(pl.view_of(), pr.view_of(), off.view_of(), len.view_of(), 3, mut small.view_of_mut(), mut orr.view_of_mut()) == -1
+    let bad_off: Vec<u32> = [0, 0]
+    assert sinew_wasm.sinew_mix_samples(pl.view_of(), pr.view_of(), bad_off.view_of(), len.view_of(), 3, mut ol.view_of_mut(), mut orr.view_of_mut()) == -1
+}
+
+test "sinew_fold_stereo and sinew_scale_stereo refuse mismatched channels" {
+    let l: Vec<f32> = [1.0, 2.0, 3.0]
+    let r: Vec<f32> = [1.0]
+    assert sinew_wasm.sinew_fold_stereo(mut l.view_of_mut(), mut r.view_of_mut(), 2) == -1
+    let g: Vec<f64> = []
+    let r2: Vec<f32> = [1.0, 2.0, 3.0]
+    assert sinew_wasm.sinew_scale_stereo(mut l.view_of_mut(), mut r2.view_of_mut(), g.view_of()) == -1
+}
+
+test "sinew_loop_build refuses a short out and short packing" {
+    let pl: Vec<f32> = [1.0, 2.0]
+    let pr: Vec<f32> = [1.0, 2.0]
+    let gain: Vec<f64> = [0.0]
+    let out: Vec<f32> = [0.0]
+    assert sinew_wasm.sinew_loop_build(pl.view_of(), pr.view_of(), 2, 1, mut gain.view_of_mut(), mut out.view_of_mut()) == -1
+    let big: Vec<f32> = Vec.filled(8, 0.0)
+    assert sinew_wasm.sinew_loop_build(pl.view_of(), pr.view_of(), 2, 2, mut gain.view_of_mut(), mut big.view_of_mut()) == -1
+}
+
+test "sinew_wav_mix asks its size, then refuses bad packing" {
+    let pl: Vec<f32> = [0.5]
+    let pr: Vec<f32> = [0.5]
+    let off: Vec<u32> = [0]
+    let len: Vec<u32> = [1]
+    let gain: Vec<f64> = [1.0]
+    let out: Vec<u8> = []
+    let need = sinew_wasm.sinew_wav_mix(pl.view_of(), pr.view_of(), off.view_of(), len.view_of(), 1, gain.view_of(), 0, mut out.view_of_mut())
+    assert need == 44 + 6
+    let bad: Vec<u32> = [7]
+    assert sinew_wasm.sinew_wav_mix(pl.view_of(), pr.view_of(), off.view_of(), bad.view_of(), 1, gain.view_of(), 0, mut out.view_of_mut()) == -1
+}
+
+test "sinew_wav_data and sinew_zip and sinew_mono and sinew_take_peaks refuse bad input" {
+    let packed: Vec<f32> = [0.5, 0.25]
+    let out: Vec<u8> = []
+    assert sinew_wasm.sinew_wav_data(packed.view_of(), 2, 3, 48000, mut out.view_of_mut()) == -1
+    assert sinew_wasm.sinew_wav_data(packed.view_of(), 9, 2, 48000, mut out.view_of_mut()) == -1
+    let table: Vec<u32> = [0, 1]
+    assert sinew_wasm.sinew_zip(std.bytes.of_str("x").view_of(), table.view_of(), 0, 0x21, mut out.view_of_mut()) == -1
+    let mono: Vec<f32> = [0.0]
+    assert sinew_wasm.sinew_mono(packed.view_of(), 2, 2, mut mono.view_of_mut()) == -1
+    assert sinew_wasm.sinew_mono(packed.view_of(), 0, 2, mut mono.view_of_mut()) == -1
+    let peaks: Vec<f32> = [0.0]
+    let peak: Vec<f32> = []
+    assert sinew_wasm.sinew_take_peaks(packed.view_of(), mut peaks.view_of_mut(), mut peak.view_of_mut()) == -1
+}
