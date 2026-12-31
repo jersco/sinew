@@ -1,5 +1,5 @@
-/// The two sisters of the game's emblem, of the same iron, gold, fire and blood, each with eyes of its own colour:
-/// Sinew is a skull whose horns are a lyre strung with sinews; the studio is a cauldron in which the crown is boiled.
+/// The two sisters of the game's emblem, made with Bloodshot of the same iron, gold, fire and blood: Sinew is a fiddle
+/// that is a coffin, played with a bone, the studio a tool chest that bites.
 ///
 /// All of it is made of fields of distances.
 /// EMBLEM picks who: 0 Sinew, 1 the studio. EMBLEM_LOOK picks the picture: 0 the icon, 1 alone before black, 2 its
@@ -45,154 +45,209 @@ priv fn block(p: bloodshot.V3, c: bloodshot.V3, h: bloodshot.V3, r: f32) -> f32 
     v(high(q.x, 0.0), high(q.y, 0.0), high(q.z, 0.0)).length() + low(high(q.x, high(q.y, q.z)), 0.0) - r
 }
 
-/// The eyes all three emblems have: two great almonds whose outer corners hang. `more` makes them larger.
-priv fn eyes(who: u64, p: bloodshot.V3, more: f32) -> f32 {
-    let (x, y) = (size(p.x) - 0.365, p.y - (if who == 0u64 { 0.02 } else { -0.16 }))
-    let (u, w) = (x * 0.906 - y * 0.423, x * 0.423 + y * 0.906)
-    high(far(u, size(w) + 0.125) - 0.325 - more, -p.z)
+/// A place turned by `a` round the upright axis.
+priv fn turned(p: bloodshot.V3, a: f32) -> bloodshot.V3 {
+    let (c, s) = (std.f32.cos(a), std.f32.sin(a))
+    v(c * p.x - s * p.z, p.y, s * p.x + c * p.z)
 }
 
-/// The bare body the eyes lie in, before anything is cut into it.
-priv fn bare(who: u64, p: bloodshot.V3) -> f32 {
-    if who == 0u64 {
-        let q = v(size(p.x), p.y, p.z)
-        let d = egg(p, v(0.0, 0.04, -0.06), v(0.82, 0.68, 0.74))
-        d = soft(d, egg(q, v(0.50, -0.25, 0.18), v(0.27, 0.19, 0.30)), 0.16)
-        return soft(d, block(v(p.x * (1.0 - 0.42 * std.num.clamp<f32>(p.y + 0.62, -0.25, 0.4)), p.y, p.z), v(0.0, -0.56, 0.19), v(0.345, 0.25, 0.29), 0.17), 0.24)
-    }
-    egg(p, v(0.0, -0.28, 0.0), v(1.02, 0.84, 1.02))
+// ---- Sinew: a fiddle that is a coffin ----------------------------------------------------------------------------
+priv const FACE: f32 = 0.25
+/// The outline of the coffin, below 0 inside.
+priv fn coffin(p: bloodshot.V3) -> f32 {
+    let x = size(p.x)
+    let d = high(p.y - 0.66, 0.781 * (x - 0.44) + 0.625 * (p.y - 0.66))
+    high(d, high(0.974 * (x - 0.80) - 0.225 * (p.y - 0.20), -1.30 - p.y))
 }
-/// How far along its bow and how thick a horn is, and how far off it a place lies.
-priv fn horn(p: bloodshot.V3) -> f32 {
-    let q = v(size(p.x), p.y, p.z)
+/// The sound holes, which are its eyes: an f and its mirror, thick in the middle, a round drop at either end.
+priv fn holes(p: bloodshot.V3, more: f32) -> f32 {
+    let (x, y) = ((0.350 - size(p.x)) * 1.25, (p.y + 0.06) * 1.25)
     let best: f32 = 9.0
-    let last = v(0.55, 0.36, -0.02)
-    for i in 1..25u64 {
-        let t = i.to_f32() / 24.0
+    let last = v(0.135, 0.315, 0.0)
+    for i in 1..17u64 {
+        let t = i.to_f32() / 16.0
         let u = 1.0 - t
         let (a, b, c, d) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t)
-        let next = v(a * 0.55 + b * 1.56 + c * 0.52 + d * 1.06, a * 0.36 + b * 0.50 + c * 1.22 + d * 1.78, -0.02)
-        let thick = 0.205 - 0.175 * t
-        // Rings, as a ram's.
-        let ring = if i % 3u64 == 0u64 && i < 21u64 { 0.018 } else { 0.0 }
-        best = soft(best, limb(q, last, next, thick + 0.0075 + ring, thick + ring), 0.012)
+        let next = v(a * 0.135 - b * 0.27 + c * 0.27 - d * 0.135, a * 0.315 + b * 0.62 - c * 0.62 - d * 0.315, 0.0)
+        let middle = 1.0 - size(t - 0.5) * 2.0
+        best = low(best, limb(v(x, y, 0.0), last, next, 0.022 + 0.030 * middle, 0.022 + 0.030 * middle))
         last = next
     }
-    best
+    low(best, low(v(x - 0.125, y - 0.285, 0.0).length(), v(x + 0.125, y + 0.285, 0.0).length()) - 0.074) * 0.8 - more
 }
-priv fn iron(who: u64, p: bloodshot.V3) -> f32 {
-    let d = bare(who, p)
-    let skin = d
-    if who == 0u64 {
-        // The hole of the nose, a heart upside down.
-        let q = v(size(p.x), p.y, 0.0)
-        d = cut(d, high(limb(q, v(0.015, -0.24, 0.0), v(0.070, -0.38, 0.0), 0.028, 0.060), high(-0.16 - skin, -p.z)), 0.03)
-        // Temples lie a little hollow.
-        d = cut(d, egg(v(size(p.x), p.y, p.z), v(0.98, -0.02, 0.22), v(0.22, 0.26, 0.30)), 0.10)
-    } else {
-        let r = far(p.x, p.z)
-        d = meet(d, p.y - 0.36, 0.04)
-        d = cut(d, high(r - 0.70, 0.10 - p.y), 0.02)
-        // Three short feet, two of them seen, and a hoop with the marks of its nails.
-        let foot = v(size(p.x), p.y, p.z)
-        d = soft(d, limb(foot, v(0.50, -0.90, 0.30), v(0.64, -1.24, 0.38), 0.17, 0.085), 0.08)
-        d = low(d, far(high(size(p.y + 0.70) - 0.045, 0.0), skin - 0.012) - 0.030)
-        let nail = share(p, 14.0)
-        d = low(d, v(nail.x, p.y + 0.70, (skin - 0.045) * 1.0).length() - 0.032)
+priv fn fiddle_iron(p: bloodshot.V3) -> f32 {
+    let shape = coffin(p)
+    let d = meet(shape, size(p.z) - FACE, 0.07) * 0.95
+    // The belly lies a little deeper than its rim, and is made of three boards.
+    d = cut(d, high(shape + 0.135, FACE - 0.035 - p.z), 0.02)
+    if shape < -0.12 { d = d + 0.022 * std.num.clamp<f32>(1.0 - size(size(p.x) - 0.215) / 0.014, 0.0, 1.0) }
+    d = cut(d, high(holes(p, 0.0), 0.06 - p.z), 0.018)
+    // The neck, and the board under the strings.
+    let t = std.num.clamp<f32>((p.y - 0.10) / 1.20, 0.0, 1.0)
+    let board = block(p, v(0.0, 0.70, 0.31), v(0.155 - 0.045 * t, 0.62, 0.060), 0.03)
+    d = low(d, board)
+    low(d, block(p, v(0.0, 1.02, 0.16), v(0.10, 0.44, 0.13), 0.06))
+}
+priv fn fiddle_bone(p: bloodshot.V3) -> f32 {
+    // The head of the neck is a small skull.
+    let q = v(size(p.x), p.y - 1.56, p.z - 0.17)
+    let d = egg(q, v(0.0, 0.07, -0.02), v(0.265, 0.235, 0.26))
+    d = soft(d, block(q, v(0.0, -0.13, 0.07), v(0.135, 0.10, 0.13), 0.06), 0.08)
+    d = cut(d, egg(q, v(0.105, 0.03, 0.24), v(0.074, 0.070, 0.13)), 0.02)
+    d = cut(d, egg(q, v(0.0, -0.065, 0.235), v(0.028, 0.045, 0.06)), 0.015)
+    for i in 0..3u64 { d = cut(d, block(q, v(i.to_f32() * 0.065, -0.20, 0.20), v(0.008, 0.045, 0.05), 0.004), 0.01) }
+    // The bow behind it is a thigh bone.
+    let (a, b) = (v(-1.10, -0.94, -0.42), v(1.06, 1.02, -0.42))
+    let shaft = soft(limb(p, a, v(-0.02, 0.10, -0.42), 0.115, 0.080), limb(p, v(-0.02, 0.10, -0.42), b, 0.080, 0.115), 0.05)
+    shaft = soft(shaft, p.sub(v(-1.20, -0.86, -0.42)).length() - 0.155, 0.07)
+    shaft = soft(shaft, p.sub(v(-1.03, -1.05, -0.42)).length() - 0.155, 0.07)
+    shaft = soft(shaft, p.sub(v(0.98, 1.13, -0.42)).length() - 0.140, 0.07)
+    shaft = soft(shaft, limb(p, v(1.06, 1.02, -0.42), v(1.21, 0.98, -0.42), 0.10, 0.135), 0.07)
+    low(d, shaft)
+}
+priv fn fiddle_gold(p: bloodshot.V3) -> f32 {
+    let shape = coffin(p)
+    // A band round the edge of the lid, and a rim round each hole.
+    let d = meet(size(shape + 0.075) - 0.042, size(p.z - FACE) - 0.035, 0.02)
+    d = low(d, high(high(holes(p, 0.026), -holes(p, 0.002)), size(p.z - FACE + 0.035) - 0.035) * 0.9)
+    // Four pegs.
+    for i in 0..2u64 {
+        let y = 1.10 + 0.20 * i.to_f32()
+        d = low(d, limb(p, v(-0.29, y, 0.16), v(0.29, y, 0.16), 0.030, 0.030))
+        d = low(d, egg(v(size(p.x), p.y, p.z), v(0.335, y, 0.16), v(0.085, 0.068, 0.045)))
     }
-    d = cut(d, high(eyes(who, p, 0.0), -0.17 - skin), 0.03)
-    if d < 0.05 { d + 0.003 * grain(p, 7.0, 8u32) } else { d }
+    // The bridge is a grin of merlons, and the tail piece holds the ends of the strings.
+    let k = std.num.clamp<f32>(std.f32.round(p.x / 0.112), -2.0, 2.0)
+    let x = p.x - k * 0.112
+    let foot = -0.815 + 0.018 * k * k + 0.4 * size(x)
+    d = low(d, meet(high(size(x) - 0.049, size(p.z - 0.32) - 0.065), high(foot - p.y, p.y + 0.63), 0.02) * 0.9)
+    d = low(d, block(p, v(0.0, -0.615, 0.325), v(0.30, 0.034, 0.080), 0.03))
+    let tail = std.num.clamp<f32>((-p.y - 0.92) / 0.30, 0.0, 1.0)
+    low(d, block(p, v(0.0, -1.09, 0.30), v(0.165 - 0.075 * tail, 0.155, 0.045), 0.03))
 }
-priv fn bar(p: bloodshot.V3) -> f32 {
+priv fn fiddle_blood(p: bloodshot.V3) -> f32 {
+    let d: f32 = 9.0
+    for i in 0..3u64 {
+        let x = i.to_f32() - 1.0
+        d = low(d, limb(p, v(0.052 * x, 1.30, 0.385), v(0.150 * x, -0.60, 0.425), 0.021, 0.026))
+        d = low(d, limb(p, v(0.150 * x, -0.60, 0.425), v(0.075 * x, -0.98, 0.345), 0.026, 0.024))
+    }
+    // The hair of the bow is a sinew too.
+    d = low(d, limb(p, v(-0.98, -1.12, -0.36), v(1.20, 0.86, -0.36), 0.030, 0.030))
+    // Each hole weeps from its lower drop.
     let q = v(size(p.x), p.y, p.z)
-    low(limb(p, v(-1.02, 1.27, -0.02), v(1.02, 1.27, -0.02), 0.072, 0.072), q.sub(v(1.08, 1.27, -0.02)).length() - 0.115)
+    let end: f32 = if p.x < 0.0 { -1.50 } else { -1.02 }
+    let z = FACE + 0.015
+    let run = egg(q, v(0.450, -0.300, FACE - 0.02), v(0.066, 0.068, 0.070))
+    run = soft(run, limb(q, v(0.450, -0.32, z), v(0.450, -0.65, z), 0.054, 0.046), 0.05)
+    run = soft(run, limb(q, v(0.450, -0.65, z), v(0.450, end + 0.20, z), 0.046, 0.038), 0.05)
+    run = soft(run, limb(q, v(0.450, end + 0.20, z), v(0.450, end, z), 0.038, 0.072), 0.06)
+    low(d, run)
 }
-/// The crown of the game, half sunk and leaning.
-priv fn crown(p: bloodshot.V3) -> f32 {
-    let (c, s) = (0.956f32, 0.292f32)
-    let (x, y) = (p.x - 0.04, p.y - 0.58)
-    let (a, b) = (c * x - s * y, s * x + c * y)
-    let (cb, sb) = (0.966f32, 0.259f32)
-    let q = v(a, cb * b - sb * p.z, sb * b + cb * p.z)
-    let band = meet(size(far(q.x, q.z) - 0.50) - 0.050, size(q.y) - 0.075, 0.02)
-    let m = share(q, 7.0)
-    let tall = 0.52 - 0.42 * size(m.x)
-    low(band, meet(high(size(m.x) - 0.150, size(m.z - 0.495) - 0.048), high(-0.02 - m.y, m.y - tall), 0.025) * 0.9)
-}
-priv fn gold(who: u64, p: bloodshot.V3) -> f32 {
-    let skin = bare(who, p)
-    let rim = high(high(eyes(who, p, 0.050), -eyes(who, p, 0.004)), size(skin) - 0.045) * 0.85
-    if who == 0u64 {
-        // The yoke, the pegs in it, the bridge on the brow, and teeth that are the crown's merlons upside down.
-        let d = low(rim, bar(p))
-        for i in 0..5u64 {
-            let x = (i.to_f32() - 2.0) * 0.235
-            d = low(d, limb(p, v(x, 1.27, 0.02), v(x, 1.40, 0.02), 0.052, 0.062))
-        }
-        d = low(d, high(far(p.y - 0.565, skin) - 0.055, high(size(p.x) - 0.56, -p.z)))
-        let k = std.num.clamp<f32>(std.f32.round(p.x / 0.165), -2.0, 2.0)
-        let x = p.x - k * 0.165
-        let foot = -1.06 + 0.05 * k * k * 0.5 + 0.35 * size(x)
-        return low(d, meet(high(size(x) - 0.074, size(p.z - 0.41 + 0.028 * k * k) - 0.075), high(foot - p.y, p.y + 0.72), 0.03) * 0.9)
-    }
-    let r = far(p.x, p.z)
-    let brim = meet(size(r - 0.80) - 0.115, size(p.y - 0.385) - 0.085, 0.05)
-    // A ring to carry it by at either side.
-    let q = v(size(p.x) - 1.10, p.y - 0.02, p.z)
-    let ring = far(far(q.x, q.y) - 0.20, q.z) - 0.050
-    low(low(low(rim, brim), ring), crown(p))
+priv fn fiddle_fire(p: bloodshot.V3) -> f32 {
+    let q = v(size(p.x) - 0.105, p.y - 1.59, p.z - 0.31)
+    low(high(holes(p, 0.015), size(p.z - 0.13) - 0.012), q.length() - 0.046)
 }
 
-/// Blood that runs down the skin of the body, `w` thick.
-priv fn run(who: u64, p: bloodshot.V3, a: bloodshot.V3, b: bloodshot.V3, w: f32, z: f32) -> f32 {
-    let flat = limb(v(p.x, p.y, 0.0), a, b, 0.0, 0.0) / 0.92
-    high(far(flat, bare(who, p)) - w, -p.z) * 0.9
+// ---- The studio: a tool chest that bites --------------------------------------------------------------------------
+priv const WIDE: f32 = 1.0
+priv const DEEP: f32 = 0.60
+priv const LIP: f32 = -0.22
+/// A place in the lid's own frame, as if it were shut: it is hinged at the back and stands open.
+priv fn shut(p: bloodshot.V3) -> bloodshot.V3 {
+    let (c, s) = (0.788f32, 0.616f32)
+    let (y, z) = (p.y - LIP, p.z + DEEP)
+    v(p.x, c * y - s * z + LIP, s * y + c * z - DEEP)
 }
-priv fn blood(who: u64, p: bloodshot.V3) -> f32 {
-    let skin = bare(who, p)
-    let left = p.x < 0.0
-    let q = v(size(p.x), p.y, p.z)
-    // It stands in the lower half of each eye.
-    let line: f32 = if who == 0u64 { -0.065 } else { -0.245 }
-    let pool = meet(high(eyes(who, p, 0.012), p.y - line), size(skin + 0.02) - 0.075, 0.05)
-    if who == 0u64 {
-        let end: f32 = if left { -1.30 } else { -1.06 }
-        let d = run(who, q, v(0.445, -0.13, 0.0), v(0.475, -0.36, 0.0), 0.115, 0.0)
-        d = soft(d, limb(q, v(0.475, -0.36, 0.43), v(0.475, end + 0.30, 0.43), 0.105, 0.070), 0.06)
-        d = soft(d, limb(q, v(0.475, end + 0.30, 0.43), v(0.475, end, 0.43), 0.070, 0.122), 0.08)
-        d = soft(d, pool, 0.06)
-        for i in 0..5u64 {
-            let x = (i.to_f32() - 2.0) * 0.235
-            let foot = v(x * 0.92, 0.565, 0.40 - 0.16 * x * x)
-            d = low(d, limb(p, v(x, 1.24, 0.055), foot, 0.034, 0.040))
-        }
-        // One of them has wept a bead.
-        d = soft(d, egg(p, v(0.2295, 0.93, 0.21), v(0.060, 0.095, 0.060)), 0.05)
-        return d
-    }
-    // The pot is full to more than the brim, and boils.
-    let d = egg(p, v(0.0, 0.40, 0.0), v(0.76, 0.20, 0.76))
-    for b in [v(-0.40, 0.56, 0.34), v(0.10, 0.52, 0.60), v(0.50, 0.55, 0.26)] {
-        d = soft(d, p.sub(b).length() - (0.13 + 0.12 * size(b.x)), 0.05)
-    }
-    // It boils over beside the left eye and before the right.
-    let over = limb(p, v(-0.52, 0.47, 0.50), v(-0.66, 0.45, 0.70), 0.12, 0.13)
-    over = soft(over, limb(p, v(-0.66, 0.45, 0.70), v(-0.68, 0.14, 0.72), 0.13, 0.10), 0.08)
-    over = soft(over, limb(p, v(-0.68, 0.14, 0.72), v(-0.70, 0.08, 0.72), 0.10, 0.125), 0.08)
-    d = soft(d, over, 0.07)
-    let end: f32 = if left { -1.36 } else { -1.12 }
-    let tear = run(who, q, v(0.445, -0.30, 0.0), v(0.44, -0.72, 0.0), 0.112, 0.0)
-    tear = soft(tear, limb(q, v(0.44, -0.72, 0.76), v(0.44, end + 0.24, 0.70), 0.100, 0.070), 0.07)
-    tear = soft(tear, limb(q, v(0.44, end + 0.24, 0.70), v(0.44, end, 0.70), 0.070, 0.122), 0.08)
-    low(d, soft(tear, pool, 0.06))
+priv fn barrel(q: bloodshot.V3, r: f32) -> f32 { high(far((q.y - LIP) * 1.08, q.z) - r, LIP - q.y) }
+priv fn chest_iron(p: bloodshot.V3) -> f32 {
+    let q = shut(p)
+    // The chest, hollow, of three boards.
+    let line = (p.y + 1.10) / 0.293
+    let gap = (0.5 - size(line - std.f32.floor(line) - 0.5)) * 0.293
+    let d = block(p, v(0.0, -0.66, 0.0), v(WIDE, 0.44, DEEP), 0.05) + 0.026 * std.num.clamp<f32>(1.0 - gap / 0.022, 0.0, 1.0)
+    d = cut(d, block(p, v(0.0, -0.40, 0.0), v(WIDE - 0.12, 0.50, DEEP - 0.12), 0.04), 0.03)
+    // The lid, of staves.
+    let turn = std.f32.atan2(q.z, (q.y - LIP) * 1.08) / 0.449
+    let stave = (0.5 - size(turn - std.f32.floor(turn) - 0.5)) * 0.27
+    let lid = meet(barrel(q, DEEP), size(q.x) - WIDE, 0.05) + 0.024 * std.num.clamp<f32>(1.0 - stave / 0.022, 0.0, 1.0)
+    lid = cut(lid, high(far((q.y - LIP) * 1.08, q.z) - DEEP + 0.12, size(q.x) - WIDE + 0.12), 0.03)
+    d = low(d, lid * 0.92)
+    // The slit of the eye.
+    let e = p.sub(eye_at())
+    low(d, high(size(e.length() - 0.414) - 0.012, high(slit(p), -e.z)))
 }
-priv fn fire(who: u64, p: bloodshot.V3) -> f32 { high(eyes(who, p, 0.03), size(bare(who, p) + 0.13) - 0.012) }
+priv fn eye_at() -> bloodshot.V3 { v(-0.12, 0.11, 0.04) }
+/// Where the eye looks: at whoever looks at it, which is a little beside the chest's own front.
+priv fn gaze(p: bloodshot.V3) -> bloodshot.V3 { turned(p.sub(eye_at()), -YAW) }
+priv const YAW: f32 = 0.36
+priv fn slit(p: bloodshot.V3) -> f32 {
+    let g = gaze(p)
+    // Two circles that cross: a cat's pupil.
+    high(far(g.x - 0.21, g.y), far(g.x + 0.21, g.y)) - 0.290
+}
+priv fn chest_bone(p: bloodshot.V3) -> f32 { p.sub(eye_at()).length() - 0.400 }
+priv fn chest_fire(p: bloodshot.V3) -> f32 {
+    let e = p.sub(eye_at())
+    let g = gaze(p)
+    high(size(e.length() - 0.404) - 0.010, high(far(g.x, g.y) - 0.262, -g.z))
+}
+/// A tooth of the crown at `x`, its root at `y` and its point `tall` away, up or down.
+priv fn tooth(p: bloodshot.V3, x: f32, y: f32, z: f32, tall: f32, way: f32) -> f32 {
+    let (a, b) = (size(p.x - x), (p.y - y) * way)
+    meet(high(a - 0.118, size(p.z - z) - 0.055), high(-0.10 - b, b - tall + 0.62 * a), 0.03) * 0.85
+}
+priv fn chest_gold(p: bloodshot.V3) -> f32 {
+    let q = shut(p)
+    let m = v(size(p.x), p.y, p.z)
+    let n = v(size(q.x), q.y, q.z)
+    // The teeth: five stand up out of the chest, four hang from the lid between them.
+    let d: f32 = 9.0
+    for i in 0..5u64 { d = low(d, tooth(p, (i.to_f32() - 2.0) * 0.36, LIP - 0.02, DEEP - 0.075, 0.27, 1.0)) }
+    for i in 0..4u64 { d = low(d, tooth(q, (i.to_f32() - 1.5) * 0.44, LIP + 0.02, DEEP - 0.075, 0.27, -1.0)) }
+    // Two straps round everything, bands along both lips, and corners.
+    let body = block(p, v(0.0, -0.66, 0.0), v(WIDE, 0.44, DEEP), 0.05)
+    let strap = high(size(body - 0.015) - 0.030, high(size(m.x - 0.66) - 0.085, p.y - LIP))
+    let top = far((q.y - LIP) * 1.08, q.z) - DEEP
+    strap = low(strap, high(size(top - 0.015) - 0.030, high(size(n.x - 0.66) - 0.085, LIP - q.y)))
+    strap = low(strap, high(size(body - 0.012) - 0.032, size(p.y - LIP + 0.055) - 0.055))
+    strap = low(strap, high(size(meet(top, n.x - WIDE, 0.03) - 0.012) - 0.032, size(q.y - LIP - 0.055) - 0.055))
+    strap = low(strap, high(size(body - 0.012) - 0.032, high(WIDE - 0.13 - m.x, DEEP - 0.13 - size(p.z))))
+    d = low(d, strap * 0.9)
+    for i in 0..2u64 { d = low(d, m.sub(v(0.66, -0.56 - 0.32 * i.to_f32(), DEEP + 0.04)).length() - 0.040) }
+    // A ring at either end.
+    low(d, far(far(p.y + 0.62, p.z) - 0.17, size(p.x) - WIDE - 0.07) - 0.042)
+}
+priv fn chest_blood(p: bloodshot.V3) -> f32 {
+    // The tongue: out over the lip between two teeth, down the front, and its tip curls up.
+    let (ax, az) = (0.54f32, DEEP + 0.09)
+    let flat = v((p.x - ax) * 0.62, p.y, p.z)
+    let t = limb(flat, v(0.0, -0.10, 0.10), v(0.0, -0.09, 0.50), 0.085, 0.092)
+    t = soft(t, limb(flat, v(0.0, -0.09, 0.50), v(0.0, -0.24, az), 0.092, 0.095), 0.08)
+    t = soft(t, limb(flat, v(0.0, -0.24, az), v(0.0, -0.92, az + 0.02), 0.095, 0.110), 0.08)
+    t = soft(t, limb(flat, v(0.0, -0.92, az + 0.02), v(0.0, -1.12, az + 0.16), 0.110, 0.088), 0.08)
+    // The furrow in its middle.
+    t = cut(t, limb(p, v(ax, -0.30, az + 0.125), v(ax, -0.74, az + 0.140), 0.026, 0.018), 0.05)
+    // It has eaten: blood runs from between the other teeth.
+    let d = t
+    for k in [(-0.54f32, -0.96f32, 0.068f32), (-0.18f32, -0.62f32, 0.052f32), (0.18f32, -0.78f32, 0.058f32)] {
+        let (x, end, w) = (k.0, k.1, k.2)
+        let z = DEEP + 0.035
+        let r = soft(limb(p, v(x, LIP + 0.03, 0.44), v(x, LIP + 0.02, z), w, w * 1.1), limb(p, v(x, LIP + 0.02, z), v(x, end + 0.18, z), w * 1.1, w * 0.75), 0.05)
+        d = low(d, soft(r, limb(p, v(x, end + 0.18, z), v(x, end, z), w * 0.75, w * 1.30), 0.06))
+    }
+    d
+}
 
 @derive(Copy)
 priv struct Shape { who: u64, which: u64 }
 impl bloodshot.SdfField for Shape {
-    fn dist(f: Shape, p: bloodshot.V3) -> f32 {
-        match f.which { 0u64 => blood(f.who, p), 1u64 => iron(f.who, p), 2u64 => gold(f.who, p), 3u64 => fire(f.who, p), 5u64 => horn(p), _ => blood(f.who, p) + (if f.who == 0u64 && p.y > 0.5 { 0.012 } else { 0.047 }) }
+    fn dist(f: Shape, at: bloodshot.V3) -> f32 {
+        if f.who == 0u64 {
+            return match f.which { 0u64 => fiddle_blood(at), 1u64 => fiddle_iron(at), 2u64 => fiddle_gold(at), 3u64 => fiddle_fire(at), 5u64 => fiddle_bone(at), _ => fiddle_blood(at) + 0.013 }
+        }
+        let p = turned(at, YAW)
+        match f.which { 0u64 => chest_blood(p), 1u64 => chest_iron(p), 2u64 => chest_gold(p), 3u64 => chest_fire(p), 5u64 => chest_bone(p), _ => chest_blood(p) + 0.026 }
     }
 }
 priv fn cells(from: f32, to: f32, fine: f32) -> u32 { std.f32.ceil((to - from) * fine).to_u32() }
@@ -206,9 +261,9 @@ priv fn made(who: u64, which: u64, fine: f32) -> bloodshot.Mesh3D needs { std.ta
 priv struct Rig { look: f32, who: u64, spp: u32, horn: bloodshot.MeshId, blood: bloodshot.MeshId, iron: bloodshot.MeshId, gold: bloodshot.MeshId, fire: bloodshot.MeshId, core: bloodshot.MeshId, wall: bloodshot.MeshId, card: bloodshot.MeshId }
 
 priv fn expose(r: Rig, mut s: bloodshot.Scene3D) {
-    let middle = if r.who == 0u64 { v(0.0, 0.24, 0.0) } else { v(0.0, -0.10, 0.0) }
-    let eye = v(0.0, 0.75, 9.9)
-    s.begin(bloodshot.Camera3D { eye, target: middle, fov_y_deg: if r.who == 0u64 { 20.8 } else { 18.8 }, focus_distance: 9.0 }, bloodshot.Trace3D {
+    let middle = if r.who == 0u64 { v(0.0, 0.15, 0.0) } else { v(0.0, -0.24, 0.0) }
+    let eye = v(0.0, if r.who == 0u64 { 0.75 } else { 2.1 }, 9.9)
+    s.begin(bloodshot.Camera3D { eye, target: middle, fov_y_deg: if r.who == 0u64 { 21.4 } else { 16.6 }, focus_distance: 9.0 }, bloodshot.Trace3D {
         spp: r.spp, bounces: 14u32, sample_key: .Some(7u64), environment: if r.look > 0.5 { v(0.0, 0.0, 0.0) } else { v(0.012, 0.014, 0.020) }, exposure: if r.look > 1.5 { 1.0 } else { 1.22 }
     })
     let still = bloodshot.Transform3D {}
@@ -222,10 +277,10 @@ priv fn expose(r: Rig, mut s: bloodshot.Scene3D) {
     s.instance(r.core, still, bloodshot.Material3D { albedo: v(0.15, 0.0008, 0.0015), roughness: 0.5 })
     s.instance(r.blood, still, bloodshot.Material3D { albedo: v(1.0, 1.0, 1.0), roughness: 0.0, ior: 1.48, sigma_a: v(0.35, 9.0, 8.0), transparent_shadows: true })
     s.instance(r.iron, still, bloodshot.Material3D {
-        albedo: if r.who == 0u64 { v(0.30, 0.245, 0.195) } else { v(0.165, 0.16, 0.175) }, metallic: if r.who == 0u64 { 0.0 } else { 0.80 }, roughness: if r.who == 0u64 { 0.5 } else { 0.42 }
+        albedo: if r.who == 0u64 { v(0.060, 0.040, 0.082) } else { v(0.165, 0.16, 0.175) }, metallic: if r.who == 0u64 { 0.35 } else { 0.80 }, roughness: if r.who == 0u64 { 0.26 } else { 0.42 }
         weather: bloodshot.Weathering { ao_strength: 0.85, ao_radius: 0.12, mottle: 0.0, roughness_breakup: 0.10, micro_bump: 0.02, scale: 14.0 }
     })
-    if r.who == 0u64 { s.instance(r.horn, still, bloodshot.Material3D { albedo: v(0.105, 0.095, 0.11), metallic: 0.7, roughness: 0.36, weather: bloodshot.Weathering { ao_strength: 0.8, ao_radius: 0.10, mottle: 0.0, roughness_breakup: 0.10, micro_bump: 0.02, scale: 14.0 } }) }
+    s.instance(r.horn, still, bloodshot.Material3D { albedo: if r.who == 0u64 { v(0.42, 0.35, 0.27) } else { v(0.55, 0.47, 0.34) }, metallic: 0.0, roughness: if r.who == 0u64 { 0.45 } else { 0.08 }, weather: bloodshot.Weathering { ao_strength: 0.8, ao_radius: 0.10, mottle: 0.0, roughness_breakup: 0.10, micro_bump: 0.02, scale: 14.0 } })
     s.instance(r.gold, still, bloodshot.Material3D {
         albedo: v(0.95, 0.56, 0.19), metallic: 1.0, roughness: 0.36
         weather: bloodshot.Weathering { ao_strength: 0.7, ao_radius: 0.08, mottle: 0.0, roughness_breakup: 0.0, micro_bump: 0.0, scale: 14.0 }
@@ -237,6 +292,8 @@ priv fn expose(r: Rig, mut s: bloodshot.Scene3D) {
         s.instance(r.wall, behind, bloodshot.Material3D { albedo: if r.who == 0u64 { v(0.0050, 0.0026, 0.0064) } else { v(0.0026, 0.0054, 0.0036) }, roughness: 0.95 })
         s.point_light(r.card, bloodshot.PointLight3D { position: v(0.0, 0.5, -3.9), intensity: if r.who == 0u64 { v(40.0, 7.0, 86.0) } else { v(7.0, 62.0, 20.0) }, softening2: 0.3, specular_scale: 0.0 })
     }
+    // The fire within lights the mouth of the chest.
+    if r.who == 1u64 && r.look < 1.5 { s.point_light(r.card, bloodshot.PointLight3D { position: v(0.35, 0.12, 0.10), intensity: v(0.5, 5.2, 1.0), softening2: 0.05, specular_scale: 0.3 }) }
     // The belly of the drop is lifted by a light that leaves no picture of itself in it.
     s.point_light(r.card, bloodshot.PointLight3D { position: v(1.6, -3.4, 4.2), intensity: v(30.0, 19.0, 15.0), softening2: 0.3, specular_scale: 0.0 })
     // A broad dim warm sheet overhead, for the gold to see.
@@ -269,7 +326,7 @@ priv fn film() -> bloodshot.Scene<Rig> needs { std.tasks.Tasks, std.sys.Env } fa
     let gold = g.add(made(who, 2u64, fine)?)
     let fire = g.add(made(who, 3u64, fine)?)
     let core = g.add(made(who, 4u64, fine * 0.8)?)
-    let horn = if who == 0u64 { g.add(made(who, 5u64, fine)?) } else { iron }
+    let horn = g.add(made(who, 5u64, fine)?)
     let wall = g.add(bloodshot.Mesh3D.panel())
     let card = g.add(bloodshot.Mesh3D.panel())
     let seq = bloodshot.Seq.new()

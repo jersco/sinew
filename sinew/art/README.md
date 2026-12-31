@@ -1,7 +1,8 @@
 # The emblems
 
 `emblems.film` holds the two sisters of the game's emblem, made with Bloodshot of the same iron, gold, fire and blood:
-Sinew is a skull whose horns are a lyre strung with sinews, the studio a cauldron in which the crown is boiled.
+Sinew is a coffin made into a fiddle: a skull for its scroll, sound holes that weep, strings of sinew, a thigh bone for a bow.
+The studio is a tool chest that bites: its teeth are the merlons of the crown, and one green eye looks out at whoever opens it.
 
 In a checkout of Bloodshot copy it to `src/examples/flagship/emblems.blood`, `./scripts/bloodshot build emblems`, then
 
