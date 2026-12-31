@@ -620,6 +620,21 @@ test "the Sounds page shows the manifest by set, plays by tap and by key, and sa
     assert p.sees("Heartbeat") && p.sees("Edit score")
 }
 
+test "a song chosen in the sidebar while the sounds are shown brings its score along" {
+    let p = testing.phone_of<sinew.Msg>(1440, 810)
+    let app = sinew.App.fresh()
+    app.system = p.system
+    p.fake("synth.load", synth.fake.ready(40.5))
+    p.fake("synth.load_sounds", synth.fake.sounds(sample_sounds()))
+    p.says(mut app, native.Life.Started)
+    p.show(mut app)
+    assert p.tap(mut app, "Sounds page")
+    assert p.equals(app.page, 1u8, "the sounds page")
+    assert p.tap(mut app, "Ash and Candle")
+    assert p.equals(app.page, 0u8, "the score page of the song")
+    assert p.equals(app.meta.title, "Ash and Candle", "the song")
+}
+
 
 test "a recorded note snapped to or past a scene's end goes to the next scene, or the last scene's last step" {
     let p = testing.phone<sinew.Msg>()
