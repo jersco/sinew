@@ -1,0 +1,233 @@
+/// Softer blows and small touches, for a game full of men. `soft` takes the
+/// edge off a blow from the pack's own files (attack eased, highs taken off,
+/// over sooner); `touch` is the hand on wood, stone, cloth or iron.
+namespace sketches
+
+/// A slope down by `cut` dB, half of it reached at `f0`, a gentle end at
+/// `top`, and the very bottom kept out: worked on twice the length of FFT.
+pub fn tilt_shelf_stereo(channels: [Vec<f64>], f0: f64, cut_db: f64, top: f64) -> Vec<Vec<f64>> {
+    let pair = stereo_pair(channels)
+    let frames = pair.0.len()
+    if frames == 0 { return [pair.0.clone(), pair.1.clone()] }
+    let size = 2u64 * frames
+    let frequencies = numbers.rfftfreq(size, 1.0 / RATE.to_f64())
+    let shelf = decibel_gain(-cut_db)
+    let gains: Vec<f64> = Vec.with_capacity(frequencies.len())
+    for f in frequencies.view_of() {
+        let ratio = f / f0
+        let floor_ratio = f / 45.0
+        gains.push((1.0 + shelf * ratio * ratio) / (1.0 + ratio * ratio) / (1.0 + (f / top).pow(4.0)).sqrt() * (1.0 - (-floor_ratio * floor_ratio).exp()))
+    }
+    let left_time = tilt_one_channel(pair.0.view_of(), gains.view_of(), size)
+    let right_time = tilt_one_channel(pair.1.view_of(), gains.view_of(), size)
+    [left_time, right_time]
+}
+
+fn tilt_one_channel(values: [f64], gains: [f64], size: u64) -> Vec<f64> {
+    let spectrum = numbers.rfft_n(values, size)
+    let filtered: Vec<numbers.Complex> = Vec.with_capacity(spectrum.len())
+    for k in 0..spectrum.len() {
+        let gain = if k < gains.len() { gains[k] } else { 0.0 }
+        filtered.push(numbers.Complex { re: spectrum[k].re * gain, im: spectrum[k].im * gain })
+    }
+    take_mono(numbers.irfft_n(filtered, size).view_of(), values.len())
+}
+
+/// Ease the attack in: cut everything before the sound first stands up by
+/// more than 3% of its peak (keeping 24 samples of run-up), then round the
+/// first `ms` milliseconds up with a raised cosine.
+pub fn round_attack(channels: [Vec<f64>], ms: f64) -> Vec<Vec<f64>> {
+    let pair = stereo_pair(channels)
+    let frames = pair.0.len()
+    if frames == 0 { return [pair.0.clone(), pair.1.clone()] }
+    let peaks: Vec<f64> = Vec.with_capacity(frames)
+    for i in 0..frames {
+        let left = pair.0[i].abs()
+        let right = if i < pair.1.len() { pair.1[i].abs() } else { 0.0 }
+        peaks.push(if left > right { left } else { right })
+    }
+    let top = numbers.maximum(peaks.view_of())
+    let first = first_above(peaks.view_of(), top * 0.03)
+    let start = if first > 24u64 { first - 24u64 } else { 0u64 }
+    let cut = slice_stereo_count(channels, start, frames)
+    let fade = sample_count(ms * 0.001)
+    let kept = if fade < frame_count(cut.view_of()) { fade } else { frame_count(cut.view_of()) }
+    let out: Vec<Vec<f64>> = Vec.with_capacity(cut.len())
+    for channel in cut.view_of() {
+        let row: Vec<f64> = Vec.with_capacity(channel.len())
+        for value in channel.view_of() {
+            row.push(value)
+        }
+        out.push(row)
+    }
+    if fade > 0u64 {
+        for channel in 0..out.len() {
+            for j in 0..kept {
+                let u = j.to_f64() / fade.to_f64()
+                let factor = (0.5 - 0.5 * (PI * u).cos()).pow(1.3)
+                out[channel][j] *= factor
+            }
+        }
+    }
+    out
+}
+
+/// How a pack sound is softened: attack rounds over `attack_ms`, `cut_db`
+/// taken off the top above 1.5 kHz, over in `length` seconds at `width`
+/// (1 is the sound's own width, 0.9 a little narrower).
+@derive(Copy)
+pub struct SoftParams {
+    pub attack_ms: f64
+    pub cut_db: f64
+    pub length: f64
+    pub width: f64
+}
+
+/// The softening for a pack sound by name.
+pub fn soft_params(name: str) -> SoftParams {
+    if name == "shield_block" { return SoftParams { attack_ms: 6.0, cut_db: 13.0, length: 0.26, width: 1.0 } }
+    if name == "armor_hit" { return SoftParams { attack_ms: 6.0, cut_db: 13.0, length: 0.24, width: 1.0 } }
+    if name == "sword_flesh" { return SoftParams { attack_ms: 8.0, cut_db: 8.0, length: 0.26, width: 1.0 } }
+    if name == "bone_break" { return SoftParams { attack_ms: 5.0, cut_db: 14.0, length: 0.18, width: 1.0 } }
+    if name == "bow_shot" { return SoftParams { attack_ms: 5.0, cut_db: 6.0, length: 0.24, width: 1.0 } }
+    if name == "arrow_hit" { return SoftParams { attack_ms: 5.0, cut_db: 6.0, length: 0.24, width: 1.0 } }
+    if name == "body_fall" { return SoftParams { attack_ms: 9.0, cut_db: 6.0, length: 0.50, width: 0.9 } }
+    SoftParams { attack_ms: 7.0, cut_db: 8.0, length: 0.30, width: 1.0 }
+}
+
+/// The pack sounds that have a softened form, in the order they are written.
+pub fn soft_kind_names() -> Vec<str> {
+    ["sword_clash", "shield_block", "armor_hit", "sword_flesh", "bone_break", "bow_shot", "arrow_hit", "body_fall"]
+}
+
+/// What a blow sounds like some way off and under other sounds, levelled to
+/// -27 dB by the loudest window.
+pub fn softened_sound(channels: [Vec<f64>], params: SoftParams) -> Vec<Vec<f64>> {
+    let tilted = tilt_shelf_stereo(channels, 1500.0, params.cut_db, 4200.0)
+    let pressed = press_stereo(tilted.view_of(), 0.45, 0.004)
+    let rounded = round_attack(pressed.view_of(), params.attack_ms)
+    let wanted = sample_count(params.length)
+    let frames = frame_count(rounded.view_of())
+    let kept = if wanted < frames { wanted } else { frames }
+    let clipped = slice_stereo_count(rounded.view_of(), 0u64, kept)
+    let t = time_axis(kept)
+    let shaped: Vec<Vec<f64>> = Vec.with_capacity(clipped.len())
+    for channel in clipped.view_of() {
+        let row: Vec<f64> = Vec.with_capacity(kept)
+        for i in 0..kept {
+            let over = if t[i] - params.length * 0.25 > 0.0 { t[i] - params.length * 0.25 } else { 0.0 }
+            let decay = (-over / (params.length * 0.28)).exp()
+            let gate = numbers.clip_value((params.length - t[i]) / 0.04, 0.0, 1.0)
+            row.push(channel[i] * decay * gate)
+        }
+        shaped.push(row)
+    }
+    let middle = mono_mean(shaped.view_of())
+    let widened: Vec<Vec<f64>> = Vec.with_capacity(shaped.len())
+    for channel in shaped.view_of() {
+        let row: Vec<f64> = Vec.with_capacity(kept)
+        for i in 0..kept {
+            row.push(middle[i] + params.width * (channel[i] - middle[i]))
+        }
+        widened.push(row)
+    }
+    loud_stereo(widened.view_of(), -27.0)
+}
+
+/// Filtered noise burst under an envelope, peak-normalised: the touch
+/// sketch's noise helper.
+fn touch_noise(time: [f64], mut rng: numbers.Rng, lo: f64, hi: f64, tau: f64, rise: f64) -> Vec<f64> {
+    let noise = rng.normal_n(0.0, 1.0, time.len())
+    let filtered = band_filter_mono(noise.view_of(), lo, hi, 2.0)
+    let shaped: Vec<f64> = Vec.with_capacity(time.len())
+    for i in 0..time.len() {
+        shaped.push(filtered[i] * (-time[i] / tau).exp() * (1.0 - (-time[i] / rise).exp()))
+    }
+    normalise_peak(shaped.view_of())
+}
+
+/// Add a scaled copy of `term` into `out`, sample by sample.
+fn add_scaled(mut out: Vec<f64>, term: [f64], factor: f64) {
+    let count = if term.len() < out.len() { term.len() } else { out.len() }
+    for i in 0..count {
+        out[i] += factor * term[i]
+    }
+}
+
+/// The hand on wood, stone, cloth, or iron: under a quarter second, without
+/// a note, levelled to -33 dB. The right side is the left delayed a hair.
+pub fn touch_sound(kind: str, mut rng: numbers.Rng) -> Vec<Vec<f64>> {
+    let t = time_axis_for(0.24)
+    let n = t.len()
+    let out: Vec<f64> = Vec.filled(n, 0.0)
+    let v = rng.uniform(0.93, 1.08)
+    if kind == "wood" {
+        add_scaled(mut out, thump(t.view_of(), 205.0 * v, 0.25, 0.018, 0.0016).view_of(), 0.55)
+        add_scaled(mut out, thump(t.view_of(), 430.0 * v, 0.12, 0.013, 0.0012).view_of(), 0.75)
+        add_scaled(mut out, thump(t.view_of(), 690.0 * v, 0.1, 0.008, 0.001).view_of(), 0.35)
+        let noise = touch_noise(t.view_of(), mut rng, 350.0, 1700.0, 0.007, 0.002)
+        add_scaled(mut out, noise.view_of(), 0.9)
+    } else if kind == "stone" {
+        add_scaled(mut out, thump(t.view_of(), 170.0 * v, 0.3, 0.012, 0.0015).view_of(), 0.16)
+        let knock = touch_noise(t.view_of(), mut rng, 430.0, 1000.0, 0.009, 0.001)
+        add_scaled(mut out, knock.view_of(), 1.0)
+        let grit = touch_noise(t.view_of(), mut rng, 520.0, 1300.0, 0.022, 0.006)
+        let delayed = concat_mono([Vec.filled(sample_count(0.026), 0.0), grit])
+        add_scaled(mut out, take_mono(delayed.view_of(), n).view_of(), 0.45)
+    } else if kind == "cloth" {
+        let rustle = touch_noise(t.view_of(), mut rng, 260.0, 1500.0, 0.030, 0.009)
+        add_scaled(mut out, rustle.view_of(), 0.9)
+        add_scaled(mut out, thump(t.view_of(), 120.0 * v, 0.3, 0.022, 0.004).view_of(), 0.25)
+        let later = touch_noise(t.view_of(), mut rng, 350.0, 1900.0, 0.022, 0.012)
+        let delayed = concat_mono([Vec.filled(sample_count(0.045), 0.0), later])
+        add_scaled(mut out, take_mono(delayed.view_of(), n).view_of(), 0.35)
+    } else {
+        add_scaled(mut out, thump(t.view_of(), 190.0 * v, 0.25, 0.012, 0.0015).view_of(), 0.14)
+        let scrape = touch_noise(t.view_of(), mut rng, 600.0, 2200.0, 0.005, 0.001)
+        add_scaled(mut out, scrape.view_of(), 0.45)
+        let freqs: Vec<f64> = [521.0, 733.0, 1127.0, 1741.0, 2390.0]
+        let amps: Vec<f64> = [0.7, 1.0, 0.9, 0.6, 0.25]
+        let taus: Vec<f64> = [0.018, 0.022, 0.017, 0.012, 0.008]
+        let partials: Vec<f64> = Vec.filled(n, 0.0)
+        for part in 0..5u64 {
+            let phase = rng.uniform(0.0, 6.0)
+            for i in 0..n {
+                partials[i] += amps[part] * (TAU * freqs[part] * v * t[i] + phase).sin() * (-t[i] / taus[part]).exp()
+            }
+        }
+        let ring_shaped: Vec<f64> = Vec.with_capacity(n)
+        for i in 0..n {
+            ring_shaped.push(partials[i] * (1.0 - (-t[i] / 0.0012).exp()))
+        }
+        let ring = normalise_peak(ring_shaped.view_of())
+        add_scaled(mut out, ring.view_of(), 1.1)
+    }
+    let filtered = band_filter_mono(out.view_of(), 70.0, 3400.0, 1.0)
+    let rolled = numbers.roll(filtered.view_of(), sample_count(0.0003).to_i64())
+    let both: Vec<Vec<f64>> = [filtered, rolled]
+    let shaped: Vec<Vec<f64>> = Vec.with_capacity(2u64)
+    for channel in both.view_of() {
+        let row: Vec<f64> = Vec.with_capacity(n)
+        for i in 0..n {
+            let gate = numbers.clip_value((0.22 - t[i]) / 0.05, 0.0, 1.0)
+            row.push(channel[i] * gate)
+        }
+        shaped.push(row)
+    }
+    let kept = slice_stereo_count(shaped.view_of(), 0u64, sample_count(0.22))
+    loud_stereo(kept.view_of(), -33.0)
+}
+
+/// The sixteen touch takes, with the seeds the Python script used per take.
+pub fn touch_outputs() -> RenderedOutputs {
+    let sounds: Vec<NamedSound> = Vec.with_capacity(16u64)
+    let kinds: Vec<str> = ["wood", "stone", "cloth", "iron"]
+    for kind in kinds.view_of() {
+        for take in 0..4u64 {
+            let rng = numbers.Rng.from_seeds([take, kind.len(), 7u64])
+            let suffix = if take == 0u64 { "" } else { "-${take}".clone() }
+            sounds.push(named_sound("touch_${kind}${suffix}".clone(), move touch_sound(kind, mut rng)))
+        }
+    }
+    RenderedOutputs { sounds, lines: [] }
+}

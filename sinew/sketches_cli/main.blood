@@ -1,0 +1,379 @@
+/// sketches: the sound sketches of `reference/`, in Blood, one command each
+/// with the script's own arguments.
+///
+///   sketches battle_bed_sketch OUT.wav
+///   sketches board_prototype SRC OUT Q0 DIRECT TILT
+///   sketches calm_demo OUTDIR
+///   sketches chunk_sketch OUTDIR ROOT
+///   sketches fight_sketch OUTDIR
+///   sketches found_sounds RECORDINGS OUTDIR
+///   sketches gore_sketch OUTDIR
+///   sketches life_sounds RECORDINGS OUTDIR
+///   sketches plop_sketch OUTDIR ROOT
+///   sketches soft_sketch OUTDIR
+///
+/// Run from the repository root or from `sinew/`; the pack and music folders
+/// are found either way. Recordings are decoded with ffmpeg (as the Python
+/// tools did), pack and music WAVs are read directly.
+namespace sketches_cli
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        run()
+    }
+}
+
+fn usage() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("usage: sketches COMMAND [ARGS]")
+    std.sys.Stdio.eprintln("  battle_bed_sketch OUT.wav")
+    std.sys.Stdio.eprintln("  board_prototype SRC OUT Q0 DIRECT TILT")
+    std.sys.Stdio.eprintln("  calm_demo OUTDIR")
+    std.sys.Stdio.eprintln("  chunk_sketch OUTDIR ROOT")
+    std.sys.Stdio.eprintln("  fight_sketch OUTDIR")
+    std.sys.Stdio.eprintln("  found_sounds RECORDINGS OUTDIR")
+    std.sys.Stdio.eprintln("  gore_sketch OUTDIR")
+    std.sys.Stdio.eprintln("  life_sounds RECORDINGS OUTDIR")
+    std.sys.Stdio.eprintln("  plop_sketch OUTDIR ROOT")
+    std.sys.Stdio.eprintln("  soft_sketch OUTDIR")
+}
+
+fn say(s: str) needs { std.sys.Stdio } {
+    let line = s.clone()
+    line.push("\n")
+    std.sys.Stdio.write_out(line) catch { _ => () }
+}
+
+fn complain(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("sketches: $s")
+}
+
+fn run() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    let args = std.os.args()
+    if args.len() == 0u64 {
+        usage()
+        return 2u8
+    }
+    let cmd = args[0].clone()
+    if cmd == "battle_bed_sketch" { return cmd_battle(args) }
+    if cmd == "board_prototype" { return cmd_board(args) }
+    if cmd == "calm_demo" { return cmd_calm(args) }
+    if cmd == "chunk_sketch" { return cmd_chunk(args) }
+    if cmd == "fight_sketch" { return cmd_fight(args) }
+    if cmd == "found_sounds" { return cmd_found(args) }
+    if cmd == "gore_sketch" { return cmd_gore(args) }
+    if cmd == "life_sounds" { return cmd_life(args) }
+    if cmd == "plop_sketch" { return cmd_plop(args) }
+    if cmd == "soft_sketch" { return cmd_soft(args) }
+    if cmd == "help" || cmd == "--help" || cmd == "-h" {
+        usage()
+        return 0u8
+    }
+    complain("unknown command \"${cmd}\"")
+    usage()
+    2u8
+}
+
+fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+}
+
+/// The repository prefix: "" at the repository root, "../" inside `sinew/`.
+fn repo_prefix() -> str needs { std.sys.Fs } {
+    if path_exists("sinew/assets/sounds") && path_exists("music/blood-vigil-loops") { return "" }
+    if path_exists("assets/sounds") && path_exists("../music/blood-vigil-loops") { return "../" }
+    if path_exists("sinew/assets/sounds") { return "" }
+    if path_exists("assets/sounds") { return "../" }
+    ""
+}
+
+fn pack_dir() -> str needs { std.sys.Fs } {
+    "${repo_prefix()}sinew/assets/sounds/".clone()
+}
+
+fn load_wav(path: str) -> Option<Vec<Vec<f64>>> needs { std.sys.Fs, std.sys.Stdio } {
+    let bytes = std.sys.Fs.read(path.clone()) catch { std.sys.IoError { .. } => {
+        complain("cannot read ${path}")
+        return .None
+    } }
+    let channels = numbers.wav_load(bytes.view_of()) catch { numbers.WavError.Fail { text } => {
+        complain("${path}: ${text}")
+        return .None
+    } }
+    .Some(channels)
+}
+
+/// Write a sound: mode 0 is the plain 16-bit writer, 1 is 24-bit, and 2 is
+/// ffmpeg-style 16-bit.
+fn write_wav(path: str, channels: Vec<Vec<f64>>, mode: u64) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    let bytes = if mode == 1u64 { numbers.wav_save_24(channels.clone(), 48000u64) } else if mode == 2u64 { numbers.wav_save_16(channels.clone(), 48000u64) } else { numbers.wav_save(channels.clone(), 48000u64) }
+    std.sys.Fs.write(path.clone(), bytes) catch { std.sys.IoError { .. } => {
+        complain("cannot write ${path}")
+        return false
+    } }
+    true
+}
+
+fn ensure_dir(path: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    std.sys.Fs.make_dir_all(path.clone()) catch { std.sys.IoError { .. } => {
+        complain("cannot create folder ${path}")
+        return false
+    } }
+    true
+}
+
+fn write_outputs(out_dir: str, outputs: sketches.RenderedOutputs) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let failed: u8 = 0u8
+    if !ensure_dir(out_dir.clone()) { return 1u8 }
+    for sound in outputs.sounds.view_of() {
+        if !write_wav("${out_dir}/${sound.name}.wav".clone(), sound.channels.clone(), if sound.wide { 1u64 } else if sound.ffmpeg16 { 2u64 } else { 0u64 }) {
+            failed = 1u8
+        }
+    }
+    for line in outputs.lines.view_of() {
+        say(line.clone())
+    }
+    failed
+}
+
+fn ffmpeg_command(args: [str]) -> std.sys.Command {
+    let cmd = std.sys.command("ffmpeg")
+    for arg in args {
+        std.sys.arg(mut cmd, arg.clone())
+    }
+    cmd
+}
+
+fn decode_ffmpeg(path: str, channels_wanted: u64) -> Option<Vec<f64>> needs { std.sys.Process, std.sys.Stdio } {
+    let upmix = if channels_wanted == 2u64 { "2" } else { "1" }
+    let cmd = ffmpeg_command(["-v", "error", "-i", path.clone(), "-f", "f32le", "-ac", upmix, "-ar", "48000", "-"])
+    let out = std.sys.run_bytes(cmd, 0u64) catch { std.sys.IoError { .. } => {
+        complain("cannot run ffmpeg to decode ${path}")
+        return .None
+    } }
+    let ok = match out.status {
+        std.sys.Exit.Code { code } => code == 0u8,
+        _ => false,
+    }
+    if !ok || out.truncated {
+        complain("cannot decode ${path} with ffmpeg")
+        return .None
+    }
+    .Some(numbers.f32_samples_from_bytes(out.stdout.view_of()))
+}
+
+fn decode_mono(path: str) -> Option<Vec<f64>> needs { std.sys.Process, std.sys.Stdio } {
+    decode_ffmpeg(path, 1u64)
+}
+
+fn decode_stereo(path: str) -> Option<Vec<Vec<f64>>> needs { std.sys.Process, std.sys.Stdio } {
+    let samples = decode_ffmpeg(path, 2u64) ?? return .None
+    let frames = samples.len() / 2u64
+    let left: Vec<f64> = Vec.with_capacity(frames)
+    let right: Vec<f64> = Vec.with_capacity(frames)
+    for i in 0..frames {
+        left.push(samples[2u64 * i])
+        right.push(samples[2u64 * i + 1u64])
+    }
+    .Some([left, right])
+}
+
+fn parse_number(text: str, what: str) -> Option<f64> needs { std.sys.Stdio } {
+    let value = std.num.parse_f64(text.clone()) catch { std.Malformed { .. } => {
+        complain("${what} \"${text}\" is not a number")
+        return .None
+    } }
+    .Some(value)
+}
+
+fn cmd_fight(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() < 2u64 {
+        complain("fight_sketch needs an output folder")
+        return 2u8
+    }
+    write_outputs(args[1].clone(), sketches.fight_outputs())
+}
+
+fn cmd_gore(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() < 2u64 {
+        complain("gore_sketch needs an output folder")
+        return 2u8
+    }
+    write_outputs(args[1].clone(), sketches.gore_outputs())
+}
+
+fn cmd_soft(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() < 2u64 {
+        complain("soft_sketch needs an output folder")
+        return 2u8
+    }
+    let out_dir = args[1].clone()
+    if !ensure_dir(out_dir.clone()) { return 1u8 }
+    let failed: u8 = 0u8
+    let pack = pack_dir()
+    for kind in sketches.soft_kind_names() {
+        let params = sketches.soft_params(kind)
+        for variant in 0..4u64 {
+            let stem = sketches.numbered_name(kind, variant)
+            let channels = load_wav("${pack}${stem}.wav".clone()) ?? {
+                failed = 1u8
+                continue
+            }
+            let softened = sketches.softened_sound(channels.view_of(), params)
+            let out_name = sketches.numbered_name("${kind}_soft", variant)
+            if !write_wav("${out_dir}/${out_name}.wav".clone(), softened, 0u64) {
+                failed = 1u8
+            }
+        }
+    }
+    let touches = sketches.touch_outputs()
+    for sound in touches.sounds.view_of() {
+        if !write_wav("${out_dir}/${sound.name}.wav".clone(), sound.channels.clone(), if sound.wide { 1u64 } else if sound.ffmpeg16 { 2u64 } else { 0u64 }) {
+            failed = 1u8
+        }
+    }
+    failed
+}
+
+fn load_softened_files(kinds: [str], pack: str) -> Option<Vec<Vec<Vec<f64>>>> needs { std.sys.Fs, std.sys.Stdio } {
+    let files: Vec<Vec<Vec<f64>>> = Vec.with_capacity(12u64)
+    for kind in kinds {
+        let params = sketches.soft_params(kind)
+        for variant in 0..4u64 {
+            let stem = sketches.numbered_name(kind, variant)
+            let channels = load_wav("${pack}${stem}.wav".clone()) ?? return .None
+            files.push(sketches.softened_sound(channels.view_of(), params))
+        }
+    }
+    .Some(files)
+}
+
+fn cmd_battle(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() < 2u64 {
+        complain("battle_bed_sketch needs an output file")
+        return 2u8
+    }
+    let pack = pack_dir()
+    let iron_kinds: Vec<str> = ["sword_clash", "shield_block", "armor_hit"]
+    let wood_kinds: Vec<str> = ["arrow_hit", "body_fall", "sword_flesh"]
+    let iron = load_softened_files(iron_kinds.view_of(), pack.clone()) ?? return 1u8
+    let wood = load_softened_files(wood_kinds.view_of(), pack.clone()) ?? return 1u8
+    let bed = sketches.battle_bed(iron.view_of(), wood.view_of())
+    if write_wav(args[1].clone(), bed, 0u64) { 0u8 } else { 1u8 }
+}
+
+fn cmd_board(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    if args.len() < 6u64 {
+        complain("board_prototype needs SRC OUT Q0 DIRECT TILT")
+        return 2u8
+    }
+    let q0 = parse_number(args[3].clone(), "Q0") ?? return 2u8
+    let direct = parse_number(args[4].clone(), "DIRECT") ?? return 2u8
+    let tilt = parse_number(args[5].clone(), "TILT") ?? return 2u8
+    let channels = decode_stereo(args[1].clone()) ?? return 1u8
+    let through = sketches.through_board(channels.view_of(), q0, direct, tilt)
+    let peak = sketches.peak_abs_channels(through.view_of())
+    let scaled = sketches.scaled_channels(through.view_of(), if peak > 0.0 { 0.89 / peak } else { 0.0 })
+    say("${sketches.board_modes_default()} modes".clone())
+    if write_wav(args[2].clone(), scaled, 1u64) { 0u8 } else { 1u8 }
+}
+
+fn cmd_chunk(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() < 3u64 {
+        complain("chunk_sketch needs OUTDIR and ROOT")
+        return 2u8
+    }
+    write_outputs(args[1].clone(), sketches.chunk_outputs())
+}
+
+fn cmd_plop(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    if args.len() < 3u64 {
+        complain("plop_sketch needs OUTDIR and ROOT")
+        return 2u8
+    }
+    let out_dir = args[1].clone()
+    let code = write_outputs(out_dir.clone(), sketches.plop_outputs())
+    if code != 0u8 { return code }
+    let spells: Vec<str> = ["spell_fire", "spell_curse", "spell_lightning"]
+    let downs: Vec<f64> = [0.72, 0.62, 0.8]
+    let drives: Vec<f64> = [5.0, 6.0, 3.0]
+    let rates: Vec<f64> = [5.0, 0.8, 9.0]
+    for i in 0..3u64 {
+        let channels = decode_stereo("${out_dir}/F2/${spells[i]}.wav".clone()) ?? return 1u8
+        let dark = sketches.dark_spell_sound(channels.view_of(), downs[i], drives[i], rates[i])
+        let prepared = sketches.prepare_plop_out(dark.view_of())
+        if !write_wav("${out_dir}/d_${spells[i]}.wav".clone(), prepared, 2u64) { return 1u8 }
+    }
+    0u8
+}
+
+fn load_into(mut inputs: Vec<sketches.NamedSound>, name: str, path: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    let channels = load_wav(path) ?? return false
+    inputs.push(sketches.named_sound(name, move channels))
+    true
+}
+
+fn cmd_calm(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() < 2u64 {
+        complain("calm_demo needs an output folder")
+        return 2u8
+    }
+    let out_dir = args[1].clone()
+    let prefix = repo_prefix()
+    let pack = pack_dir()
+    let inputs: Vec<sketches.NamedSound> = Vec.with_capacity(80u64)
+    let ok = true
+    let loop_names: Vec<str> = ["battle-drums", "battle-strings", "battle-brass", "battle-choir"]
+    for name in loop_names.view_of() {
+        if !load_into(mut inputs, name.clone(), "${prefix}music/blood-vigil-loops/${name}.wav".clone()) { ok = false }
+    }
+    if !load_into(mut inputs, "horde", "${pack}horde.wav".clone()) { ok = false }
+    if !load_into(mut inputs, "threat_calm", "${prefix}music/calm/threat_calm.wav".clone()) { ok = false }
+    if !load_into(mut inputs, "battle_calm", "${pack}battle_calm.wav".clone()) { ok = false }
+    if !load_into(mut inputs, "town_calm", "${prefix}music/calm/town_calm.wav".clone()) { ok = false }
+    if !load_into(mut inputs, "night_calm", "${prefix}music/calm/night_calm.wav".clone()) { ok = false }
+    if !load_into(mut inputs, "ram_hit", "${pack}ram_hit.wav".clone()) { ok = false }
+    if !load_into(mut inputs, "wall_fall", "${pack}wall_fall.wav".clone()) { ok = false }
+    let kinds: Vec<str> = ["sword_clash", "shield_block", "armor_hit", "sword_flesh", "bone_break", "bow_shot", "arrow_hit", "body_fall"]
+    for kind in kinds.view_of() {
+        for variant in 0..4u64 {
+            let stem = sketches.numbered_name(kind, variant)
+            if !load_into(mut inputs, stem.clone(), "${pack}${stem}.wav".clone()) { ok = false }
+            let soft_stem = sketches.numbered_name("${kind}_soft", variant)
+            if !load_into(mut inputs, soft_stem.clone(), "${pack}${soft_stem}.wav".clone()) { ok = false }
+        }
+    }
+    if !ok { return 1u8 }
+    let outputs = sketches.calm_demo_outputs(inputs.view_of())
+    say("scale of both ${sketches.format_round2(outputs.scale)}".clone())
+    write_outputs(out_dir, sketches.RenderedOutputs { sounds: outputs.sounds, lines: [] })
+}
+
+fn load_recordings(folder: str, names: [str]) -> Option<Vec<sketches.NamedSound>> needs { std.sys.Process, std.sys.Stdio } {
+    let recordings: Vec<sketches.NamedSound> = Vec.with_capacity(names.len())
+    for name in names {
+        let mono = decode_mono("${folder}/${name}.flac".clone()) ?? return .None
+        let channels: Vec<Vec<f64>> = [mono]
+        recordings.push(sketches.named_sound(name.clone(), move channels))
+    }
+    .Some(recordings)
+}
+
+fn cmd_found(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    if args.len() < 3u64 {
+        complain("found_sounds needs RECORDINGS and OUTDIR")
+        return 2u8
+    }
+    let names: Vec<str> = ["1", "3", "5", "7", "8", "9"]
+    let recordings = load_recordings(args[1].clone(), names.view_of()) ?? return 1u8
+    write_outputs(args[2].clone(), sketches.found_outputs(recordings.view_of()))
+}
+
+fn cmd_life(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    if args.len() < 3u64 {
+        complain("life_sounds needs RECORDINGS and OUTDIR")
+        return 2u8
+    }
+    let names: Vec<str> = ["R01-70", "R07-28", "R08-58", "R10-52", "R12-62", "R16-16", "R18-06", "R18-40", "R19-16", "R22-44", "R24-07", "R26-28", "R27-16", "R27-43"]
+    let recordings = load_recordings(args[1].clone(), names.view_of()) ?? return 1u8
+    write_outputs(args[2].clone(), sketches.life_outputs(recordings.view_of()))
+}

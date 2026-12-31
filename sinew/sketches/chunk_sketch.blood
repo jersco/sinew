@@ -1,0 +1,197 @@
+/// Chunk: the dark slam, chunkier (a double landing, weight at 90-350 Hz),
+/// with a little plop. The drive stop and the out preparation are the plop
+/// sketch's, called directly.
+namespace sketches
+
+/// One part of a chunk row: a size, a gain, and the wait after it.
+@derive(Copy)
+pub struct ChunkPart {
+    pub size: u64
+    pub gain: f64
+    pub wait: f64
+}
+
+fn chunk_table(size: u64, small: f64, middle: f64, large: f64) -> f64 {
+    if size == 0u64 { small } else if size == 1u64 { middle } else { large }
+}
+
+/// One landing of the double slam: a falling drum, a body of partials, and
+/// a crack of filtered noise, all starting at `at`.
+fn chunk_land(time: [f64], mut rng: numbers.Rng, size: u64, low: f64, rise: f64, at: f64, gain: f64, drop: f64, more: f64) -> Vec<f64> {
+    let n = time.len()
+    let tau_drop = chunk_table(size, 0.018, 0.026, 0.034)
+    let tau_drum = chunk_table(size, 0.085, 0.125, 0.19)
+    let body_factor = chunk_table(size, 1.35, 1.0, 0.74)
+    let tt: Vec<f64> = Vec.with_capacity(n)
+    let active: Vec<f64> = Vec.with_capacity(n)
+    let up: Vec<f64> = Vec.with_capacity(n)
+    let freq_steps: Vec<f64> = Vec.with_capacity(n)
+    for t in time {
+        let since = if t - at > 0.0 { t - at } else { 0.0 }
+        let on = if t >= at { 1.0 } else { 0.0 }
+        tt.push(since)
+        active.push(on)
+        up.push((1.0 - (-since / rise).exp()) * on)
+        freq_steps.push(low * (1.0 + drop * (-since / tau_drop).exp()) * on)
+    }
+    let phase = numbers.cumsum(freq_steps.view_of())
+    let drum: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        drum.push((TAU * phase[i] / RATE.to_f64()).sin() * (-tt[i] / tau_drum).exp())
+    }
+    let body_freqs: Vec<f64> = [108.0, 163.0, 231.0, 318.0, 455.0, 690.0]
+    let body_amps: Vec<f64> = [1.0, 0.95, 0.8, 0.6, 0.4, 0.25]
+    let body_taus: Vec<f64> = [0.075, 0.06, 0.045, 0.032, 0.02, 0.012]
+    let body: Vec<f64> = Vec.filled(n, 0.0)
+    for part in 0..6u64 {
+        let wobble = rng.uniform(0.97, 1.03)
+        let phase_off = rng.uniform(0.0, 0.6)
+        for i in 0..n {
+            body[i] += body_amps[part] * (TAU * body_freqs[part] * body_factor * wobble * tt[i] + phase_off).sin() * (-tt[i] / body_taus[part]).exp()
+        }
+    }
+    let crack_noise = rng.normal_n(0.0, 1.0, n)
+    let crack_filtered = band_filter_mono(crack_noise.view_of(), 500.0, 3200.0, 2.0)
+    let out: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let crack = crack_filtered[i] * (-tt[i] / 0.006).exp() * active[i]
+        out.push(gain * up[i] * (drum[i] + (0.62 + 0.25 * more) * body[i]) + gain * 0.30 * crack)
+    }
+    out
+}
+
+/// The chunky slam itself, unprepared. `size` is 0, 1, or 2 (heavier);
+/// `more` thickens the body and the drive.
+pub fn chunk_sound(size: u64, mut rng: numbers.Rng, more: f64) -> Vec<f64> {
+    let n = sample_count(0.5 + 0.17 * size.to_f64())
+    let t = time_axis(n)
+    let low = chunk_table(size, 78.0, 58.0, 43.0) * rng.uniform(0.96, 1.04)
+    let rise = chunk_table(size, 0.0018, 0.003, 0.0045)
+    let gap = chunk_table(size, 0.034, 0.048, 0.066)
+    let first = chunk_land(t.view_of(), mut rng, size, low, rise, 0.0, 0.62, 1.6, more)
+    let second = chunk_land(t.view_of(), mut rng, size, low, rise, gap, 1.0, 2.4, more)
+    let plop_base = chunk_table(size, 300.0, 215.0, 150.0)
+    let plop_freq: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let climb = numbers.clip_value((t[i] - gap) / 0.075, 0.0, 1.0)
+        plop_freq.push(plop_base * (1.0 + 1.3 * climb.pow(1.6)))
+    }
+    let plop_phase = numbers.cumsum(plop_freq.view_of())
+    let plop_wave: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let since = if t[i] - gap > 0.0 { t[i] - gap } else { 0.0 }
+        plop_wave.push((TAU * plop_phase[i] / RATE.to_f64()).sin() * (-since / 0.04).exp() * (1.0 - (-since / 0.003).exp()))
+    }
+    let grit: Vec<f64> = Vec.filled(n, 0.0)
+    let grain_count = 18u64 + 20u64 * size
+    for _grain in 0..grain_count {
+        let candidate = sample_count(gap + 0.03 + rng.exponential(0.075))
+        let limit = if n > 1500u64 { n - 1500u64 } else { 0u64 }
+        let at = if candidate < limit { candidate } else { limit }
+        let u = time_axis(1500u64)
+        let amp = rng.uniform(0.2, 1.0)
+        let freq = rng.uniform(260.0, 1700.0)
+        let tau = rng.uniform(0.002, 0.008)
+        if at + 1500u64 <= n {
+            for j in 0..1500u64 {
+                grit[at + j] += amp * (-(at.to_f64() / RATE.to_f64()) / 0.13).exp() * (TAU * freq * u[j]).sin() * (-u[j] / tau).exp()
+            }
+        }
+    }
+    let chain_freqs: Vec<f64> = [734.0, 1108.0, 1890.0]
+    let chain_taus: Vec<f64> = [0.14, 0.1, 0.07]
+    let chain: Vec<f64> = Vec.filled(n, 0.0)
+    for part in 0..3u64 {
+        let wobble = rng.uniform(0.985, 1.015)
+        for i in 0..n {
+            chain[i] += 0.07 * (TAU * chain_freqs[part] * wobble * t[i]).sin() * (-t[i] / chain_taus[part]).exp()
+        }
+    }
+    for i in 0..n {
+        chain[i] *= 1.0 - (-t[i] / 0.012).exp()
+    }
+    let joined: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        joined.push(first[i] + second[i] + 0.34 * plop_wave[i])
+    }
+    let peak = peak_abs(joined.view_of())
+    let bashed: Vec<f64> = Vec.with_capacity(n)
+    for value in joined.view_of() {
+        bashed.push(if peak > 0.0 { value / peak } else { 0.0 })
+    }
+    let driven = drive_hum_removed_mono(bashed.view_of(), 2.3 + 0.9 * more, 0.25)
+    let dust_noise = rng.normal_n(0.0, 1.0, n)
+    let dust_filtered = band_filter_mono(dust_noise.view_of(), 180.0, 1700.0, 2.0)
+    let dust_shaped: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        dust_shaped.push(dust_filtered[i] * (-t[i] / 0.1).exp() * (1.0 - (-t[i] / 0.02).exp()))
+    }
+    let dust_driven = drive_hum_removed_mono(dust_shaped.view_of(), 2.0, 0.25)
+    let mixed: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        mixed.push(driven[i] * 0.9 + 0.25 * bashed[i] + 0.26 * grit[i] + chain[i] + 0.22 * dust_driven[i])
+    }
+    let filtered = band_filter_mono(mixed.view_of(), 30.0, 6500.0, 1.0)
+    let faded: Vec<f64> = Vec.with_capacity(n)
+    for value in filtered.view_of() {
+        faded.push(value)
+    }
+    fade_out_end_mono(mut faded, sample_count(0.14), 2.0)
+    faded
+}
+
+/// A row of chunks with their waits, laid end to end.
+pub fn chunk_row(parts: [ChunkPart], mut rng: numbers.Rng, more: f64) -> Vec<f64> {
+    let pieces: Vec<Vec<f64>> = Vec.with_capacity(2u64 * parts.len())
+    for part in parts {
+        let hit = chunk_sound(part.size, mut rng, more)
+        let gained: Vec<f64> = Vec.with_capacity(hit.len())
+        for value in hit.view_of() {
+            gained.push(value * part.gain)
+        }
+        pieces.push(gained)
+        pieces.push(Vec.filled(sample_count(part.wait), 0.0))
+    }
+    concat_mono(pieces.view_of())
+}
+
+/// The three chunk rows: the row, the row with
+/// more in it, and nine trimmed hits walking to a last heavy one.
+pub fn chunk_outputs() -> RenderedOutputs {
+    let sounds: Vec<NamedSound> = Vec.with_capacity(3u64)
+    let rng = numbers.Rng.from_seed(9u64)
+    let row_a: Vec<ChunkPart> = [
+        ChunkPart { size: 0u64, gain: 0.75, wait: 0.2 },
+        ChunkPart { size: 0u64, gain: 0.75, wait: 0.2 },
+        ChunkPart { size: 1u64, gain: 0.87, wait: 0.25 },
+        ChunkPart { size: 1u64, gain: 0.87, wait: 0.25 },
+        ChunkPart { size: 2u64, gain: 1.0, wait: 0.3 },
+    ]
+    let main_row = chunk_row(row_a.view_of(), mut rng, 0.0)
+    sounds.push(named_ffmpeg_sound("k_main", move prepare_plop_out_mono(main_row.view_of())))
+    let more_row = chunk_row(row_a.view_of(), mut rng, 1.0)
+    sounds.push(named_ffmpeg_sound("k_more", move prepare_plop_out_mono(more_row.view_of())))
+    let pieces: Vec<Vec<f64>> = Vec.with_capacity(19u64)
+    let trimmed = sample_count(0.24)
+    let held = sample_count(0.18)
+    let fade_line = concat_mono([Vec.filled(held, 1.0), numbers.linspace(1.0, 0.0, trimmed - held).clone()])
+    for _hit in 0..9u64 {
+        let raw = chunk_sound(0u64, mut rng, 0.0)
+        let cut = take_mono(raw.view_of(), trimmed)
+        let faded: Vec<f64> = Vec.with_capacity(cut.len())
+        for i in 0..cut.len() {
+            faded.push(cut[i] * fade_line[i])
+        }
+        pieces.push(faded)
+        pieces.push(Vec.filled(sample_count(0.02), 0.0))
+    }
+    let last = chunk_sound(2u64, mut rng, 0.0)
+    let last_gained: Vec<f64> = Vec.with_capacity(last.len())
+    for value in last.view_of() {
+        last_gained.push(value * 1.15)
+    }
+    pieces.push(last_gained)
+    let wall = concat_mono(pieces.view_of())
+    sounds.push(named_ffmpeg_sound("k_wall", move prepare_plop_out_mono(wall.view_of())))
+    RenderedOutputs { sounds, lines: [] }
+}

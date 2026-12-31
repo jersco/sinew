@@ -1,0 +1,215 @@
+/// The same 20 s of a fight twice: every sound at full level, and the calm
+/// set at the levels advised to the game. The caller loads the pack and
+/// music files as named sounds (loop names, `horde`, the calm beds, event
+/// sounds by file name, `ram_hit`, `wall_fall`); this lays them out.
+namespace sketches
+
+/// One event in the demo: when, which pack sound (kind and variant), where
+/// panned, and how far off its advised level.
+pub struct CalmEvent {
+    pub at: f64
+    pub kind: str
+    pub variant: u64
+    pub pan: f64
+    pub gain_db: f64
+}
+
+/// The demo's outputs, and the one scale both versions were printed at.
+pub struct CalmOutputs {
+    pub sounds: Vec<NamedSound>
+    pub scale: f64
+}
+
+/// A pack sound's file name stem for a variant: the plain name for the
+/// first, `name-2` style after that (variants here are 0-based).
+pub fn numbered_name(base: str, variant: u64) -> str {
+    if variant == 0u64 { base.clone() } else { "${base}-${variant}".clone() }
+}
+
+fn event_before(left: CalmEvent, right: CalmEvent) -> bool {
+    if left.at != right.at { return left.at < right.at }
+    if left.kind != right.kind { return left.kind < right.kind }
+    if left.variant != right.variant { return left.variant < right.variant }
+    if left.pan != right.pan { return left.pan < right.pan }
+    left.gain_db < right.gain_db
+}
+
+/// The 43 events of the demo, drawn from seed 5 and sorted by time (then
+/// kind, variant, pan, gain, as a tuple sort does).
+pub fn calm_events() -> Vec<CalmEvent> {
+    let rng = numbers.Rng.from_seed(5u64)
+    let kinds: Vec<str> = ["sword_clash", "shield_block", "armor_hit", "sword_flesh", "bone_break", "bow_shot", "arrow_hit", "body_fall"]
+    let counts: Vec<u64> = [10u64, 6u64, 6u64, 5u64, 2u64, 5u64, 5u64, 4u64]
+    let events: Vec<CalmEvent> = Vec.with_capacity(43u64)
+    for k in 0..kinds.len() {
+        for _repeat in 0..counts[k] {
+            let at = rng.uniform(0.5, 18.5)
+            let variant = rng.integers_upto(4i64).to_u64()
+            let pan = rng.uniform(-0.7, 0.7)
+            let gain = rng.normal(0.0, 1.5)
+            events.push(CalmEvent { at, kind: kinds[k].clone(), variant, pan, gain_db: gain })
+        }
+    }
+    // Selection sort by the tuple order; 43 events, and equal events are
+    // interchangeable, so stability does not matter here.
+    let sorted: Vec<CalmEvent> = Vec.with_capacity(events.len())
+    let used: Vec<bool> = Vec.filled(events.len(), false)
+    for _round in 0..events.len() {
+        let best: u64 = 0
+        let have_best = false
+        for i in 0..events.len() {
+            if used[i] { continue }
+            if !have_best || event_before(events[i].clone(), events[best].clone()) {
+                best = i
+                have_best = true
+            }
+        }
+        used[best] = true
+        sorted.push(events[best].clone())
+    }
+    sorted
+}
+
+/// A 20 s bed from a looping file: the file doubled end to end, cut from
+/// `t0`, at `gain_db`.
+pub fn calm_bed_segment(channels: [Vec<f64>], gain_db: f64, t0: f64) -> Vec<Vec<f64>> {
+    let pieces: Vec<Vec<Vec<f64>>> = [clone_channels(channels), clone_channels(channels)]
+    let doubled = concat_stereo(pieces.view_of())
+    let start = sample_count(t0)
+    let stop = sample_count(t0 + 20.0)
+    let cut = slice_stereo_count(doubled.view_of(), start, stop)
+    scaled_channels(cut.view_of(), decibel_gain(gain_db))
+}
+
+/// Lay a sound into the demo at a time and pan, at a decibel level.
+pub fn calm_put(mut dest: Vec<Vec<f64>>, src: [Vec<f64>], at: f64, gain_db: f64, pan: f64) {
+    let pair = stereo_pair(src)
+    let frames = frame_count(dest.view_of())
+    let start = sample_count(at)
+    if start >= frames { return }
+    let angle = (pan + 1.0) * PI / 4.0
+    let gain = decibel_gain(gain_db)
+    let root2 = (2.0f64).sqrt()
+    let left_count = if pair.0.len() < frames - start { pair.0.len() } else { frames - start }
+    for j in 0..left_count {
+        dest[0][start + j] += pair.0[j] * gain * angle.cos() * root2
+    }
+    if dest.len() > 1u64 {
+        let right_count = if pair.1.len() < frames - start { pair.1.len() } else { frames - start }
+        for j in 0..right_count {
+            dest[1][start + j] += pair.1[j] * gain * angle.sin() * root2
+        }
+    }
+}
+
+/// Fade the first and last 0.4 s of a bed in and out, straight lines.
+pub fn calm_ends(channels: [Vec<f64>]) -> Vec<Vec<f64>> {
+    let pair = stereo_pair(channels)
+    let sources: Vec<Vec<f64>> = [pair.0.clone(), pair.1.clone()]
+    let frames = frame_count(sources.view_of())
+    let fade = sample_count(0.4)
+    let kept = if fade < frames { fade } else { frames }
+    let line = numbers.linspace(0.0, 1.0, kept)
+    let out: Vec<Vec<f64>> = Vec.with_capacity(2u64)
+    for channel in sources.view_of() {
+        let row: Vec<f64> = Vec.with_capacity(channel.len())
+        for value in channel.view_of() {
+            row.push(value)
+        }
+        out.push(row)
+    }
+    if kept > 0u64 {
+        for channel in 0..out.len() {
+            for j in 0..kept {
+                out[channel][j] *= line[j]
+                out[channel][out[channel].len() - 1u64 - j] *= line[j]
+            }
+        }
+    }
+    out
+}
+
+fn find_sound(inputs: [NamedSound], name: str) -> Vec<Vec<f64>> {
+    for sound in inputs {
+        if sound.name == name { return sound.channels.clone() }
+    }
+    []
+}
+
+fn add_stereo(left: [Vec<f64>], right: [Vec<f64>]) -> Vec<Vec<f64>> {
+    let a = stereo_pair(left)
+    let b = stereo_pair(right)
+    let count = if a.0.len() < b.0.len() { a.0.len() } else { b.0.len() }
+    let left_row: Vec<f64> = Vec.with_capacity(count)
+    let right_row: Vec<f64> = Vec.with_capacity(count)
+    for i in 0..count {
+        left_row.push(a.0[i] + b.0[i])
+        right_row.push(a.1[i] + b.1[i])
+    }
+    [left_row, right_row]
+}
+
+/// The whole demo: before and after, printed at one scale taken from the
+/// before version's peak, plus the town and night beds at -3 dB.
+pub fn calm_demo_outputs(inputs: [NamedSound]) -> CalmOutputs {
+    let events = calm_events()
+    let                      loop_names: Vec<str> = ["battle-drums", "battle-strings", "battle-brass", "battle-choir"]
+    let before: Vec<Vec<f64>> = []
+    for name in loop_names.view_of() {
+        let bed = calm_bed_segment(find_sound(inputs, name.clone()).view_of(), 0.0, 0.0)
+        if before.len() == 0u64 { before = bed.clone() } else { before = add_stereo(before.view_of(), bed.view_of()) }
+    }
+    let horde = calm_bed_segment(find_sound(inputs, "horde").view_of(), 0.0, 0.0)
+    before = add_stereo(before.view_of(), horde.view_of())
+    for event in events.view_of() {
+        let file = numbered_name(event.kind.clone(), event.variant)
+        let sound = find_sound(inputs, file)
+        calm_put(mut before, sound.view_of(), event.at, 0.0, event.pan)
+    }
+    calm_put(mut before, find_sound(inputs, "ram_hit").view_of(), 6.0, 0.0, 0.0)
+    calm_put(mut before, find_sound(inputs, "wall_fall").view_of(), 13.5, 0.0, 0.0)
+    let threat = calm_bed_segment(find_sound(inputs, "threat_calm").view_of(), 0.0, 0.0)
+    let battle_calm = calm_bed_segment(find_sound(inputs, "battle_calm").view_of(), 0.0, 0.0)
+    let after = add_stereo(threat.view_of(), battle_calm.view_of())
+    let last: Vec<f64> = [-9.0, -9.0, -9.0]
+    let said_kinds: Vec<str> = []
+    let said_times: Vec<f64> = []
+    for event in events.view_of() {
+        let said_at: f64 = -9.0
+        for s in 0..said_kinds.len() {
+            if said_kinds[s] == event.kind { said_at = said_times[s] }
+        }
+        // At most 3 at once, and the same sound not again within 120 ms.
+        if event.at - said_at < 0.12 || event.at - last[0] < 0.35 { continue }
+        last[0] = last[1]
+        last[1] = last[2]
+        last[2] = event.at
+        let seen = said_at != -9.0
+        if seen {
+            for s in 0..said_kinds.len() {
+                if said_kinds[s] == event.kind { said_times[s] = event.at }
+            }
+        } else {
+            said_kinds.push(event.kind.clone())
+            said_times.push(event.at)
+        }
+        let file = numbered_name("${event.kind}_soft".clone(), event.variant)
+        let sound = find_sound(inputs, file)
+        calm_put(mut after, sound.view_of(), event.at, -5.0 + event.gain_db, event.pan * 0.7)
+    }
+    calm_put(mut after, find_sound(inputs, "ram_hit").view_of(), 6.0, -12.0, 0.0)
+    calm_put(mut after, find_sound(inputs, "wall_fall").view_of(), 13.5, -12.0, 0.0)
+    let before_ended = calm_ends(before.view_of())
+    let after_ended = calm_ends(after.view_of())
+    let peak = peak_abs_channels(before_ended.view_of())
+    let scale = if peak > 0.0 { 0.89 / peak } else { 0.0 }
+    let town = calm_ends(calm_bed_segment(find_sound(inputs, "town_calm").view_of(), -3.0, 7.0).view_of())
+    let night = calm_ends(calm_bed_segment(find_sound(inputs, "night_calm").view_of(), -3.0, 4.0).view_of())
+    let sounds: Vec<NamedSound> = [
+        named_sound("before", move scaled_channels(before_ended.view_of(), scale)),
+        named_sound("after", move scaled_channels(after_ended.view_of(), scale)),
+        named_sound("town", move town),
+        named_sound("night", move night),
+    ]
+    CalmOutputs { sounds, scale }
+}

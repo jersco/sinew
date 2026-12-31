@@ -1,6 +1,6 @@
 # Found sounds
 
-Horse, ice and water, cut from real recordings and made soft by `reference/found_sounds.py`. The recordings are from the SSE Library (USC Cinema / Sunset Editorial) on archive.org, all CC0 1.0 (public domain), so these files are free to use too.
+Horse, ice and water, cut from real recordings and made soft by `sinew/sketches/found_sounds.blood`. The recordings are from the SSE Library (USC Cinema / Sunset Editorial) on archive.org, all CC0 1.0 (public domain), so these files are free to use too.
 
 - horse_neigh: 1 and 5. horse_gallop: every hoof is a real step from 3, laid out as a new four second loop. ice_break: 7 and 8. body_water: the water of 9, with a made slap and gulp.
 

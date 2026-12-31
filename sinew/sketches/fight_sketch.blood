@@ -1,0 +1,607 @@
+/// Sketches for the fight, measured against real weapons: three clashes and
+/// three cuts, the bow, the flying arrow, wood and body hits, a volley, and
+/// rows of each. Every draw comes from the caller's stream, in the order the
+/// Python sketch drew them, so the samples land where the Python's did.
+namespace sketches
+
+fn kind_letter(kind: i64) -> str {
+    if kind == 1 { "B" } else if kind == 2 { "C" } else { "A" }
+}
+
+/// A steel bar held at one end: bending modes rising with the square and
+/// twisting modes evenly, the hand killing the low ones. Each mode is a close
+/// pair, so it shimmers. Frequencies are all drawn first (as the Python list
+/// comprehension drew them), then only the first sixty are sounded.
+pub fn steel_blade(time: [f64], mut rng: numbers.Rng, f1: f64, damp: f64, peak: f64) -> Vec<f64> {
+    let raw: Vec<f64> = Vec.with_capacity(54u64)
+    for k in 1..40u64 {
+        let step = (k.to_f64() + 0.5) / 1.5
+        raw.push(f1 * step * step)
+    }
+    for k in 1..16u64 {
+        raw.push(f1 * 9.3 * k.to_f64())
+    }
+    let shifted: Vec<f64> = Vec.with_capacity(raw.len())
+    for f in raw.view_of() {
+        if f > 420.0 && f < 9500.0 {
+            shifted.push(f * rng.uniform(0.985, 1.015))
+        }
+    }
+    let out: Vec<f64> = Vec.filled(time.len(), 0.0)
+    for mode in 0..shifted.len() {
+        if mode >= 60u64 { break }
+        let f = shifted[mode]
+        let tau = damp * (1100.0 / f).pow(0.4) * rng.uniform(0.6, 1.25)
+        let log_ratio = (f / peak).ln() / 0.72
+        let amp = rng.uniform(0.35, 1.0) * (-0.5 * log_ratio * log_ratio).exp()
+        let detune = rng.uniform(0.0008, 0.003)
+        for pair in 0..2u64 {
+            let q = if pair == 0u64 { 1.0 } else { 1.0 + detune }
+            let phase = rng.uniform(0.0, 6.28)
+            for i in 0..time.len() {
+                let t = time[i]
+                let envelope = 0.86 * (-t / (0.16 * tau)).exp() + 0.14 * (-t / tau).exp()
+                out[i] += amp * 0.5 * (TAU * f * q * t + phase).sin() * envelope
+            }
+        }
+    }
+    out
+}
+
+/// Edges do not meet once: they chatter for some milliseconds. Returns the
+/// chatter envelope, normalised by the window sum.
+pub fn contact_chatter(total: u64, mut rng: numbers.Rng, count: u64, spread: f64, width: f64) -> Vec<f64> {
+    let out: Vec<f64> = Vec.filled(total, 0.0)
+    let times: Vec<f64> = [0.0]
+    for value in rng.exponential_n(spread, count) {
+        times.push(value)
+    }
+    times = numbers.sorted_values(times.view_of())
+    let half = sample_count(width)
+    let window_full = numbers.hanning(2u64 * half + 1u64)
+    let window = slice_mono(window_full.view_of(), 1i64, (window_full.len() - 1u64).to_i64())
+    let window_sum = numbers.sum_values(window.view_of())
+    for i in 0..times.len() {
+        let at = sample_count(times[i])
+        let draw = rng.uniform(0.45, 1.0)
+        let first_factor = if i == 0u64 { 0.8 } else { 1.0 }
+        if at >= total { continue }
+        let count_here = window.len()
+        if count_here > total - at { count_here = total - at }
+        for j in 0..count_here {
+            out[at + j] += window[j] * draw * first_factor
+        }
+    }
+    let result: Vec<f64> = Vec.with_capacity(total)
+    for value in out.view_of() {
+        result.push(if window_sum != 0.0 { value / window_sum } else { 0.0 })
+    }
+    result
+}
+
+/// An edge drawn along an edge: rough slip through a moving resonance.
+pub fn scrape_edge(time: [f64], mut rng: numbers.Rng, dur: f64, f0: f64, f1: f64) -> Vec<f64> {
+    let n = time.len()
+    let noise = rng.normal_n(0.0, 1.0, n)
+    let shaped: Vec<f64> = Vec.with_capacity(n)
+    let slip_freq: Vec<f64> = Vec.with_capacity(n)
+    let sweep_freq: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let t = time[i]
+        let rise = numbers.clip_value(t / 0.012, 0.0, 1.0)
+        let past_half = if t - dur * 0.5 > 0.0 { t - dur * 0.5 } else { 0.0 }
+        let decay = (-past_half / (dur * 0.35)).exp()
+        shaped.push(noise[i] * (rise * decay))
+        let u = numbers.clip_value(t / dur, 0.0, 1.0)
+        slip_freq.push(170.0 + 260.0 * u)
+        sweep_freq.push(f0 * (f1 / f0).pow(u))
+    }
+    let slip_phase = numbers.cumsum(slip_freq.view_of())
+    for i in 0..n {
+        let slipped = (TAU * slip_phase[i] / RATE.to_f64()).sin().abs()
+        let slip = 0.45 + 0.55 * slipped * slipped * slipped
+        shaped[i] *= slip
+    }
+    let rung = resonance_sweep(shaped.view_of(), sweep_freq.view_of(), 0.16)
+    normalise_peak(rung.view_of())
+}
+
+/// A whoosh: noise rung through a resonance that rises and falls in pitch,
+/// under a bell-shaped envelope centred at `at`.
+pub fn whoosh_sound(time: [f64], mut rng: numbers.Rng, at: f64, width: f64, f0: f64, f1: f64) -> Vec<f64> {
+    let noise = rng.normal_n(0.0, 1.0, time.len())
+    let centre: Vec<f64> = Vec.with_capacity(time.len())
+    let envelope: Vec<f64> = Vec.with_capacity(time.len())
+    for t in time {
+        let lift = (t - at) / (width * 0.8)
+        centre.push(f0 + (f1 - f0) * (-0.5 * lift * lift).exp())
+        let bell = (t - at) / width
+        envelope.push((-0.5 * bell * bell).exp())
+    }
+    let rung = resonance_sweep(noise.view_of(), centre.view_of(), 0.55)
+    let shaped: Vec<f64> = Vec.with_capacity(time.len())
+    for i in 0..time.len() {
+        shaped.push(rung[i] * envelope[i])
+    }
+    normalise_peak(shaped.view_of())
+}
+
+/// Flesh: many small sucking pops, dense at first, each falling in pitch.
+pub fn wet_pops(time: [f64], mut rng: numbers.Rng, at: f64, dur: f64, count: u64, lo: f64, hi: f64) -> Vec<f64> {
+    let out: Vec<f64> = Vec.filled(time.len(), 0.0)
+    for _pop in 0..count {
+        let start = at + rng.exponential(dur)
+        let u = time_axis_for(rng.uniform(0.008, 0.034))
+        let base = rng.uniform(lo, hi)
+        let stretch = rng.uniform(0.4, 1.6)
+        let freq: Vec<f64> = Vec.with_capacity(u.len())
+        for t in u.view_of() {
+            freq.push(base * (1.0 + stretch * (-t / 0.006).exp()))
+        }
+        let phase = numbers.cumsum(freq.view_of())
+        let window = numbers.hanning(u.len())
+        let pop: Vec<f64> = Vec.with_capacity(u.len())
+        for i in 0..u.len() {
+            pop.push((TAU * phase[i] / RATE.to_f64()).sin() * window[i] * (-u[i] / 0.012).exp())
+        }
+        let gain = rng.uniform(0.15, 1.0) * (-(start - at) / (dur * 2.0)).exp()
+        add_at_mono(mut out, pop.view_of(), start, gain)
+    }
+    let lifted: Vec<f64> = Vec.with_capacity(out.len())
+    for value in out.view_of() {
+        lifted.push(value + 1e-9)
+    }
+    normalise_peak(lifted.view_of())
+}
+
+/// Weighted sum of damped sines for the clash's low clang: each partial gets
+/// a drawn frequency wobble and a drawn phase, in order.
+fn clang_tones(time: [f64], mut rng: numbers.Rng, freqs: [f64], amps: [f64], taus: [f64]) -> Vec<f64> {
+    let out: Vec<f64> = Vec.filled(time.len(), 0.0)
+    for part in 0..freqs.len() {
+        let f = freqs[part] * rng.uniform(0.98, 1.02)
+        let phase = rng.uniform(0.0, 6.0)
+        for i in 0..time.len() {
+            let t = time[i]
+            out[i] += amps[part] * (TAU * f * t + phase).sin() * (-t / taus[part]).exp()
+        }
+    }
+    out
+}
+
+/// A clash of steel. Kind 0 is a real steel (A), 1 a heavy blade (B), 2 the
+/// dirtiest (C). Ends trimmed and peaked like every fight sketch.
+pub fn clash_hit(kind: i64, mut rng: numbers.Rng) -> Vec<Vec<f64>> {
+    let f1 = if kind == 1 { 17.0 } else if kind == 2 { 13.5 } else { 27.0 }
+    let damp = if kind == 1 { 0.32 } else if kind == 2 { 0.34 } else { 0.26 }
+    let cnt: u64 = if kind == 1 { 8u64 } else if kind == 2 { 10u64 } else { 6u64 }
+    let spread = if kind == 1 { 0.006 } else if kind == 2 { 0.008 } else { 0.004 }
+    let width = if kind == 1 { 0.00014 } else if kind == 2 { 0.00018 } else { 0.0001 }
+    let sl = if kind == 1 { 0.20 } else if kind == 2 { 0.26 } else { 0.13 }
+    let low = if kind == 1 { 0.55 } else if kind == 2 { 0.80 } else { 0.12 }
+    let dr: f64 = if kind == 1 { 0.5 } else if kind == 2 { 1.6 } else { 0.0 }
+    let pk = if kind == 1 { 2700.0 } else if kind == 2 { 2100.0 } else { 3600.0 }
+    let n = sample_count(1.6)
+    let t = time_axis(n)
+    let contact = contact_chatter(sample_count(0.08), mut rng, cnt, spread, width)
+    let first_blade = steel_blade(t.view_of(), mut rng, f1, damp, pk)
+    let shift = rng.uniform(1.12, 1.24)
+    let second_blade = steel_blade(t.view_of(), mut rng, f1 * shift, damp * 0.8, pk)
+    let mixed: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        mixed.push(first_blade[i] + 0.8 * second_blade[i])
+    }
+    let struck = numbers.fft_convolve(mixed.view_of(), contact.view_of())
+    let o = normalise_peak(take_mono(struck.view_of(), n).view_of())
+    let scrape = scrape_edge(time_axis_for(0.5).view_of(), mut rng, sl, if kind == 0 { 1500.0 } else { 900.0 }, if kind == 0 { 3600.0 } else { 2300.0 })
+    let crack_noise = rng.normal_n(0.0, 1.0, n)
+    let crack_filtered = band_filter_mono(crack_noise.view_of(), 1100.0, 8000.0, 2.0)
+    let crack: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        crack.push(crack_filtered[i] * ((-t[i] / 0.006).exp() + 0.22 * (-t[i] / 0.05).exp()))
+    }
+    add_at_mono(mut o, scrape.view_of(), 0.006, 0.42)
+    let crack_norm = normalise_peak(crack.view_of())
+    for i in 0..n {
+        o[i] += 0.6 * crack_norm[i]
+    }
+    if kind != 0 {
+        let clang = clang_tones(t.view_of(), mut rng, [262.0, 397.0, 611.0, 873.0], [0.8, 1.0, 0.9, 0.7], [0.05, 0.06, 0.07, 0.06])
+        let clang_risen: Vec<f64> = Vec.with_capacity(n)
+        for i in 0..n {
+            clang_risen.push(clang[i] * (1.0 - (-t[i] / 0.0015).exp()))
+        }
+        let clang_norm = normalise_peak(clang_risen.view_of())
+        let main_thump = thump(t.view_of(), if kind == 1 { 92.0 } else { 74.0 }, 1.7, 0.075, 0.003)
+        let high_thump = thump(t.view_of(), 178.0, 0.6, 0.05, 0.003)
+        for i in 0..n {
+            o[i] += low * 0.45 * clang_norm[i] + low * 1.0 * main_thump[i] + low * 0.7 * high_thump[i]
+        }
+    }
+    if dr != 0.0 {
+        let driven = drive_normalised(o.view_of(), 1.2 + 1.5 * dr, 0.25)
+        let plain = normalise_peak(o.view_of())
+        for i in 0..n {
+            o[i] = 0.72 * driven[i] + 0.28 * plain[i]
+        }
+    }
+    if kind == 2 {
+        let grime_noise = rng.normal_n(0.0, 1.0, n)
+        let grime_filtered = band_filter_mono(grime_noise.view_of(), 140.0, 900.0, 2.0)
+        let grime: Vec<f64> = Vec.with_capacity(n)
+        for i in 0..n {
+            let gate = 0.5 + 0.5 * sign_of((TAU * 47.0 * t[i]).sin())
+            grime.push(grime_filtered[i] * (-t[i] / 0.16).exp() * (1.0 - (-t[i] / 0.01).exp()) * gate)
+        }
+        let grime_driven = drive_normalised(grime.view_of(), 3.0, 0.25)
+        for i in 0..n {
+            o[i] += 0.20 * grime_driven[i]
+        }
+    }
+    let hi = if kind == 1 { 7000.0 } else if kind == 2 { 6200.0 } else { 9000.0 }
+    let filtered = band_filter_mono(o.view_of(), 40.0, hi, 1.0)
+    let room_seconds = if kind == 1 { 0.9 } else if kind == 2 { 1.2 } else { 0.7 }
+    let room_wet = if kind == 1 { 0.28 } else if kind == 2 { 0.36 } else { 0.22 }
+    trim_end_stereo(room_reverb(filtered.view_of(), room_seconds, room_wet, 5u64).view_of(), -58.0)
+}
+
+/// A cut: the whoosh in, a slit, wet pops, and for the heavy kinds a ring and
+/// a dirty stop. Kinds as in `clash_hit`.
+pub fn cut_hit(kind: i64, mut rng: numbers.Rng) -> Vec<Vec<f64>> {
+    let t = time_axis_for(0.95)
+    let n = t.len()
+    let hit_time: f64 = 0.085
+    let out: Vec<f64> = Vec.filled(n, 0.0)
+    let pre = whoosh_sound(time_axis_for(0.24).view_of(), mut rng, 0.075, 0.03, 350.0, if kind == 1 { 1300.0 } else if kind == 2 { 1000.0 } else { 1900.0 })
+    add_at_mono(mut out, pre.view_of(), 0.0, 0.32)
+    let f0 = if kind == 1 { 94.0 } else if kind == 2 { 74.0 } else { 118.0 }
+    let amp = if kind == 1 { 0.8 } else if kind == 2 { 0.9 } else { 0.7 }
+    let tau = if kind == 1 { 0.06 } else if kind == 2 { 0.075 } else { 0.045 }
+    let heavy_one = thump(t.view_of(), f0, 1.5, tau, 0.003)
+    let heavy_two = thump(t.view_of(), f0 * 2.05, 0.7, tau * 0.6, 0.003)
+    let queries: Vec<f64> = Vec.with_capacity(n)
+    for value in t.view_of() {
+        queries.push(value - hit_time)
+    }
+    let interp_one = numbers.interp_many(queries.view_of(), t.view_of(), heavy_one.view_of())
+    let interp_two = numbers.interp_many(queries.view_of(), t.view_of(), heavy_two.view_of())
+    for i in 0..n {
+        if t[i] >= hit_time {
+            out[i] += amp * interp_one[i] + 0.75 * interp_two[i]
+        }
+    }
+    let slit_noise = rng.normal_n(0.0, 1.0, n)
+    let slit_filtered = band_filter_mono(slit_noise.view_of(), 500.0, 3200.0, 2.0)
+    let slit: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let since = if t[i] > hit_time { t[i] - hit_time } else { 0.0 }
+        let on = if t[i] >= hit_time { 1.0 } else { 0.0 }
+        slit.push(slit_filtered[i] * on * (-since / 0.028).exp() * (1.0 - (-since / 0.002).exp()))
+    }
+    let slit_norm = normalise_peak(slit.view_of())
+    for i in 0..n {
+        out[i] += 0.8 * slit_norm[i]
+    }
+    let wet_gain = if kind == 1 { 1.0 } else if kind == 2 { 1.25 } else { 0.7 }
+    let wet_count: u64 = if kind == 1 { 40u64 } else if kind == 2 { 60u64 } else { 26u64 }
+    let wet = wet_pops(t.view_of(), mut rng, hit_time + 0.01, 0.07, wet_count, 190.0, 900.0)
+    for i in 0..n {
+        out[i] += wet_gain * wet[i]
+    }
+    if kind != 0 {
+        let bone_count: u64 = if kind == 1 { 3u64 } else { 5u64 }
+        for _bone in 0..bone_count {
+            let u = time_axis_for(0.02)
+            let bone_noise = rng.normal_n(0.0, 1.0, u.len())
+            let bone_filtered = band_filter_mono(bone_noise.view_of(), 600.0, 2600.0, 2.0)
+            let bone: Vec<f64> = Vec.with_capacity(u.len())
+            for i in 0..u.len() {
+                bone.push(bone_filtered[i] * (-u[i] / 0.003).exp())
+            }
+            let at = hit_time + 0.012 + rng.exponential(0.018)
+            add_at_mono(mut out, bone.view_of(), at, 0.30)
+        }
+        let ring_tones: Vec<f64> = [1130.0, 1710.0, 2390.0]
+        let ring: Vec<f64> = Vec.filled(n, 0.0)
+        for i in 0..n {
+            let since = if t[i] > hit_time { t[i] - hit_time } else { 0.0 }
+            let on = if t[i] >= hit_time { 1.0 } else { 0.0 }
+            let total: f64 = 0.0
+            for f in ring_tones.view_of() {
+                total += (TAU * f * since).sin() * (-since / 0.09).exp()
+            }
+            ring[i] = total * on
+        }
+        let ring_norm = normalise_peak(ring.view_of())
+        for i in 0..n {
+            out[i] += 0.18 * ring_norm[i]
+        }
+        let driven = drive_normalised(out.view_of(), if kind == 1 { 2.2 } else { 3.4 }, 0.25)
+        let plain = normalise_peak(out.view_of())
+        for i in 0..n {
+            out[i] = 0.75 * driven[i] + 0.25 * plain[i]
+        }
+    }
+    let hi = if kind == 1 { 6000.0 } else if kind == 2 { 4800.0 } else { 7500.0 }
+    let filtered = band_filter_mono(out.view_of(), 38.0, hi, 1.0)
+    trim_end_stereo(room_reverb(filtered.view_of(), 0.7, 0.2, 5u64).view_of(), -58.0)
+}
+
+/// The string slaps the wood and the limbs shake: nearly all of it under
+/// 350 Hz, as the real one.
+pub fn bow_sound(mut rng: numbers.Rng) -> Vec<Vec<f64>> {
+    let t = time_axis_for(0.7)
+    let n = t.len()
+    let out: Vec<f64> = Vec.filled(n, 0.0)
+    let first = thump(t.view_of(), 96.0, 0.5, 0.10, 0.002)
+    let second = thump(t.view_of(), 171.0, 0.35, 0.13, 0.0015)
+    let third = thump(t.view_of(), 238.0, 0.2, 0.09, 0.0015)
+    for i in 0..n {
+        out[i] += 0.9 * first[i] + 0.8 * second[i] + 0.5 * third[i]
+    }
+    let buzz_freq: Vec<f64> = Vec.with_capacity(n)
+    for value in t.view_of() {
+        buzz_freq.push(143.0 * (1.0 + 0.05 * (-value / 0.05).exp()))
+    }
+    let buzz_phase = numbers.cumsum(buzz_freq.view_of())
+    for i in 0..n {
+        let tremble = 0.6 + 0.4 * (TAU * 26.0 * t[i]).sin()
+        out[i] += 0.42 * (TAU * buzz_phase[i] / RATE.to_f64()).sin() * (-t[i] / 0.16).exp() * tremble
+    }
+    let crack_noise = rng.normal_n(0.0, 1.0, n)
+    let crack_filtered = band_filter_mono(crack_noise.view_of(), 300.0, 1500.0, 2.0)
+    let crack_shaped: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        crack_shaped.push(crack_filtered[i] * ((-t[i] / 0.006).exp() + 0.18 * (-t[i] / 0.05).exp()))
+    }
+    let crack_norm = normalise_peak(crack_shaped.view_of())
+    for i in 0..n {
+        out[i] += 0.8 * crack_norm[i]
+    }
+    let whooshed = whoosh_sound(time_axis_for(0.3).view_of(), mut rng, 0.07, 0.045, 500.0, 2300.0)
+    let with_air: Vec<f64> = Vec.filled(n, 0.0)
+    add_at_mono(mut with_air, whooshed.view_of(), 0.01, 0.42)
+    let driven = drive_normalised(out.view_of(), 1.3, 0.25)
+    let mixed: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        mixed.push(driven[i] + with_air[i])
+    }
+    let filtered = band_filter_mono(mixed.view_of(), 45.0, 6500.0, 1.0)
+    trim_end_stereo(room_reverb(filtered.view_of(), 0.5, 0.16, 5u64).view_of(), -58.0)
+}
+
+/// An arrow flying past: a whoosh with a wobble, and a lower one behind it.
+pub fn arrow_fly(mut rng: numbers.Rng) -> Vec<Vec<f64>> {
+    let t = time_axis_for(0.5)
+    let n = t.len()
+    let main = whoosh_sound(t.view_of(), mut rng, 0.2, 0.05, 600.0, 2600.0)
+    let wobble = rng.uniform(55.0, 75.0)
+    let behind = whoosh_sound(t.view_of(), mut rng, 0.2, 0.07, 180.0, 420.0)
+    let out: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let shaped = main[i] * (0.72 + 0.28 * (TAU * wobble * t[i]).sin())
+        out.push(shaped + 0.25 * behind[i])
+    }
+    trim_end_stereo(room_reverb(out.view_of(), 0.6, 0.2, 5u64).view_of(), -58.0)
+}
+
+/// An arrow shaft striking wood: damped partials, a crack, then the shaft
+/// shivering in the plank.
+pub fn wood_hit(mut rng: numbers.Rng) -> Vec<Vec<f64>> {
+    let t = time_axis_for(1.1)
+    let n = t.len()
+    let freqs: Vec<f64> = [118.0, 165.0, 248.0, 330.0, 478.0, 640.0, 910.0, 1450.0, 2050.0]
+    let amps: Vec<f64> = [0.8, 1.0, 0.8, 0.55, 0.35, 0.4, 0.4, 0.3, 0.2]
+    let taus: Vec<f64> = [0.09, 0.13, 0.11, 0.08, 0.05, 0.035, 0.03, 0.02, 0.014]
+    let out: Vec<f64> = Vec.filled(n, 0.0)
+    for part in 0..freqs.len() {
+        let f = freqs[part] * rng.uniform(0.97, 1.03)
+        let phase = rng.uniform(0.0, 1.0)
+        for i in 0..n {
+            out[i] += amps[part] * (TAU * f * t[i] + phase).sin() * (-t[i] / taus[part]).exp()
+        }
+    }
+    for i in 0..n {
+        out[i] *= 1.0 - (-t[i] / 0.0015).exp()
+    }
+    let crack_noise = rng.normal_n(0.0, 1.0, n)
+    let crack_filtered = band_filter_mono(crack_noise.view_of(), 450.0, 3200.0, 2.0)
+    let crack_shaped: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        crack_shaped.push(crack_filtered[i] * ((-t[i] / 0.004).exp() + 0.12 * (-t[i] / 0.05).exp()))
+    }
+    let crack_norm = normalise_peak(crack_shaped.view_of())
+    let hum_freq: Vec<f64> = Vec.with_capacity(n)
+    for value in t.view_of() {
+        hum_freq.push(27.0 * (1.0 + 0.5 * value))
+    }
+    let hum_phase = numbers.cumsum(hum_freq.view_of())
+    for i in 0..n {
+        let hum = (TAU * hum_phase[i] / RATE.to_f64()).sin()
+        let envelope = (-t[i] / 0.16).exp() * (1.0 - (-t[i] / 0.012).exp())
+        out[i] += 0.9 * crack_norm[i]
+        out[i] += 0.34 * envelope * sign_of(hum) * hum.abs().pow(0.5) * (TAU * 312.0 * t[i]).sin()
+    }
+    let driven = drive_normalised(out.view_of(), 1.8, 0.25)
+    let plain = normalise_peak(out.view_of())
+    let mixed: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        mixed.push(0.6 * driven[i] + 0.4 * plain[i])
+    }
+    let filtered = band_filter_mono(mixed.view_of(), 50.0, 6000.0, 1.0)
+    trim_end_stereo(room_reverb(filtered.view_of(), 0.7, 0.18, 5u64).view_of(), -58.0)
+}
+
+/// A body falling: two thumps, a slap, wet pops, and a bone crack.
+pub fn body_hit(mut rng: numbers.Rng) -> Vec<Vec<f64>> {
+    let t = time_axis_for(0.8)
+    let n = t.len()
+    let first = thump(t.view_of(), 122.0, 0.9, 0.065, 0.002)
+    let second = thump(t.view_of(), 215.0, 0.5, 0.045, 0.0015)
+    let out: Vec<f64> = Vec.filled(n, 0.0)
+    for i in 0..n {
+        out[i] += first[i] + 0.8 * second[i]
+    }
+    let slap_noise = rng.normal_n(0.0, 1.0, n)
+    let slap_filtered = band_filter_mono(slap_noise.view_of(), 350.0, 2400.0, 2.0)
+    let slap_shaped: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        slap_shaped.push(slap_filtered[i] * (-t[i] / 0.016).exp())
+    }
+    let slap_norm = normalise_peak(slap_shaped.view_of())
+    for i in 0..n {
+        out[i] += 0.7 * slap_norm[i]
+    }
+    let wet = wet_pops(t.view_of(), mut rng, 0.012, 0.06, 44u64, 170.0, 820.0)
+    for i in 0..n {
+        out[i] += 0.9 * wet[i]
+    }
+    let u = time_axis_for(0.02)
+    let bone_noise = rng.normal_n(0.0, 1.0, u.len())
+    let bone_filtered = band_filter_mono(bone_noise.view_of(), 700.0, 2800.0, 2.0)
+    let bone: Vec<f64> = Vec.with_capacity(u.len())
+    for i in 0..u.len() {
+        bone.push(bone_filtered[i] * (-u[i] / 0.003).exp())
+    }
+    add_at_mono(mut out, bone.view_of(), 0.018, 0.35)
+    let driven = drive_normalised(out.view_of(), 2.4, 0.25)
+    let plain = normalise_peak(out.view_of())
+    let mixed: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        mixed.push(0.75 * driven[i] + 0.25 * plain[i])
+    }
+    let filtered = band_filter_mono(mixed.view_of(), 42.0, 5200.0, 1.0)
+    trim_end_stereo(room_reverb(filtered.view_of(), 0.6, 0.18, 5u64).view_of(), -58.0)
+}
+
+/// Add one panned sound into a stereo pair being built.
+fn add_panned(mut left: Vec<f64>, mut right: Vec<f64>, sound: [Vec<f64>], at_seconds: f64, gain: f64, pan: f64) {
+    let pair = stereo_pair(sound)
+    let angle = (pan + 1.0) * PI / 4.0
+    let root2 = (2.0f64).sqrt()
+    let left_src = pair.0.clone()
+    let right_src = pair.1.clone()
+    let start_signed = (at_seconds * RATE.to_f64()).to_i64()
+    if start_signed < 0 { return }
+    let start = start_signed.to_u64()
+    let left_count = left_src.len()
+    if start < left.len() && left_count > left.len() - start { left_count = left.len() - start }
+    if start < left.len() {
+        for j in 0..left_count {
+            left[start + j] += left_src[j] * gain * angle.cos() * root2
+        }
+    }
+    let right_count = right_src.len()
+    if start < right.len() && right_count > right.len() - start { right_count = right.len() - start }
+    if start < right.len() {
+        for j in 0..right_count {
+            right[start + j] += right_src[j] * gain * angle.sin() * root2
+        }
+    }
+}
+
+/// Twelve bows, twelve arrows aloft, then wood and bodies raining: 3.6 s.
+pub fn volley_sound(mut rng: numbers.Rng) -> Vec<Vec<f64>> {
+    let n = sample_count(3.6)
+    let left: Vec<f64> = Vec.filled(n, 0.0)
+    let right: Vec<f64> = Vec.filled(n, 0.0)
+    for _shot in 0..12u64 {
+        let sound = bow_sound(mut rng)
+        let at = (rng.normal(0.05, 0.05)).abs()
+        let gain = rng.uniform(0.3, 0.6)
+        let pan = rng.uniform(-0.8, 0.8)
+        add_panned(mut left, mut right, sound.view_of(), at, gain, pan)
+    }
+    for _shot in 0..12u64 {
+        let sound = arrow_fly(mut rng)
+        let at = rng.uniform(0.7, 1.5)
+        let gain = rng.uniform(0.12, 0.4)
+        let pan = rng.uniform(-1.0, 1.0)
+        add_panned(mut left, mut right, sound.view_of(), at, gain, pan)
+    }
+    for _shot in 0..14u64 {
+        let pick = rng.choice_index(3u64)
+        let sound = if pick == 0u64 { wood_hit(mut rng) } else { body_hit(mut rng) }
+        let at = 1.55 + rng.gamma(2.2, 0.16)
+        let gain = rng.uniform(0.25, 0.8)
+        let pan = rng.uniform(-0.8, 0.8)
+        add_panned(mut left, mut right, sound.view_of(), at, gain, pan)
+    }
+    let both: Vec<Vec<f64>> = [left, right]
+    trim_end_stereo(both.view_of(), -58.0)
+}
+
+/// A row of sounds, each clipped to its gap with a fast falling fade, then a
+/// breath of silence: the fight sketch's rows.
+pub fn fight_row(pieces: [Vec<Vec<f64> >], gaps: [f64]) -> Vec<Vec<f64>> {
+    let segments: Vec<Vec<Vec<f64>>> = Vec.with_capacity(pieces.len())
+    for index in 0..pieces.len() {
+        let piece = pieces[index].clone()
+        let pair = stereo_pair(piece.view_of())
+        let gap_frames = sample_count(gaps[index])
+        let frames = pair.0.len()
+        let faded = if gap_frames < frames { gap_frames } else { frames }
+        let line = numbers.linspace(12.0, 0.0, faded)
+        let left: Vec<f64> = Vec.with_capacity(gap_frames)
+        let right: Vec<f64> = Vec.with_capacity(gap_frames)
+        for i in 0..faded {
+            let gain = if line[i] < 1.0 { line[i] } else { 1.0 }
+            left.push(pair.0[i] * gain)
+            right.push(pair.1[i] * gain)
+        }
+        for _pad in faded..gap_frames {
+            left.push(0.0)
+            right.push(0.0)
+        }
+        segments.push([left, right])
+    }
+    concat_stereo(segments.view_of())
+}
+
+/// Every fight sketch output, in the order the Python script wrote (and drew)
+/// them: clashes and cuts per kind with their rows, the singles, the volley,
+/// and the arrow row.
+pub fn fight_outputs() -> RenderedOutputs {
+    let sounds: Vec<NamedSound> = Vec.with_capacity(22u64)
+    let rng = numbers.Rng.from_seed(21u64)
+    for kind in 0..3i64 {
+        let clashes: Vec<Vec<Vec<f64>>> = Vec.with_capacity(5u64)
+        for _take in 0..5u64 {
+            clashes.push(clash_hit(kind, mut rng))
+        }
+        let cuts: Vec<Vec<Vec<f64>>> = Vec.with_capacity(3u64)
+        for _take in 0..3u64 {
+            cuts.push(cut_hit(kind, mut rng))
+        }
+        let letter = kind_letter(kind)
+        sounds.push(named_sound("clash_${letter}-1".clone(), move clashes[0].clone()))
+        sounds.push(named_sound("clash_${letter}-2".clone(), move clashes[1].clone()))
+        sounds.push(named_sound("cut_${letter}-1".clone(), move cuts[0].clone()))
+        let row_pieces: Vec<Vec<Vec<f64>>> = [clashes[0].clone(), clashes[1].clone(), clashes[2].clone(), cuts[0].clone(), clashes[3].clone(), clashes[4].clone(), cuts[1].clone(), cuts[2].clone()]
+        sounds.push(named_sound("row_${letter}".clone(), move fight_row(row_pieces.view_of(), [0.62, 0.42, 0.85, 0.9, 0.34, 0.62, 0.55, 1.3])))
+    }
+    for _take in 0..2u64 {
+        sounds.push(named_sound("bow-${_take + 1u64}".clone(), move bow_sound(mut rng)))
+    }
+    for _take in 0..2u64 {
+        sounds.push(named_sound("fly-${_take + 1u64}".clone(), move arrow_fly(mut rng)))
+    }
+    for _take in 0..2u64 {
+        sounds.push(named_sound("wood-${_take + 1u64}".clone(), move wood_hit(mut rng)))
+    }
+    for _take in 0..2u64 {
+        sounds.push(named_sound("body-${_take + 1u64}".clone(), move body_hit(mut rng)))
+    }
+    sounds.push(named_sound("volley", move volley_sound(mut rng)))
+    let segments: Vec<Vec<Vec<f64>>> = Vec.with_capacity(3u64)
+    for segment in 0..3u64 {
+        let flown = arrow_fly(mut rng)
+        let flown_cut = slice_stereo_count(flown.view_of(), sample_count(0.08), frame_count(flown.view_of()))
+        let landed = if segment == 0u64 { wood_hit(mut rng) } else { body_hit(mut rng) }
+        let shot = bow_sound(mut rng)
+        let pieces: Vec<Vec<Vec<f64>>> = [shot, flown_cut, landed]
+        segments.push(fight_row(pieces.view_of(), [0.32, 0.28, 1.0]))
+    }
+    sounds.push(named_sound("row_arrow", move concat_stereo(segments.view_of())))
+    RenderedOutputs { sounds, lines: [] }
+}

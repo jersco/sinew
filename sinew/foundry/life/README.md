@@ -1,6 +1,6 @@
 # Sounds of life
 
-Small, soft, dry, mono (48 kHz, 16 bit) for Protect the Blood: pig, talk, grunt, gear, march (loop, 8 steps, exactly 4.8 s), tree (impact at 0.95 s), saw, sickle, millstone. Cut by `reference/life_sounds.py` from the Red Library (USC Cinema, archive.org), CC0 1.0, so free to use.
+Small, soft, dry, mono (48 kHz, 16 bit) for Protect the Blood: pig, talk, grunt, gear, march (loop, 8 steps, exactly 4.8 s), tree (impact at 0.95 s), saw, sickle, millstone. Cut by `sinew/sketches/life_sounds.blood` from the Red Library (USC Cinema, archive.org), CC0 1.0, so free to use.
 
 - R01-70: <https://archive.org/download/Red_Library_Animals_Farm/R01-70-Adult%20Pigs%20Grunting.flac>
 - R07-28: <https://archive.org/download/Red_Library_Crowds_Men/R07-28-Two%20to%20Four%20Men%20Talking%20Close%20Up.flac>

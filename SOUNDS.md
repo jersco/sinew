@@ -62,7 +62,7 @@ these sound a bit more distorted, dark, moody, because our game's kind of gory a
   in 0.2 to 0.4 s), and what settles (grit and a breath of dust, 50 to 250 ms, quiet). Then silence: 0.35 to 0.75 s in all.
 - Three sizes, `build_place_small`, `_medium`, `_large`, each with 6 variations a little apart in pitch (within a tone), so
   that a row of walls feels like handfuls of the same earth. The owner chose the
-  dark slam, chunkier, with a little plop in it: `chunk` in reference/chunk_sketch.py, in its dirtiest form (`more=1`). It lands twice, corner then weight.
+  dark slam, chunkier, with a little plop in it: `chunk` in sinew/sketches/chunk_sketch.blood, in its dirtiest form (`more=1`). It lands twice, corner then weight.
 - `build_done`: one huge plop, a rattle of chains, then a low dark bronze chord (D, A, F) that hums for 1.5 s. `build_upgrade`:
   stone grinding upwards for 0.5 s, then the plop and an iron clang. `build_tick`: dull hammers, uneven, no groove.
 

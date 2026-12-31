@@ -1,0 +1,111 @@
+/// A made-up soundboard: hundreds of damped wooden modes. Everything the
+/// strings do goes through it. The impulse response is seeded, so the same
+/// board comes back every time.
+namespace sketches
+
+/// One board's impulse response and how many modes built it.
+pub struct BoardImpulse {
+    pub samples: Vec<f64>
+    pub modes: u64
+}
+
+/// One board: about one mode each 22 Hz up to 1.1 kHz, thinner after; the
+/// loss factor is about 2%, rising with frequency (`q0` divides it, `tilt`
+/// slopes the mode gains). Normalised to unit energy.
+pub fn board_impulse(seed: u64, q0: f64, tilt: f64) -> BoardImpulse {
+    let rng = numbers.Rng.from_seed(seed)
+    let n = sample_count(0.35)
+    let t = time_axis(n)
+    let h: Vec<f64> = Vec.filled(n, 0.0)
+    let f: f64 = 58.0
+    let modes: u64 = 0
+    while f < 9000.0 {
+        let eta = 0.022 * (1.0 + (f / 2500.0).pow(1.2)) / q0
+        let tau = 1.0 / (PI * f * eta)
+        let low_roll = 1.0 / (1.0 + (70.0 / f).pow(4.0))
+        let top_roll = 1.0 + (f / 2600.0) * (f / 2600.0)
+        let gain = rng.normal(0.0, 1.0) * low_roll * (f / 800.0).pow(tilt) / top_roll
+        let phase = rng.uniform(-0.4, 0.4)
+        let amp = gain * f.sqrt()
+        for i in 0..n {
+            h[i] += amp * (-t[i] / tau).exp() * (TAU * f * t[i] + phase).sin()
+        }
+        modes += 1u64
+        f += (20.0 + f * 0.012) * rng.uniform(0.5, 1.5)
+    }
+    let energy: f64 = 0.0
+    for value in h.view_of() {
+        energy += value * value
+    }
+    let denom = energy.sqrt()
+    let samples: Vec<f64> = Vec.with_capacity(n)
+    for value in h.view_of() {
+        samples.push(if denom > 0.0 { value / denom } else { 0.0 })
+    }
+    BoardImpulse { samples, modes }
+}
+
+/// How many modes the plain board (seed 11, q0 1, no tilt) has: the count the
+/// old script printed.
+pub fn board_modes_default() -> u64 {
+    board_impulse(11u64, 1.0, 0.0).modes
+}
+
+/// Mean square over every sample of every channel.
+fn overall_mean_square(channels: [Vec<f64>]) -> f64 {
+    let total: f64 = 0.0
+    let count: u64 = 0
+    for channel in channels {
+        for value in channel.view_of() {
+            total += value * value
+            count += 1u64
+        }
+    }
+    if count == 0 { 0.0 } else { total / count.to_f64() }
+}
+
+/// A stereo sound through the board: each side convolved (on the ring of the
+/// next power of two past the sound plus the board) with a board that mixes
+/// the common board and the side's own, level-matched to the dry sound,
+/// then blended with the dry at `direct`.
+pub fn through_board(channels: [Vec<f64>], q0: f64, direct: f64, tilt: f64) -> Vec<Vec<f64>> {
+    through_board_seeded(channels, q0, direct, tilt, 3u64, 8u64)
+}
+
+/// `through_board` with explicit side-board seeds.
+pub fn through_board_seeded(channels: [Vec<f64>], q0: f64, direct: f64, tilt: f64, seed_left: u64, seed_right: u64) -> Vec<Vec<f64>> {
+    let pair = stereo_pair(channels)
+    let frames = pair.0.len()
+    let sources: Vec<Vec<f64>> = [pair.0.clone(), pair.1.clone()]
+    let seeds: Vec<u64> = [seed_left, seed_right]
+    let size = numbers.next_power_of_two(frames + sample_count(0.35))
+    let plan = numbers.FftPlan.new(size)
+    let wet_sides: Vec<Vec<f64>> = Vec.with_capacity(2u64)
+    for channel in 0..2u64 {
+        let common = board_impulse(11u64, q0, tilt).samples
+        let own = board_impulse(seeds[channel], q0, tilt).samples
+        let board: Vec<f64> = Vec.with_capacity(common.len())
+        for i in 0..common.len() {
+            board.push(0.8 * common[i] + 0.6 * own[i])
+        }
+        let source_spectrum = plan.rfft(sources[channel].view_of())
+        let board_spectrum = plan.rfft(board.view_of())
+        let mixed: Vec<numbers.Complex> = Vec.with_capacity(source_spectrum.len())
+        for k in 0..source_spectrum.len() {
+            mixed.push(numbers.Complex { re: source_spectrum[k].re * board_spectrum[k].re - source_spectrum[k].im * board_spectrum[k].im, im: source_spectrum[k].re * board_spectrum[k].im + source_spectrum[k].im * board_spectrum[k].re })
+        }
+        wet_sides.push(take_mono(plan.irfft(mixed.view_of()).view_of(), frames))
+    }
+    let dry_level = overall_mean_square(sources.view_of())
+    let wet_level = overall_mean_square(wet_sides.view_of())
+    let factor = if wet_level > 0.0 { (dry_level / wet_level).sqrt() } else { 0.0 }
+    let out: Vec<Vec<f64>> = Vec.with_capacity(2u64)
+    for channel in 0..2u64 {
+        let row: Vec<f64> = Vec.with_capacity(frames)
+        for i in 0..frames {
+            row.push(wet_sides[channel][i] * factor * (1.0 - direct) + sources[channel][i] * direct)
+        }
+        out.push(row)
+    }
+    out
+}

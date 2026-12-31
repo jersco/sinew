@@ -1,0 +1,328 @@
+/// Sketches for blood and bodies: wet splats and falling men, built on the
+/// fight sketch's thumps, rooms and resonance sweeps. Draws come from the
+/// caller's stream in the Python's order.
+namespace sketches
+
+/// A curve that wanders between `lo` and `hi` (in log space), about `rate`
+/// turns a second: meat never moves evenly.
+pub fn wander_curve(time: [f64], mut rng: numbers.Rng, lo: f64, hi: f64, rate: f64) -> Vec<f64> {
+    if time.len() == 0 { return [] }
+    let last = time[time.len() - 1u64]
+    let count = (last * rate).to_u64() + 3u64
+    if count < 3u64 { count = 3u64 }
+    let grid = numbers.linspace(0.0, last + 1e-3, count)
+    let draws = rng.uniform_n(lo.ln(), hi.ln(), count)
+    let interp = numbers.interp_many(time, grid.view_of(), draws.view_of())
+    let out: Vec<f64> = Vec.with_capacity(interp.len())
+    for value in interp.view_of() {
+        out.push(value.exp())
+    }
+    out
+}
+
+/// Wet flesh pressed and let go: air sucked through slime. Pulses at uneven
+/// gaps and sizes, through mouths that open and close, thickened by a drive
+/// stop so the loud pops are held back.
+pub fn squelch_sound(dur: f64, mut rng: numbers.Rng, lo: f64, hi: f64, rate: f64, bright: f64, tail: f64) -> Vec<f64> {
+    let t = time_axis_for(dur)
+    let n = t.len()
+    let x: Vec<f64> = Vec.filled(n, 0.0)
+    let pos: f64 = 0.0
+    while pos < dur - 0.004 {
+        let at = sample_count(pos)
+        let width = sample_count(rng.uniform(0.0004, 0.0022))
+        let noise = rng.normal_n(0.0, 1.0, width)
+        let window_full = numbers.hanning(width + 2u64)
+        let window = slice_mono(window_full.view_of(), 1i64, (window_full.len() - 1u64).to_i64())
+        let size = (rng.normal(0.0, 0.85)).exp()
+        if at < n {
+            let here = width
+            if here > n - at { here = n - at }
+            for j in 0..here {
+                x[at + j] += noise[j] * window[j] * size
+            }
+        }
+        pos += rng.exponential(1.0 / rate) + 0.0008
+    }
+    let grid_count = (dur * 28.0).to_u64() + 3u64
+    let grid = numbers.linspace(0.0, dur, grid_count)
+    let draws = rng.uniform_n(0.0, 1.0, grid_count)
+    let raised: Vec<f64> = Vec.with_capacity(draws.len())
+    for value in draws.view_of() {
+        raised.push(value.pow(1.5))
+    }
+    let interp = numbers.interp_many(t.view_of(), grid.view_of(), raised.view_of())
+    let envelope: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let rise = numbers.clip_value(t[i] / 0.006, 0.0, 1.0)
+        envelope.push(rise * (-t[i] / (dur * tail)).exp() * (0.25 + 0.75 * interp[i]))
+    }
+    let first_freq = wander_curve(t.view_of(), mut rng, lo, hi, 11.0)
+    let first = normalise_peak(resonance_sweep(x.view_of(), first_freq.view_of(), 0.24).view_of())
+    let second_freq = wander_curve(t.view_of(), mut rng, hi, hi * 2.4, 14.0)
+    let second = normalise_peak(resonance_sweep(x.view_of(), second_freq.view_of(), 0.26).view_of())
+    let third_freq = wander_curve(t.view_of(), mut rng, 2600.0, 5200.0, 16.0)
+    let third = normalise_peak(resonance_sweep(x.view_of(), third_freq.view_of(), 0.4).view_of())
+    let mixed: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        mixed.push((0.8 * first[i] + 1.0 * second[i] + bright * 1.25 * third[i]) * envelope[i])
+    }
+    drive_normalised(mixed.view_of(), 3.2, 0.1)
+}
+
+/// Drops thrown out and landing: too many and too small to have a tone.
+pub fn spray_drops(dur: f64, mut rng: numbers.Rng, count: u64, lo: f64, hi: f64, peak: f64, spread: f64) -> Vec<f64> {
+    let out: Vec<f64> = Vec.filled(sample_count(dur), 0.0)
+    for _drop in 0..count {
+        let at = peak * 0.3 + rng.gamma(1.6, spread / 1.6)
+        let width = sample_count(rng.uniform(0.0012, 0.006))
+        let centre = rng.uniform(lo.ln(), hi.ln()).exp()
+        let u = time_axis(width)
+        let noise = rng.normal_n(0.0, 1.0, width)
+        let filtered = band_filter_mono(noise.view_of(), centre * 0.6, centre * 1.5, 1.0)
+        let shaped: Vec<f64> = Vec.with_capacity(width)
+        let decay = (width.to_f64() / RATE.to_f64()) * 0.28
+        for i in 0..width {
+            shaped.push(filtered[i] * (-u[i] / decay).exp())
+        }
+        let drop = normalise_peak(shaped.view_of())
+        let held = std.num.min<f64>(1.0, 0.22 * (rng.normal(0.0, 0.7)).exp())
+        let gain = held * (-at / (spread * 3.0)).exp()
+        add_at_mono(mut out, drop.view_of(), at, gain)
+    }
+    normalise_peak(out.view_of())
+}
+
+/// A piece of meat landing.
+pub fn meat_lump(mut rng: numbers.Rng, size: f64) -> Vec<f64> {
+    let t = time_axis_for(0.14)
+    let n = t.len()
+    let main = thump(t.view_of(), 150.0 / size, 0.6, 0.022 * size, 0.003)
+    let noise = rng.normal_n(0.0, 1.0, n)
+    let filtered = band_filter_mono(noise.view_of(), 250.0, 1400.0, 2.0)
+    let shaped: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        shaped.push(filtered[i] * (-t[i] / 0.012).exp())
+    }
+    let slap = normalise_peak(shaped.view_of())
+    let wet = squelch_sound(0.14, mut rng, 300.0, 1000.0, 200.0, 0.4, 0.4)
+    let out: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        out.push(0.9 * main[i] + 0.5 * slap[i] + 0.55 * wet[i])
+    }
+    out
+}
+
+/// A wet splat on the ground. Kind 0/1/2 is A/B/C.
+pub fn splat_hit(kind: i64, mut rng: numbers.Rng) -> Vec<Vec<f64>> {
+    let dur = if kind == 1 { 0.80 } else if kind == 2 { 0.95 } else { 0.62 }
+    let low = if kind == 1 { 0.85 } else if kind == 2 { 1.1 } else { 0.62 }
+    let base_f = if kind == 1 { 88.0 } else if kind == 2 { 70.0 } else { 112.0 }
+    let wet_dur = if kind == 1 { 0.58 } else if kind == 2 { 0.62 } else { 0.40 }
+    let wet_count: u64 = if kind == 1 { 2u64 } else if kind == 2 { 3u64 } else { 1u64 }
+    let spray_base = if kind == 1 { 120.0 } else if kind == 2 { 160.0 } else { 70.0 }
+    let lump_count: u64 = if kind == 1 { 2u64 } else if kind == 2 { 3u64 } else { 0u64 }
+    let dr = if kind == 1 { 1.8 } else if kind == 2 { 2.6 } else { 1.3 }
+    let t = time_axis_for(dur)
+    let n = t.len()
+    let out: Vec<f64> = Vec.filled(n, 0.0)
+    let f = base_f * rng.uniform(0.88, 1.14)
+    let first = thump(t.view_of(), f, 1.4, 0.045, 0.003)
+    let second = thump(t.view_of(), f * 2.1, 0.8, 0.03, 0.003)
+    for i in 0..n {
+        out[i] += low * (first[i] + 0.7 * second[i])
+    }
+    let slap_noise = rng.normal_n(0.0, 1.0, n)
+    let slap_filtered = band_filter_mono(slap_noise.view_of(), 500.0, 5200.0, 2.0)
+    let slap_shaped: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        slap_shaped.push(slap_filtered[i] * ((-t[i] / 0.007).exp() + 0.3 * (-t[i] / 0.035).exp()))
+    }
+    let slap = normalise_peak(slap_shaped.view_of())
+    for i in 0..n {
+        out[i] += 0.6 * slap[i]
+    }
+    for j in 0..wet_count {
+        let this_dur = wet_dur * rng.uniform(0.7, 1.15)
+        let this_lo = rng.uniform(280.0, 430.0)
+        let this_hi = rng.uniform(1100.0, 1700.0)
+        let this_rate = rng.uniform(120.0, 230.0)
+        let wet = squelch_sound(this_dur, mut rng, this_lo, this_hi, this_rate, 1.1, 0.27)
+        let at = if j == 0u64 { 0.006 } else { 0.006 + rng.uniform(0.05, 0.2) }
+        let gain = if j == 0u64 { 1.25 } else { rng.uniform(0.4, 0.75) }
+        add_at_mono(mut out, wet.view_of(), at, gain)
+    }
+    let driven = drive_normalised(out.view_of(), dr, 0.25)
+    let plain = normalise_peak(out.view_of())
+    let mixed: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        mixed.push(0.7 * driven[i] + 0.3 * plain[i])
+    }
+    let spray_amount = (spray_base * rng.uniform(0.8, 1.25)).to_u64()
+    let spray = spray_drops(dur - 0.03, mut rng, spray_amount, 1800.0, 6000.0, 0.05, 0.11)
+    add_at_mono(mut mixed, spray.view_of(), 0.012, 0.62)
+    for _lump in 0..lump_count {
+        let lump_size = rng.uniform(0.8, 1.5)
+        let lump = meat_lump(mut rng, lump_size)
+        let at = rng.uniform(0.14, 0.42)
+        let gain = rng.uniform(0.14, 0.28)
+        add_at_mono(mut mixed, lump.view_of(), at, gain)
+    }
+    let hi = if kind == 1 { 7600.0 } else if kind == 2 { 6600.0 } else { 8200.0 }
+    let filtered = band_filter_mono(mixed.view_of(), 42.0, hi, 1.0)
+    trim_end_stereo(room_reverb(filtered.view_of(), 0.5, 0.14, 5u64).view_of(), -50.0)
+}
+
+/// Cloth rustling: banded noise under a wandering mouth, breathing in and out.
+pub fn cloth_rustle(dur: f64, mut rng: numbers.Rng) -> Vec<f64> {
+    let t = time_axis_for(dur)
+    let n = t.len()
+    let noise = rng.normal_n(0.0, 1.0, n)
+    let filtered = band_filter_mono(noise.view_of(), 350.0, 2200.0, 1.0)
+    let grid_count = (dur * 40.0).to_u64() + 3u64
+    let grid = numbers.linspace(0.0, dur, grid_count)
+    let draws = rng.uniform_n(0.0, 1.0, grid_count)
+    let raised: Vec<f64> = Vec.with_capacity(draws.len())
+    for value in draws.view_of() {
+        raised.push(value * value)
+    }
+    let interp = numbers.interp_many(t.view_of(), grid.view_of(), raised.view_of())
+    let shaped: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let breath = (PI * numbers.clip_value(t[i] / dur, 0.0, 1.0)).sin().pow(0.6)
+        shaped.push(filtered[i] * interp[i] * breath)
+    }
+    normalise_peak(shaped.view_of())
+}
+
+/// Rings and buckles, dull: they lie on a man, they do not ring.
+pub fn mail_rattle(mut rng: numbers.Rng, count: u64, spread: f64) -> Vec<f64> {
+    let out: Vec<f64> = Vec.filled(sample_count(spread * 4.0 + 0.1), 0.0)
+    let factors: Vec<f64> = [1.0, 1.47, 2.13]
+    let amps: Vec<f64> = [1.0, 0.7, 0.4]
+    let taus: Vec<f64> = [0.009, 0.007, 0.004]
+    for _ring in 0..count {
+        let u = time_axis_for(0.05)
+        let centre = rng.uniform(900.0, 2900.0)
+        let sound: Vec<f64> = Vec.filled(u.len(), 0.0)
+        for part in 0..3u64 {
+            let phase = rng.uniform(0.0, 6.0)
+            for i in 0..u.len() {
+                sound[i] += amps[part] * (TAU * centre * factors[part] * u[i] + phase).sin() * (-u[i] / taus[part]).exp()
+            }
+        }
+        let at = rng.exponential(spread)
+        let gain = (rng.normal(-1.0, 0.6)).exp()
+        add_at_mono(mut out, sound.view_of(), at, gain)
+    }
+    normalise_peak(out.view_of())
+}
+
+/// A mass that gives way: low, thick, no ring; the part at 150 to 350 Hz
+/// carries it on small speakers.
+pub fn heavy_mass(time: [f64], mut rng: numbers.Rng, f: f64, g: f64) -> Vec<f64> {
+    let n = time.len()
+    let first = thump(time, f, 0.9, 0.075, 0.004)
+    let second = thump(time, f * 1.9, 0.6, 0.05, 0.003)
+    let third = thump(time, f * 3.1, 0.5, 0.03, 0.002)
+    let mud_noise = rng.normal_n(0.0, 1.0, n)
+    let mud_filtered = band_filter_mono(mud_noise.view_of(), 70.0, 420.0, 2.0)
+    let mud_shaped: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        mud_shaped.push(mud_filtered[i] * (-time[i] / 0.05).exp() * (1.0 - (-time[i] / 0.003).exp()))
+    }
+    let mud = normalise_peak(mud_shaped.view_of())
+    let grit_noise = rng.normal_n(0.0, 1.0, n)
+    let grit_filtered = band_filter_mono(grit_noise.view_of(), 400.0, 1800.0, 2.0)
+    let grit_shaped: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        grit_shaped.push(grit_filtered[i] * (-time[i] / 0.012).exp())
+    }
+    let grit = normalise_peak(grit_shaped.view_of())
+    let mixed: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        mixed.push(first[i] + 0.85 * second[i] + 0.5 * third[i] + g * mud[i] + 0.22 * grit[i])
+    }
+    normalise_peak(mixed.view_of())
+}
+
+/// A man falling: knees, trunk, shoulder, arm, with mud, cloth, and for the
+/// heavier kinds mail and more wet meat. Kind 0/1/2 is A/B/C.
+pub fn fall_hit(kind: i64, mut rng: numbers.Rng) -> Vec<Vec<f64>> {
+    let base_f = if kind == 1 { 56.0 } else if kind == 2 { 47.0 } else { 62.0 }
+    let mud = if kind == 1 { 0.22 } else if kind == 2 { 0.42 } else { 0.30 }
+    let mail_base: f64 = if kind == 1 { 26.0 } else if kind == 2 { 14.0 } else { 0.0 }
+    let dr = if kind == 1 { 1.8 } else if kind == 2 { 2.8 } else { 1.2 }
+    let dur = if kind == 1 { 1.15 } else if kind == 2 { 1.35 } else { 1.0 }
+    let n = sample_count(dur)
+    let out: Vec<f64> = Vec.filled(n, 0.0)
+    let f = base_f * rng.uniform(0.9, 1.12)
+    let knee = rng.uniform(0.07, 0.15)
+    let hit_at: Vec<f64> = Vec.with_capacity(4u64)
+    let hit_gain: Vec<f64> = Vec.with_capacity(4u64)
+    let hit_pitch: Vec<f64> = Vec.with_capacity(4u64)
+    hit_at.push(0.0)
+    hit_gain.push(0.5)
+    hit_pitch.push(1.5)
+    hit_at.push(knee)
+    hit_gain.push(1.0)
+    hit_pitch.push(1.0)
+    hit_at.push(knee + rng.uniform(0.07, 0.13))
+    hit_gain.push(rng.uniform(0.5, 0.75))
+    hit_pitch.push(1.35)
+    hit_at.push(knee + rng.uniform(0.19, 0.32))
+    hit_gain.push(rng.uniform(0.25, 0.42))
+    hit_pitch.push(1.7)
+    for hit in 0..4u64 {
+        let heavy_time = time_axis_for(0.5)
+        let heavy = heavy_mass(heavy_time.view_of(), mut rng, f * hit_pitch[hit], 0.8)
+        add_at_mono(mut out, heavy.view_of(), hit_at[hit], hit_gain[hit])
+        let wet_dur = rng.uniform(0.12, 0.3)
+        let wet = squelch_sound(wet_dur, mut rng, 220.0, 900.0, 110.0, 0.35, 0.4)
+        add_at_mono(mut out, wet.view_of(), hit_at[hit] + 0.008, mud * hit_gain[hit])
+    }
+    let cloth = cloth_rustle(knee + 0.45, mut rng)
+    add_at_mono(mut out, cloth.view_of(), 0.0, 0.10)
+    let driven = drive_normalised(out.view_of(), dr, 0.25)
+    let plain = normalise_peak(out.view_of())
+    let mixed: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        mixed.push(0.65 * driven[i] + 0.35 * plain[i])
+    }
+    if mail_base > 0.0 {
+        for hit in 1..4u64 {
+            let amount = (mail_base * hit_gain[hit]).to_u64()
+            let mail = mail_rattle(mut rng, amount, 0.035)
+            add_at_mono(mut mixed, mail.view_of(), hit_at[hit] + 0.004, 0.17 * hit_gain[hit])
+        }
+    }
+    if kind == 2 {
+        let wet = squelch_sound(0.5, mut rng, 250.0, 900.0, 90.0, 0.5, 0.5)
+        add_at_mono(mut mixed, wet.view_of(), knee + 0.12, 0.2)
+        let spray = spray_drops(0.4, mut rng, 30u64, 1400.0, 4000.0, 0.05, 0.11)
+        add_at_mono(mut mixed, spray.view_of(), knee + 0.02, 0.14)
+    }
+    let hi = if kind == 1 { 6000.0 } else if kind == 2 { 5200.0 } else { 4800.0 }
+    let filtered = band_filter_mono(mixed.view_of(), 36.0, hi, 1.0)
+    trim_end_stereo(room_reverb(filtered.view_of(), 0.6, 0.16, 5u64).view_of(), -50.0)
+}
+
+/// Every gore output, in the order (and with the per-sound seeds) the Python
+/// script wrote them: splats A to C, falls A to C, three takes each.
+pub fn gore_outputs() -> RenderedOutputs {
+    let sounds: Vec<NamedSound> = Vec.with_capacity(18u64)
+    for version in 0..2i64 {
+        let word = if version == 0 { "splat" } else { "fall" }
+        let word_len: u64 = if version == 0 { 5u64 } else { 4u64 }
+        for kind in 0..3i64 {
+            let letter = if kind == 1 { "B" } else if kind == 2 { "C" } else { "A" }
+            let ordinal: u64 = if kind == 1 { 66u64 } else if kind == 2 { 67u64 } else { 65u64 }
+            for take in 1..4u64 {
+                let rng = numbers.Rng.from_seeds([take, ordinal, word_len])
+                let sound = if version == 0 { splat_hit(kind, mut rng) } else { fall_hit(kind, mut rng) }
+                sounds.push(named_sound("${word}_${letter}-${take}".clone(), move sound))
+            }
+        }
+    }
+    RenderedOutputs { sounds, lines: [] }
+}

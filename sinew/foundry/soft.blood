@@ -1,4 +1,4 @@
-/// Soft stage for the calm set: the same steps as reference/soft_sketch.py's `soft(x, ms, cut, length, width)`.
+/// Soft stage for the calm set: the same steps as sinew/sketches/soft_sketch.blood's `soft(x, ms, cut, length, width)`.
 /// The tilt is realised with filters having the sketch's magnitude response: a one-pole shelf at 1500 Hz
 /// (high-frequency gain 10^(-cut/20)), a 2nd-order Butterworth low-pass at 4200 Hz, and a 2nd-order
 /// Butterworth high-pass at 45 Hz. Then press (peak taming), round-in, length envelope, mid/side width,

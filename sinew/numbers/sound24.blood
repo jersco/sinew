@@ -1,0 +1,58 @@
+/// 24-bit WAV writing, as the sketch tools get from ffmpeg's `pcm_s24le` encoder:
+/// each sample is first rounded to f32 (the tools pipe f32 to ffmpeg), then scaled
+/// by 2^23 and floored, clipped into the 24-bit range. Bytes in, bytes out, like
+/// the 16-bit writer in `sound.blood`.
+namespace numbers
+
+fn put_tag24(mut bytes: std.bytes.Bytes, tag: str) {
+    for i in 0..4u64 {
+        bytes.push_byte(tag.byte(i))
+    }
+}
+
+fn put_u16_24(mut bytes: std.bytes.Bytes, value: u64) {
+    bytes.push_byte((value & 0xffu64).to_u8())
+    bytes.push_byte(((value >> 8) & 0xffu64).to_u8())
+}
+
+fn put_u32_24(mut bytes: std.bytes.Bytes, value: u64) {
+    bytes.push_byte((value & 0xffu64).to_u8())
+    bytes.push_byte(((value >> 8) & 0xffu64).to_u8())
+    bytes.push_byte(((value >> 16) & 0xffu64).to_u8())
+    bytes.push_byte(((value >> 24) & 0xffu64).to_u8())
+}
+
+/// Writes per-channel sample lists as interleaved 24-bit PCM WAV bytes at `rate`.
+/// Channels shorter than the first are padded with silence.
+pub fn wav_save_24(channels: Vec<Vec<f64>>, rate: u64) -> Vec<u8> {
+    let channel_count = channels.len()
+    let frames: u64 = if channel_count == 0u64 { 0u64 } else { channels[0].len() }
+    let data_len = frames * channel_count * 3u64
+    let bytes = std.bytes.Bytes.with_capacity(44u64 + data_len)
+    put_tag24(mut bytes, "RIFF")
+    put_u32_24(mut bytes, 36u64 + data_len)
+    put_tag24(mut bytes, "WAVE")
+    put_tag24(mut bytes, "fmt ")
+    put_u32_24(mut bytes, 16u64)
+    put_u16_24(mut bytes, 1u64)
+    put_u16_24(mut bytes, channel_count)
+    put_u32_24(mut bytes, rate)
+    put_u32_24(mut bytes, rate * channel_count * 3u64)
+    put_u16_24(mut bytes, channel_count * 3u64)
+    put_u16_24(mut bytes, 24u64)
+    put_tag24(mut bytes, "data")
+    put_u32_24(mut bytes, data_len)
+    for frame in 0..frames {
+        for channel in 0..channel_count {
+            let value: f64 = if frame < channels[channel].len() { channels[channel][frame] } else { 0.0 }
+            let rounded = if value != value { 0.0 } else { value.to_f32().to_f64() }
+            let scaled = clip_value(rounded * 8388608.0, -8388608.0, 8388607.999999)
+            let floored = scaled.floor()
+            let sample = floored.to_i64().to_u64() & 0xffffffu64
+            bytes.push_byte((sample & 0xffu64).to_u8())
+            bytes.push_byte(((sample >> 8) & 0xffu64).to_u8())
+            bytes.push_byte(((sample >> 16) & 0xffu64).to_u8())
+        }
+    }
+    bytes.into_vec()
+}

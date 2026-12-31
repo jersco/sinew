@@ -781,7 +781,7 @@ siege renders pass `report` (0 clicks, 0 violations). `ram_hit`'s after median 2
 
 ### Job G — `squelch` and `spray` exciters (`blade.blood`, `patch.blood`, `render.blood`)
 
-Two new exciters carry the blocks of `reference/gore_sketch.py`:
+Two new exciters carry the blocks of `sinew/sketches/gore_sketch.blood`:
 - `squelch` (`dur`, `rate`, `lo`, `hi`, `bright`, `tail`, `drive`, `bias`): pulses at uneven exponential
   gaps and widths into three time-varying state-variable resonances that wander log-uniformly between
   `lo..hi`, `hi..hi*2.4` and 2.6–5.2 kHz; a fast-open/uneven 28 Hz breath envelope; then the thick `tanh`
@@ -871,7 +871,7 @@ are verified by these numbers only (`hit_shape`, `report`, `place.py`, band/time
 `pack.json` entries may say `"from": "<sound>", "soft": {"attack_ms", "cut", "length", "width", "level"}` instead of a
 patch. `pack` finds the source sound's pack entry, renders its canonical + first three variants/seeds in memory, and
 runs `foundry.soft_stereo` on each finished stereo buffer, writing `NAME_soft.wav`, `NAME_soft-1..3.wav` (plus OGGs and
-cache lines; cache key `soft-v4:…`, so unchanged sources are not repacked). The stage follows `reference/soft_sketch.py`:
+cache lines; cache key `soft-v4:…`, so unchanged sources are not repacked). The stage follows `sinew/sketches/soft_sketch.blood`:
 a zero-phase FFT tilt (size = next power of two ≥ 2·len; `(1 + 10^(-cut/20)(f/1500)²)/(1+(f/1500)²)` /
 `sqrt(1+(f/4200)⁴)` · `(1−e^(−(f/45)²))`), `press` (4 ms hanning envelope, ratio .45), `round_in` (attack over
 `attack_ms`), cut to `length` with the sketch's exponential/linear tail, mid/side `width`, then the loudest 0.4 s RMS
@@ -905,7 +905,7 @@ reported, not forced.
 
 ### S2 — touches (`patches/touch_wood|stone|cloth|iron.json`, `gen_calm.py`; new reference touch)
 
-Rebuilt to the updated `reference/soft_sketch.py` `touch()`: wood = three short thumps (205/430/690 Hz) + noise
+Rebuilt to the updated `sinew/sketches/soft_sketch.blood` `touch()`: wood = three short thumps (205/430/690 Hz) + noise
 350–1700 Hz; stone = soft 170 Hz knock + noise 430–1000 Hz + grit noise (520–1300 Hz) after 26 ms; cloth = slow
 noise 260–1500 Hz + low 120 Hz weight + a second slower noise after 45 ms; iron = faint 190 Hz knock + noise 600–2200
 Hz + five short partials 521/733/1127/1741/2390 Hz (taus 8–22 ms, random phase, no shared note). Each is 0.22 s,
@@ -930,7 +930,7 @@ block padded with zeros, so the short touches master and report correctly (exist
 ### S3 — `battle_calm`, 24 s loop (`patches/battle_calm.json`, `gen_calm.py`, new `crowd` exciter in `crowd.blood`)
 
 Rebuilt after the owner rejected the first version as a rumble (36/57/6/0/0/0). New exciter **`crowd`** does what
-`men()` in `reference/battle_bed_sketch.py` does: `count` voices, each a short (0.35–1.1 s) rough sign-plus-noise
+`men()` in `sinew/sketches/battle_bed_sketch.blood` does: `count` voices, each a short (0.35–1.1 s) rough sign-plus-noise
 tone at 95–215 Hz with a swelling/random-walk pitch, through an open-mouth band-pass (formant centre 420–640 Hz,
 band `0.72..1.5`×centre), wrapped over the buffer, RMS-normalised per voice and summed; then a 1900/1300 Hz-range
 2nd-order low-pass plus 60 Hz high-pass (`cut`, here 1300 Hz) and an optional gentle far tilt (`shelf_hz` 500, `shelf`
@@ -1018,7 +1018,7 @@ Whole-file shares: `house_fall` `[9, 64, 21, 5, 0, 0]` (v1 `[18, 55, 20, 6]`, v2
 ## Found sounds
 
 Four sounds are not rendered at all: their five versions are real recordings cut, softened and looped by
-`reference/found_sounds.py` and left in `sinew/foundry/found/` with `found/README.md` naming each source (SSE Library
+`sinew/sketches/found_sounds.blood` and left in `sinew/foundry/found/` with `found/README.md` naming each source (SSE Library
 ANIMALS, ICE, WATER on archive.org; USC Cinema / Sunset Editorial; CC0 1.0). Nothing in `found/` is written by the
 pack. `pack.json` entries look like:
 

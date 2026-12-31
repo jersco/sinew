@@ -1,0 +1,6 @@
+Package {
+    name: "sketches_cli"
+    entry: "sketches_cli.main"
+    deps: [Dep { name: "sketches", source: .Path { path: "../sketches" }, caps: [] }, Dep { name: "numbers", source: .Path { path: "../numbers" }, caps: [] }]
+    caps: [.Fs, .Stdio, .Env, .Process]
+}

@@ -1,0 +1,225 @@
+/// Sketches only: three kinds of building plop at three sizes, and spells
+/// made dark. (The chunk sketch borrows the drive stop and the out
+/// preparation from here, as it once exec'd this file.)
+namespace sketches
+
+/// A tanh drive with the hum taken out: the driven signal minus its own
+/// 1-12 Hz band, so the stop adds grit without a DC thump.
+pub fn drive_hum_removed_mono(values: [f64], drive: f64, bias: f64) -> Vec<f64> {
+    let driven: Vec<f64> = Vec.with_capacity(values.len())
+    let offset = std.f64.tanh(bias)
+    for value in values {
+        driven.push(std.f64.tanh(drive * value + bias) - offset)
+    }
+    let hum = band_filter_mono(driven.view_of(), 1.0, 12.0, 1.0)
+    let out: Vec<f64> = Vec.with_capacity(values.len())
+    for i in 0..values.len() {
+        out.push(driven[i] - hum[i])
+    }
+    out
+}
+
+/// `drive_hum_removed_mono` on every channel.
+pub fn drive_hum_removed_channels(channels: [Vec<f64>], drive: f64, bias: f64) -> Vec<Vec<f64>> {
+    let out: Vec<Vec<f64>> = Vec.with_capacity(channels.len())
+    for channel in channels {
+        out.push(drive_hum_removed_mono(channel.view_of(), drive, bias))
+    }
+    out
+}
+
+/// One building plop: `kind` is earth, plop, or dark; `size` 0, 1, or 2 from
+/// small to large. Unprepared (the out preparation peaks and fades it).
+pub fn plop_sound(kind: str, size: u64, mut rng: numbers.Rng) -> Vec<f64> {
+    let low: f64 = if size == 0u64 { 82.0 } else if size == 1u64 { 62.0 } else { 46.0 }
+    let up_tau: f64 = if size == 0u64 { 0.0015 } else if size == 1u64 { 0.0025 } else { 0.004 }
+    let fall_drop: f64 = if size == 0u64 { 1.9 } else if size == 1u64 { 2.6 } else { 3.0 }
+    let fall_tau: f64 = if size == 0u64 { 0.016 } else if size == 1u64 { 0.022 } else { 0.030 }
+    let drum_tau: f64 = if size == 0u64 { 0.075 } else if size == 1u64 { 0.11 } else { 0.17 }
+    let knock_factor: f64 = if size == 0u64 { 1.5 } else if size == 1u64 { 1.0 } else { 0.7 }
+    let n = sample_count(0.42 + 0.16 * size.to_f64())
+    let t = time_axis(n)
+    let up: Vec<f64> = Vec.with_capacity(n)
+    let fall_freq: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        up.push(1.0 - (-t[i] / up_tau).exp())
+        fall_freq.push(low * (1.0 + fall_drop * (-t[i] / fall_tau).exp()))
+    }
+    let fall_phase = numbers.cumsum(fall_freq.view_of())
+    let drum: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        drum.push((TAU * fall_phase[i] / RATE.to_f64()).sin() * (-t[i] / drum_tau).exp() * up[i])
+    }
+    let knock_freqs: Vec<f64> = [210.0, 345.0, 520.0, 870.0, 1500.0]
+    let knock_amps: Vec<f64> = [1.0, 0.8, 0.6, 0.4, 0.3]
+    let knock_taus: Vec<f64> = [0.03, 0.022, 0.017, 0.011, 0.006]
+    let knock: Vec<f64> = Vec.filled(n, 0.0)
+    for part in 0..5u64 {
+        let wobble = rng.uniform(0.97, 1.03)
+        let phase = rng.uniform(0.0, 6.0)
+        for i in 0..n {
+            knock[i] += knock_amps[part] * (TAU * knock_freqs[part] * knock_factor * wobble * t[i] + phase).sin() * (-t[i] / knock_taus[part]).exp()
+        }
+    }
+    for i in 0..n {
+        knock[i] *= up[i]
+    }
+    let grit: Vec<f64> = Vec.filled(n, 0.0)
+    let grit_count = 14u64 + 16u64 * size
+    for _grain in 0..grit_count {
+        let candidate = sample_count(0.035 + rng.exponential(0.07))
+        let limit = if n > 900u64 { n - 900u64 } else { 0u64 }
+        let at = if candidate < limit { candidate } else { limit }
+        let tt = time_axis(900u64)
+        let amp = rng.uniform(0.2, 1.0)
+        let freq = rng.uniform(500.0, 2600.0)
+        let tau = rng.uniform(0.001, 0.005)
+        if at + 900u64 <= n {
+            for j in 0..900u64 {
+                grit[at + j] += amp * (-(at.to_f64() / RATE.to_f64()) / 0.12).exp() * (TAU * freq * tt[j]).sin() * (-tt[j] / tau).exp()
+            }
+        }
+    }
+    let dust_noise = rng.normal_n(0.0, 1.0, n)
+    let dust_filtered = band_filter_mono(dust_noise.view_of(), 300.0, 2600.0, 2.0)
+    let dust: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        dust.push(dust_filtered[i] * (-t[i] / 0.09).exp() * (1.0 - (-t[i] / 0.012).exp()))
+    }
+    let out: Vec<f64> = Vec.with_capacity(n)
+    if kind == "plop" {
+        let bub_base: f64 = if size == 0u64 { 330.0 } else if size == 1u64 { 240.0 } else { 170.0 }
+        let bub_freq: Vec<f64> = Vec.with_capacity(n)
+        for i in 0..n {
+            let climb = numbers.clip_value(t[i] / 0.07, 0.0, 1.0)
+            bub_freq.push(bub_base * (1.0 + 1.5 * climb.pow(1.6)))
+        }
+        let bub_phase = numbers.cumsum(bub_freq.view_of())
+        for i in 0..n {
+            let bub = (TAU * bub_phase[i] / RATE.to_f64()).sin() * (-t[i] / 0.035).exp() * up[i]
+            out.push(0.8 * drum[i] + 0.75 * bub + 0.22 * knock[i] + 0.10 * grit[i] + 0.12 * dust[i])
+        }
+    } else if kind == "dark" {
+        let slam_base: Vec<f64> = Vec.with_capacity(n)
+        for i in 0..n {
+            slam_base.push(drum[i] + 0.45 * knock[i])
+        }
+        let slam_driven = drive_hum_removed_mono(slam_base.view_of(), 3.2, 0.25)
+        let dud_freqs: Vec<f64> = [734.0, 1173.0, 1890.0, 3010.0]
+        let dud_taus: Vec<f64> = [0.12, 0.09, 0.07, 0.04]
+        let chain: Vec<f64> = Vec.filled(n, 0.0)
+        for part in 0..4u64 {
+            let wobble = rng.uniform(0.99, 1.01)
+            for i in 0..n {
+                chain[i] += 0.09 * (TAU * dud_freqs[part] * wobble * t[i]).sin() * (-t[i] / dud_taus[part]).exp()
+            }
+        }
+        let dust_driven = drive_hum_removed_mono(dust.view_of(), 2.0, 0.25)
+        for i in 0..n {
+            let chain_value = chain[i] * (1.0 - (-t[i] / 0.01).exp())
+            out.push(slam_driven[i] * 0.9 + chain_value + 0.28 * grit[i] + 0.35 * dust_driven[i])
+        }
+    } else {
+        for i in 0..n {
+            out.push(drum[i] + 0.42 * knock[i] + 0.16 * grit[i] + 0.35 * dust[i])
+        }
+    }
+    let filtered = band_filter_mono(out.view_of(), 28.0, 9000.0, 1.0)
+    let faded: Vec<f64> = Vec.with_capacity(n)
+    for value in filtered.view_of() {
+        faded.push(value)
+    }
+    fade_out_end_mono(mut faded, sample_count(0.12), 2.0)
+    faded
+}
+
+/// The out preparation every plop and chunk sound gets: a mono sound is
+/// stood in the middle, the peak taken to 0.9, and the last 30 ms faded out
+/// in a straight line.
+pub fn prepare_plop_out(channels: [Vec<f64>]) -> Vec<Vec<f64>> {
+    let pair = stereo_pair(channels)
+    let sources: Vec<Vec<f64>> = [pair.0.clone(), pair.1.clone()]
+    let peak = peak_abs_channels(sources.view_of())
+    let out: Vec<Vec<f64>> = Vec.with_capacity(2u64)
+    for channel in sources.view_of() {
+        let row: Vec<f64> = Vec.with_capacity(channel.len())
+        for value in channel.view_of() {
+            row.push(if peak > 0.0 { value / peak * 0.9 } else { 0.0 })
+        }
+        out.push(row)
+    }
+    for channel in 0..out.len() {
+        fade_out_end_mono(mut out[channel], sample_count(0.03), 1.0)
+    }
+    out
+}
+
+/// A spell made dark: pitched down by `down`, its low half driven through
+/// the hum-removing stop, its top kept a little, sagging at `rate`, with a
+/// sub thump under it; cut at 4.6 s. Unprepared (see `prepare_plop_out`).
+pub fn dark_spell_sound(channels: [Vec<f64>], down: f64, drive: f64, rate: f64) -> Vec<Vec<f64>> {
+    let pair = stereo_pair(channels)
+    let frames = pair.0.len()
+    let count = (frames.to_f64() / down).to_u64()
+    let queries: Vec<f64> = Vec.with_capacity(count)
+    for j in 0..count {
+        queries.push(j.to_f64() * down)
+    }
+    let grid = index_grid(frames)
+    let sources: Vec<Vec<f64>> = [pair.0.clone(), pair.1.clone()]
+    let resampled: Vec<Vec<f64>> = Vec.with_capacity(2u64)
+    for channel in sources.view_of() {
+        resampled.push(numbers.interp_many(queries.view_of(), grid.view_of(), channel.view_of()))
+    }
+    let peak = peak_abs_channels(resampled.view_of())
+    let normed: Vec<Vec<f64>> = Vec.with_capacity(2u64)
+    for channel in resampled.view_of() {
+        let row: Vec<f64> = Vec.with_capacity(channel.len())
+        for value in channel.view_of() {
+            row.push(if peak > 0.0 { value / peak } else { 0.0 })
+        }
+        normed.push(row)
+    }
+    let lo = drive_hum_removed_channels(band_filter_channels(normed.view_of(), 40.0, 1400.0, 2.0).view_of(), drive, 0.25)
+    let hi = scaled_channels(band_filter_channels(normed.view_of(), 1400.0, 7000.0, 2.0).view_of(), 0.35)
+    let t = time_axis(count)
+    let mixed: Vec<Vec<f64>> = Vec.with_capacity(2u64)
+    for channel in 0..2u64 {
+        let row: Vec<f64> = Vec.with_capacity(count)
+        for i in 0..count {
+            let sag = 1.0 + 0.12 * (TAU * rate * t[i]).sin()
+            let sub = 0.35 * (TAU * 36.7 * t[i]).sin() * (-t[i] / 0.9).exp() * (1.0 - (-t[i] / 0.01).exp())
+            row.push((lo[channel][i] * 0.55 + hi[channel][i]) * sag + sub)
+        }
+        mixed.push(row)
+    }
+    let filtered = band_filter_channels(mixed.view_of(), 30.0, 6000.0, 1.0)
+    let kept = sample_count(4.6)
+    slice_stereo_count(filtered.view_of(), 0u64, kept)
+}
+
+/// The three plop rows (earth, plop, dark built from the three sizes), ready
+/// to write. The dark spells are `dark_spell_sound` prepared the
+/// same way, once the caller has loaded them.
+pub fn plop_outputs() -> RenderedOutputs {
+    let sounds: Vec<NamedSound> = Vec.with_capacity(3u64)
+    let rng = numbers.Rng.from_seed(4u64)
+    let kinds: Vec<str> = ["earth", "plop", "dark"]
+    let sizes: Vec<u64> = [0u64, 0u64, 1u64, 1u64, 2u64]
+    for kind in kinds.view_of() {
+        let pieces: Vec<Vec<f64>> = Vec.with_capacity(10u64)
+        for size in sizes.view_of() {
+            pieces.push(plop_sound(kind, size, mut rng))
+            pieces.push(Vec.filled(sample_count(0.22), 0.0))
+        }
+        let joined = concat_mono(pieces.view_of())
+        sounds.push(named_ffmpeg_sound("p_${kind}".clone(), move prepare_plop_out_mono(joined.view_of())))
+    }
+    RenderedOutputs { sounds, lines: [] }
+}
+
+/// `prepare_plop_out` for a mono sound.
+pub fn prepare_plop_out_mono(mono: [f64]) -> Vec<Vec<f64>> {
+    let both: Vec<Vec<f64>> = [mono.to_vec(), mono.to_vec()]
+    prepare_plop_out(both.view_of())
+}

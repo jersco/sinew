@@ -1,0 +1,213 @@
+/// One bed that carries a big fight by itself, heard from a hill: a mass of
+/// men without words, a cloud of dull iron and wood, feet. No single blow can
+/// be picked out. Everything is laid on a ring of 24 s, rooms and filters
+/// too, so the loop has no seam.
+namespace sketches
+
+/// A wave that comes and goes, closed on the ring: a few sines of rising
+/// order under a decibel depth, peaking at `depth` dB over the mean level.
+pub fn slow_wave(mut rng: numbers.Rng, ring: u64, periods: u64, depth: f64) -> Vec<f64> {
+    let out: Vec<f64> = Vec.filled(ring, 0.0)
+    for k in 1..(periods + 1u64) {
+        let offset = rng.random()
+        let root = k.to_f64().sqrt()
+        for i in 0..ring {
+            let t = i.to_f64() / ring.to_f64()
+            out[i] += (TAU * (k.to_f64() * t + offset)).sin() / root
+        }
+    }
+    let peak = peak_abs(out.view_of())
+    let scaled: Vec<f64> = Vec.with_capacity(ring)
+    for value in out.view_of() {
+        let level = if peak > 0.0 { depth * value / peak } else { 0.0 }
+        scaled.push(decibel_gain(level))
+    }
+    scaled
+}
+
+/// Many throats far off: each a short rough tone through an open mouth, too
+/// many to follow, laid around the ring.
+pub fn distant_crowd(count: u64, mut rng: numbers.Rng, ring: u64) -> Vec<f64> {
+    let out: Vec<f64> = Vec.filled(ring, 0.0)
+    let root_rate = RATE.to_f64().sqrt()
+    for _throat in 0..count {
+        let dur = rng.uniform(0.35, 1.1)
+        let t = time_axis_for(dur)
+        let n = t.len()
+        let pitch = rng.uniform(95.0, 215.0)
+        let bend = rng.uniform(0.3, 1.0)
+        let walk_noise = rng.normal_n(0.0, 1.0, n)
+        let walk = numbers.cumsum(walk_noise.view_of())
+        let freq: Vec<f64> = Vec.with_capacity(n)
+        for i in 0..n {
+            let swell = 1.0 + 0.16 * (PI * t[i] / dur).sin() * bend
+            let drift = 1.0 + 0.02 * walk[i] / root_rate * 3.0
+            freq.push(pitch * swell * drift)
+        }
+        let phase = numbers.cumsum(freq.view_of())
+        let rough_noise = rng.normal_n(0.0, 1.0, n)
+        let rough: Vec<f64> = Vec.with_capacity(n)
+        for i in 0..n {
+            rough.push(sign_of((TAU * phase[i] / RATE.to_f64()).sin()) * 0.5 + 0.5 * rough_noise[i])
+        }
+        let formant = rng.uniform(420.0, 640.0)
+        let filtered = band_filter_mono(rough.view_of(), formant * 0.72, formant * 1.5, 2.0)
+        let shaped: Vec<f64> = Vec.with_capacity(n)
+        for i in 0..n {
+            shaped.push(filtered[i] * (PI * t[i] / dur).sin().pow(1.2))
+        }
+        let start = rng.integers_upto(ring.to_i64()).to_u64()
+        let gain = rng.uniform(0.4, 1.0)
+        let spread = numbers.standard_deviation(shaped.view_of())
+        let factor = if spread > 0.0 { gain / spread } else { 0.0 }
+        add_wrapped_mono(mut out, shaped.view_of(), start, factor)
+    }
+    normalise_peak(out.view_of())
+}
+
+/// A cloud of short sounds thrown around the ring at random pitches and
+/// places, each through the middle of its file, levelled overall.
+pub fn sound_cloud(files: [Vec<Vec<f64> >], mut rng: numbers.Rng, rate: f64, spread: f64, ring: u64) -> Vec<Vec<f64>> {
+    let left: Vec<f64> = Vec.filled(ring, 0.0)
+    let right: Vec<f64> = Vec.filled(ring, 0.0)
+    let throws = (rate * 24.0).to_u64()
+    let both: Vec<Vec<f64>> = [left, right]
+    for _throw in 0..throws {
+        let pick = rng.integers_upto(files.len().to_i64()).to_u64()
+        let mono = mono_mean(files[pick].view_of())
+        let shift = (2.0f64).pow(rng.uniform(-3.0, 1.0) / 12.0)
+        let count = (mono.len().to_f64() / shift).to_u64()
+        let queries: Vec<f64> = Vec.with_capacity(count)
+        for j in 0..count {
+            queries.push(j.to_f64() * shift)
+        }
+        let grid = index_grid(mono.len())
+        let resampled = numbers.interp_many(queries.view_of(), grid.view_of(), mono.view_of())
+        let start = rng.integers_upto(ring.to_i64()).to_u64()
+        let angle = rng.uniform(0.15, 0.85) * PI / 2.0
+        let level = decibel_gain(rng.normal(0.0, spread))
+        let rms = root_mean_square(resampled.view_of())
+        let shaped: Vec<f64> = Vec.with_capacity(count)
+        for value in resampled.view_of() {
+            shaped.push(if rms > 0.0 { value / rms * level } else { 0.0 })
+        }
+        add_wrapped_stereo(mut both, shaped.view_of(), shaped.view_of(), start, angle.cos(), angle.sin())
+    }
+    let spread_all = overall_standard_deviation(both.view_of())
+    if spread_all > 0.0 { scaled_channels(both.view_of(), 1.0 / spread_all) } else { both }
+}
+
+/// Far away: band-limited on the ring, then the stone room wound around the
+/// ring too (its impulse responses normalised in the ring's spectrum), wet
+/// mixed in, levelled overall.
+pub fn far_ring(channels: [Vec<f64>], cut: f64, wet: f64) -> Vec<Vec<f64>> {
+    let ring = frame_count(channels)
+    if ring == 0 { return [] }
+    let plan = numbers.FftPlan.new(ring)
+    let frequencies = numbers.rfftfreq(ring, 1.0 / RATE.to_f64())
+    let hall = hall_room(1.7, 17u64, 0.02)
+    let pair = stereo_pair(channels)
+    let sources: Vec<Vec<f64>> = [pair.0.clone(), pair.1.clone()]
+    let out: Vec<Vec<f64>> = Vec.with_capacity(2u64)
+    for channel in 0..2u64 {
+        let kernel: Vec<f64> = Vec.filled(ring, 0.0)
+        let room = hall[channel].clone()
+        let kept = if room.len() < ring { room.len() } else { ring }
+        for i in 0..kept {
+            kernel[i] = room[i]
+        }
+        let room_spectrum = plan.rfft(kernel.view_of())
+        let power: f64 = 0.0
+        for bin in room_spectrum.view_of() {
+            power += bin.re * bin.re + bin.im * bin.im
+        }
+        let denom = (power / room_spectrum.len().to_f64()).sqrt()
+        let source_spectrum = plan.rfft(sources[channel].view_of())
+        let mixed: Vec<numbers.Complex> = Vec.with_capacity(source_spectrum.len())
+        for k in 0..source_spectrum.len() {
+            let banded_re = source_spectrum[k].re * band_gain(frequencies[k], 60.0, cut, 2.0)
+            let banded_im = source_spectrum[k].im * band_gain(frequencies[k], 60.0, cut, 2.0)
+            let room_re = if denom > 0.0 { room_spectrum[k].re / denom } else { 0.0 }
+            let room_im = if denom > 0.0 { room_spectrum[k].im / denom } else { 0.0 }
+            let wet_re = banded_re * room_re - banded_im * room_im
+            let wet_im = banded_re * room_im + banded_im * room_re
+            mixed.push(numbers.Complex { re: banded_re * (1.0 - wet) + wet * wet_re, im: banded_im * (1.0 - wet) + wet * wet_im })
+        }
+        out.push(plan.irfft(mixed.view_of()))
+    }
+    let spread_all = overall_standard_deviation(out.view_of())
+    if spread_all > 0.0 { scaled_channels(out.view_of(), 1.0 / spread_all) } else { out }
+}
+
+/// The bed itself, from the softened iron files (clashes, blocks, armour
+/// hits) and wood files (arrow hits, body falls, flesh cuts) the caller
+/// prepared with `softened_sound`. One ring of 24 s, peaking at -30 dB.
+pub fn battle_bed(iron_files: [Vec<Vec<f64> >], wood_files: [Vec<Vec<f64> >]) -> Vec<Vec<f64>> {
+    let ring = 24u64 * RATE
+    let rng = numbers.Rng.from_seed(41u64)
+    let iron = sound_cloud(iron_files, mut rng, 16.0, 2.5, ring)
+    let wood = sound_cloud(wood_files, mut rng, 13.0, 2.5, ring)
+    let feet_gains = ring_band_gains(ring, 55.0, 190.0, 2.0)
+    let feet_pair: Vec<Vec<f64>> = Vec.with_capacity(2u64)
+    for _side in 0..2u64 {
+        let noise = rng.normal_n(0.0, 1.0, ring)
+        let filtered = ring_filter_mono(noise.view_of(), feet_gains.view_of())
+        let slow = slow_wave(mut rng, ring, 9u64, 2.0)
+        let row: Vec<f64> = Vec.with_capacity(ring)
+        for i in 0..ring {
+            row.push(filtered[i] * slow[i])
+        }
+        feet_pair.push(row)
+    }
+    let feet_spread = overall_standard_deviation(feet_pair.view_of())
+    let feet = if feet_spread > 0.0 { scaled_channels(feet_pair.view_of(), 1.0 / feet_spread) } else { feet_pair }
+    let men_left = distant_crowd(620u64, mut rng, ring)
+    let men_right = distant_crowd(620u64, mut rng, ring)
+    let crossed_left: Vec<f64> = Vec.with_capacity(ring)
+    let crossed_right: Vec<f64> = Vec.with_capacity(ring)
+    for i in 0..ring {
+        crossed_left.push(0.75 * men_left[i] + 0.25 * men_right[i])
+        crossed_right.push(0.75 * men_right[i] + 0.25 * men_left[i])
+    }
+    let crossed: Vec<Vec<f64>> = [crossed_left, crossed_right]
+    let crossed_spread = overall_standard_deviation(crossed.view_of())
+    let voices = if crossed_spread > 0.0 { scaled_channels(crossed.view_of(), 1.0 / crossed_spread) } else { crossed }
+    let air_gains = ring_band_gains(ring, 250.0, 1100.0, 1.0)
+    let air_pair: Vec<Vec<f64>> = Vec.with_capacity(2u64)
+    for _side in 0..2u64 {
+        let noise = rng.normal_n(0.0, 1.0, ring)
+        air_pair.push(ring_filter_mono(noise.view_of(), air_gains.view_of()))
+    }
+    let air_spread = overall_standard_deviation(air_pair.view_of())
+    let air = if air_spread > 0.0 { scaled_channels(air_pair.view_of(), 1.0 / air_spread) } else { air_pair }
+    let far_voices = far_ring(voices.view_of(), 1300.0, 0.8)
+    let slow_voices = slow_wave(mut rng, ring, 5u64, 2.2)
+    let far_iron = far_ring(iron.view_of(), 1900.0, 0.8)
+    let slow_iron = slow_wave(mut rng, ring, 6u64, 2.0)
+    let far_wood = far_ring(wood.view_of(), 650.0, 0.8)
+    let slow_wood = slow_wave(mut rng, ring, 4u64, 2.0)
+    let slow_air = slow_wave(mut rng, ring, 3u64, 2.0)
+    let out: Vec<Vec<f64>> = Vec.with_capacity(2u64)
+    for channel in 0..2u64 {
+        let row: Vec<f64> = Vec.with_capacity(ring)
+        for i in 0..ring {
+            let term_voices = decibel_gain(-2.0) * far_voices[channel][i] * slow_voices[i]
+            let term_iron = decibel_gain(-6.0) * far_iron[channel][i] * slow_iron[i]
+            let term_wood = decibel_gain(-8.0) * far_wood[channel][i] * slow_wood[i]
+            let term_feet = decibel_gain(-13.0) * feet[channel][i]
+            let term_air = decibel_gain(-15.0) * air[channel][i] * slow_air[i]
+            row.push(term_voices + term_iron + term_wood + term_feet + term_air)
+        }
+        out.push(row)
+    }
+    let spread_all = overall_standard_deviation(out.view_of())
+    let levelled: Vec<Vec<f64>> = Vec.with_capacity(2u64)
+    for channel in out.view_of() {
+        let row: Vec<f64> = Vec.with_capacity(ring)
+        for value in channel.view_of() {
+            row.push(if spread_all > 0.0 { value / spread_all * decibel_gain(-30.0) } else { 0.0 })
+        }
+        levelled.push(row)
+    }
+    levelled
+}

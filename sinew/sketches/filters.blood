@@ -1,0 +1,409 @@
+/// The shared filtering and room tools: band filters on doubled and ring
+/// FFTs, the stone room, the drive stop, peak pressing and levelling, the
+/// life-sound darkening shelf, and the resonance sweeps the fight and gore
+/// sketches rung through. Part of `common`, split out for length.
+namespace sketches
+
+/// The band gain shared by the band filters: a high-pass edge at `lo` and a
+/// low-pass edge at `hi`, each of the given order, read at frequency `f`.
+pub fn band_gain(f: f64, lo: f64, hi: f64, order: f64) -> f64 {
+    let guarded = if f < 1e-3 { 1e-3 } else { f }
+    let exponent = 2.0 * order
+    1.0 / (1.0 + (lo / guarded).pow(exponent)).sqrt() / (1.0 + (f / hi).pow(exponent)).sqrt()
+}
+
+/// A mono sound through a band filter, worked out on twice its length of FFT
+/// so the filter's ring cannot wrap into the start: the sketches' `filt`.
+pub fn band_filter_mono(values: [f64], lo: f64, hi: f64, order: f64) -> Vec<f64> {
+    let n = values.len()
+    if n == 0 { return [] }
+    let size = 2u64 * n
+    let frequencies = numbers.rfftfreq(size, 1.0 / RATE.to_f64())
+    let spectrum = numbers.rfft_n(values, size)
+    let filtered: Vec<numbers.Complex> = Vec.with_capacity(spectrum.len())
+    for k in 0..spectrum.len() {
+        let gain = band_gain(frequencies[k], lo, hi, order)
+        filtered.push(numbers.Complex { re: spectrum[k].re * gain, im: spectrum[k].im * gain })
+    }
+    let time = numbers.irfft_n(filtered, size)
+    take_mono(time.view_of(), n)
+}
+
+/// A sound of any channel count through a band filter, channel by channel.
+pub fn band_filter_channels(channels: [Vec<f64>], lo: f64, hi: f64, order: f64) -> Vec<Vec<f64>> {
+    let out: Vec<Vec<f64>> = Vec.with_capacity(channels.len())
+    for channel in channels {
+        out.push(band_filter_mono(channel.view_of(), lo, hi, order))
+    }
+    out
+}
+
+/// A mono sound filtered on its own ring: the transform multiplied bin by bin
+/// by `gains` (real numbers), and never truncated, so loops close seamlessly.
+pub fn ring_filter_mono(values: [f64], gains: [f64]) -> Vec<f64> {
+    let n = values.len()
+    if n == 0 { return [] }
+    let spectrum = numbers.rfft(values)
+    let filtered: Vec<numbers.Complex> = Vec.with_capacity(spectrum.len())
+    for k in 0..spectrum.len() {
+        let gain = if k < gains.len() { gains[k] } else { 0.0 }
+        filtered.push(numbers.Complex { re: spectrum[k].re * gain, im: spectrum[k].im * gain })
+    }
+    numbers.irfft_n(filtered, n)
+}
+
+/// The band gains for a ring of `count` samples: `band_gain` at every bin.
+pub fn ring_band_gains(count: u64, lo: f64, hi: f64, order: f64) -> Vec<f64> {
+    let frequencies = numbers.rfftfreq(count, 1.0 / RATE.to_f64())
+    let out: Vec<f64> = Vec.with_capacity(frequencies.len())
+    for f in frequencies.view_of() {
+        out.push(band_gain(f, lo, hi, order))
+    }
+    out
+}
+
+/// A stone room: two impulse responses, early echoes then a tail whose top
+/// dies first. Exactly the old `hall`: fresh noise per band, spikes for early
+/// echoes, the whole thing normalised to unit energy, `pre` of silence first.
+pub fn hall_room(seconds: f64, seed: u64, pre: f64) -> Vec<Vec<f64>> {
+    let rng = numbers.Rng.from_seed(seed)
+    let n = sample_count(seconds * 1.25)
+    let t = time_axis(n)
+    let frequencies = numbers.rfftfreq(n, 1.0 / RATE.to_f64())
+    let band_lo: Vec<f64> = [90.0, 300.0, 1200.0, 3500.0]
+    let band_hi: Vec<f64> = [300.0, 1200.0, 3500.0, 9000.0]
+    let band_tau: Vec<f64> = [1.0, 0.95, 0.6, 0.3]
+    let band_weight: Vec<f64> = [0.7, 1.0, 0.6, 0.25]
+    let out: Vec<Vec<f64>> = Vec.with_capacity(2u64)
+    for _channel in 0..2u64 {
+        let h: Vec<f64> = Vec.filled(n, 0.0)
+        for band in 0..4u64 {
+            let noise = rng.normal_n(0.0, 1.0, n)
+            let spectrum = numbers.rfft(noise.view_of())
+            let centre = (band_lo[band] * band_hi[band]).sqrt().ln()
+            let width = (band_hi[band] / band_lo[band]).ln() * 0.55
+            let shaped: Vec<numbers.Complex> = Vec.with_capacity(spectrum.len())
+            for k in 0..spectrum.len() {
+                let spread = ((frequencies[k] + 1.0).ln() - centre) / width
+                let gain = (-0.5 * spread * spread).exp()
+                shaped.push(numbers.Complex { re: spectrum[k].re * gain, im: spectrum[k].im * gain })
+            }
+            let band_time = numbers.irfft_n(shaped, n)
+            let denom = root_mean_square(band_time.view_of())
+            for i in 0..n {
+                let decay = (-6.9 * t[i] / (seconds * band_tau[band])).exp() * (1.0 - (-t[i] / 0.02).exp()) * band_weight[band]
+                let value = if denom > 0.0 { band_time[i] / denom } else { 0.0 }
+                h[i] += value * decay
+            }
+        }
+        for _spike in 0..9u64 {
+            // The index draw comes first, then the sign, then the size: that is
+            // the order the old augmented assignment drew them in.
+            let at = sample_count(rng.uniform(0.006, 0.06))
+            let up = rng.choice_index(2u64)
+            let size = rng.uniform(8.0, 20.0)
+            let signed = if up == 1u64 { size } else { -size }
+            if at < n { h[at] += signed }
+        }
+        let energy: f64 = 0.0
+        for value in h.view_of() {
+            energy += value * value
+        }
+        let scale = energy.sqrt()
+        let body: Vec<f64> = Vec.with_capacity(n)
+        for value in h.view_of() {
+            body.push(if scale > 0.0 { value / scale } else { 0.0 })
+        }
+        out.push(concat_mono([Vec.filled(sample_count(pre), 0.0), body]))
+    }
+    out
+}
+
+/// A mono sound in a stone room, as a stereo pair: the dry sound padded with
+/// `seconds` of silence, plus the room's answer, wet and level-matched.
+pub fn room_reverb(mono: [f64], seconds: f64, wet: f64, seed: u64) -> Vec<Vec<f64>> {
+    let hall = hall_room(seconds, seed, 0.006)
+    let pad = sample_count(seconds)
+    let padded = append_zeros_mono(mono, pad)
+    let total_len = padded.len()
+    let pair = stereo_pair(hall.view_of())
+    let left_conv = take_mono(numbers.fft_convolve(padded.view_of(), pair.0), total_len)
+    let right_conv = take_mono(numbers.fft_convolve(padded.view_of(), pair.1), total_len)
+    let dry_energy: f64 = 0.0
+    for value in mono {
+        dry_energy += value * value
+    }
+    let wet_energy: f64 = 0.0
+    for value in left_conv.view_of() {
+        wet_energy += value * value
+    }
+    for value in right_conv.view_of() {
+        wet_energy += value * value
+    }
+    let denom = (wet_energy / 2.0).sqrt()
+    let left: Vec<f64> = Vec.with_capacity(total_len)
+    let right: Vec<f64> = Vec.with_capacity(total_len)
+    for i in 0..total_len {
+        let balance = if denom > 0.0 { dry_energy.sqrt() / denom } else { 0.0 }
+        left.push(padded[i] + wet * (left_conv[i] * balance))
+        right.push(padded[i] + wet * (right_conv[i] * balance))
+    }
+    [left, right]
+}
+
+/// Cut a stereo sound where it falls silent (60-ish dB down), fade its last
+/// breath out squared, and peak it at 0.89: the sketches' `end`.
+pub fn trim_end_stereo(channels: [Vec<f64>], floor_db: f64) -> Vec<Vec<f64>> {
+    let frames = frame_count(channels)
+    if frames == 0 { return [] }
+    let pair = stereo_pair(channels)
+    let peaks: Vec<f64> = Vec.with_capacity(frames)
+    for i in 0..frames {
+        let left = if i < pair.0.len() { pair.0[i].abs() } else { 0.0 }
+        let right = if i < pair.1.len() { pair.1[i].abs() } else { 0.0 }
+        peaks.push(if left > right { left } else { right })
+    }
+    let top = numbers.maximum(peaks.view_of())
+    let threshold = top * decibel_gain(floor_db)
+    let kept: u64 = frames
+    for i in 0..frames {
+        if peaks[i] > threshold { kept = i + 1u64 }
+    }
+    let out = slice_stereo_count(channels, 0u64, kept)
+    let third = kept / 3u64
+    let breath = sample_count(0.08)
+    let fade_count = if third < breath { third } else { breath }
+    if fade_count > 0u64 && out.len() >= 2u64 {
+        let line = numbers.linspace(1.0, 0.0, fade_count)
+        let start = kept - fade_count
+        for channel in 0..out.len() {
+            for j in 0..fade_count {
+                out[channel][start + j] *= line[j] * line[j]
+            }
+        }
+    }
+    let peak = peak_abs_channels(out.view_of())
+    if peak > 0.0 {
+        out = scaled_channels(out.view_of(), 0.89 / peak)
+    }
+    out
+}
+
+/// The fight tools' drive: push the sound through a skewed tanh stop, take the
+/// mean out, and peak-normalise what is left.
+pub fn drive_normalised(values: [f64], drive: f64, bias: f64) -> Vec<f64> {
+    let peak = peak_abs(values)
+    let shifted: Vec<f64> = Vec.with_capacity(values.len())
+    for value in values {
+        let normed = if peak > 0.0 { value / peak } else { 0.0 }
+        shifted.push(std.f64.tanh(drive * normed + bias) - std.f64.tanh(bias))
+    }
+    let centre = numbers.mean(shifted.view_of())
+    let centred: Vec<f64> = Vec.with_capacity(shifted.len())
+    for value in shifted.view_of() {
+        centred.push(value - centre)
+    }
+    normalise_peak(centred.view_of())
+}
+
+/// Smooth a sound with one Hann window of `width` samples on each side, as a
+/// centred convolution divided by the width (the sketches' envelope smoother).
+pub fn hanning_smooth_same(values: [f64], width: u64) -> Vec<f64> {
+    if values.len() == 0 || width == 0 { return [] }
+    let window = numbers.hanning(2u64 * width + 1u64)
+    let kernel: Vec<f64> = Vec.with_capacity(window.len())
+    for value in window.view_of() {
+        kernel.push(value / width.to_f64())
+    }
+    numbers.convolve_mode(values, kernel.view_of(), numbers.ConvolutionMode.Same)
+}
+
+/// Peaks held back toward the body of a stereo sound: a short-window
+/// envelope of the frame peaks (the louder channel) sets a gain at every
+/// frame, never over 1, toward the body's own level in the first quarter
+/// second.
+pub fn press_stereo(channels: [Vec<f64>], ratio: f64, window_seconds: f64) -> Vec<Vec<f64>> {
+    let pair = stereo_pair(channels)
+    let frames = pair.0.len()
+    let peaks: Vec<f64> = Vec.with_capacity(frames)
+    for i in 0..frames {
+        let left = pair.0[i].abs()
+        let right = if i < pair.1.len() { pair.1[i].abs() } else { 0.0 }
+        peaks.push(if left > right { left } else { right })
+    }
+    let width = sample_count(window_seconds)
+    let peaks_squared: Vec<f64> = Vec.with_capacity(peaks.len())
+    for value in peaks.view_of() {
+        peaks_squared.push(value * value)
+    }
+    let smoothed = hanning_smooth_same(peaks_squared.view_of(), width)
+    let envelope: Vec<f64> = Vec.with_capacity(smoothed.len())
+    for value in smoothed.view_of() {
+        let cleaned = if value < 0.0 { 0.0 } else { value }
+        envelope.push(cleaned.sqrt() + 1e-6)
+    }
+    let head = take_mono(envelope.view_of(), sample_count(0.25))
+    let body = root_mean_square(head.view_of())
+    let left_out: Vec<f64> = Vec.with_capacity(pair.0.len())
+    let right_out: Vec<f64> = Vec.with_capacity(pair.1.len())
+    for i in 0..pair.0.len() {
+        let gain = if i < envelope.len() && envelope[i] > 0.0 { std.num.min<f64>(1.0, (body / envelope[i]).pow(ratio)) } else { 1.0 }
+        left_out.push(pair.0[i] * gain)
+    }
+    for i in 0..pair.1.len() {
+        let gain = if i < envelope.len() && envelope[i] > 0.0 { std.num.min<f64>(1.0, (body / envelope[i]).pow(ratio)) } else { 1.0 }
+        right_out.push(pair.1[i] * gain)
+    }
+    [left_out, right_out]
+}
+
+/// Level a stereo sound to `target_db` by its loudest 0.4 s window (windows
+/// starting every 480 samples, silence padding a short sound up to one window).
+pub fn loud_stereo(channels: [Vec<f64>], target_db: f64) -> Vec<Vec<f64>> {
+    let frames = frame_count(channels)
+    let window = sample_count(0.4)
+    let padded = if frames < window { window } else { frames }
+    let best: f64 = 0.0
+    let channel_count = channels.len()
+    if channel_count == 0u64 || window == 0 { return clone_channels(channels) }
+    let start: u64 = 0
+    while start + window <= padded {
+        let total: f64 = 0.0
+        for channel in channels {
+            for i in start..(start + window) {
+                if i < channel.len() {
+                    total += channel[i] * channel[i]
+                }
+            }
+        }
+        let level = (total / (window * channel_count).to_f64()).sqrt()
+        if level > best { best = level }
+        start += 480u64
+    }
+    if best <= 0.0 { return clone_channels(channels) }
+    scaled_channels(channels, decibel_gain(target_db) / best)
+}
+
+/// The loudest sliding 0.4 s window level of a mono sound: quiet parts do not
+/// lower it, so a sound is scaled by its body, not its quiet corners.
+pub fn sliding_window_level(values: [f64]) -> f64 {
+    let window = sample_count(0.4)
+    if window == 0 { return 0.0 }
+    let padded = append_zeros_mono(values, if values.len() < window { window - values.len() } else { 0u64 })
+    // Running total of squares, with a leading zero, so every window sum is
+    // the difference of two entries.
+    let running: Vec<f64> = Vec.with_capacity(padded.len() + 1u64)
+    let total: f64 = 0.0
+    running.push(0.0)
+    for value in padded.view_of() {
+        total += value * value
+        running.push(total)
+    }
+    let best: f64 = 0.0
+    for end in window..running.len() {
+        let sum = running[end] - running[end - window]
+        if sum > best { best = sum }
+    }
+    (best / window.to_f64()).sqrt()
+}
+
+/// Fade a mono sound in and out with squared sine/cosine ramps of the given
+/// lengths (the found-sounds `fade`); overlapping ramps both apply.
+pub fn fade_in_out_mono(values: [f64], in_seconds: f64, out_seconds: f64) -> Vec<f64> {
+    let out: Vec<f64> = Vec.with_capacity(values.len())
+    for value in values {
+        out.push(value)
+    }
+    let fade_in = sample_count(in_seconds)
+    let kept_in = if fade_in < out.len() { fade_in } else { out.len() }
+    for i in 0..kept_in {
+        let u = if kept_in <= 1u64 { 0.0 } else { i.to_f64() / (kept_in - 1u64).to_f64() }
+        let s = (PI / 2.0 * u).sin()
+        out[i] *= s * s
+    }
+    let fade_out = sample_count(out_seconds)
+    let kept_out = if fade_out < out.len() { fade_out } else { out.len() }
+    if kept_out > 0u64 {
+        let start = out.len() - kept_out
+        for j in 0..kept_out {
+            let u = if kept_out <= 1u64 { 0.0 } else { j.to_f64() / (kept_out - 1u64).to_f64() }
+            let c = (PI / 2.0 * u).cos()
+            out[start + j] *= c * c
+        }
+    }
+    out
+}
+
+/// A mono sound read back at a changed rate by linear interpolation: factor
+/// over 1 plays it higher and shorter (the found-sounds `pitch`).
+pub fn pitch_resample_mono(values: [f64], factor: f64) -> Vec<f64> {
+    if values.len() == 0 || factor <= 0.0 { return [] }
+    let raw = (values.len().to_f64() / factor).to_u64()
+    if raw == 0 { return [] }
+    let count = raw - 1u64
+    let queries: Vec<f64> = Vec.with_capacity(count)
+    for j in 0..count {
+        queries.push(j.to_f64() * factor)
+    }
+    let grid = index_grid(values.len())
+    numbers.interp_many(queries.view_of(), grid.view_of(), values)
+}
+
+/// The found-sounds darkening shelf: below `f0` the sound falls by up to
+/// `cut_db`, then a gentle low-pass end and a high-pass floor at `hp`.
+pub fn low_tilt_mono(values: [f64], hp: f64, cut_db: f64, top: f64, f0: f64) -> Vec<f64> {
+    let n = values.len()
+    if n == 0 { return [] }
+    let size = 2u64 * n
+    let frequencies = numbers.rfftfreq(size, 1.0 / RATE.to_f64())
+    let spectrum = numbers.rfft_n(values, size)
+    let shelf = decibel_gain(-cut_db)
+    let filtered: Vec<numbers.Complex> = Vec.with_capacity(spectrum.len())
+    for k in 0..spectrum.len() {
+        let f = frequencies[k]
+        let ratio = f / f0
+        let guarded = if f < 1.0 { 1.0 } else { f }
+        let low_ratio = hp / guarded
+        let gain = (1.0 + shelf * ratio * ratio) / (1.0 + ratio * ratio)
+            / (1.0 + (f / top).pow(4.0)).sqrt()
+            / (1.0 + low_ratio.pow(6.0)).sqrt()
+        filtered.push(numbers.Complex { re: spectrum[k].re * gain, im: spectrum[k].im * gain })
+    }
+    let time = numbers.irfft_n(filtered, size)
+    take_mono(time.view_of(), n)
+}
+
+/// A decaying sine whose own pitch falls as it dies, with a soft start: the
+/// building-block `thump` of the fight, gore and soft sketches.
+pub fn thump(time: [f64], f0: f64, drop: f64, tau: f64, rise: f64) -> Vec<f64> {
+    let freq: Vec<f64> = Vec.with_capacity(time.len())
+    for t in time {
+        freq.push(f0 * (1.0 + drop * (-t / 0.022).exp()))
+    }
+    let phase = numbers.cumsum(freq.view_of())
+    let out: Vec<f64> = Vec.with_capacity(time.len())
+    for i in 0..time.len() {
+        let t = time[i]
+        out.push((TAU * phase[i] / RATE.to_f64()).sin() * (-t / tau).exp() * (1.0 - (-t / rise).exp()))
+    }
+    out
+}
+
+/// One moving resonance rung by a sound: the state pair climbs the input, and
+/// the caller moves the frequency `freq` (capped below the top of hearing).
+pub fn resonance_sweep(input: [f64], freq: [f64], damping: f64) -> Vec<f64> {
+    let cap = RATE.to_f64() / 7.0
+    let a: f64 = 0.0
+    let b: f64 = 0.0
+    let out: Vec<f64> = Vec.with_capacity(input.len())
+    for i in 0..input.len() {
+        let f = if freq[i] < cap { freq[i] } else { cap }
+        let coeff = 2.0 * (PI * f / RATE.to_f64()).sin()
+        b += coeff * a
+        let h = input[i] - b - damping * a
+        a += coeff * h
+        out.push(a)
+    }
+    out
+}
+
