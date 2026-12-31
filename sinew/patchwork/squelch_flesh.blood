@@ -1,0 +1,55 @@
+/// Adding the squelch exciter to sword_flesh_heavy and arrow_flesh (their wet-splat shape was
+/// missing the upper middle and decayed like a drum). Replaces any previous squelch layer.
+namespace patchwork
+
+/// The squelch placement for sword flesh heavy (from `gore_flesh_cfg`).
+pub struct FleshCfg {
+    pub at: f64
+    pub gain: f64
+    pub dur: f64
+    pub rate: f64
+    pub lo: f64
+    pub hi: f64
+    pub bright: f64
+    pub tail: f64
+    pub layer_dur: f64
+}
+
+/// The sword flesh squelch placement.
+pub fn sword_flesh_cfg() -> FleshCfg {
+    FleshCfg { at: 0.093, gain: 2.4, dur: 0.62, rate: 240.0, lo: 340.0, hi: 1550.0, bright: 2.5, tail: 0.50, layer_dur: 0.70 }
+}
+
+/// The arrow flesh squelch placement.
+pub fn arrow_flesh_cfg() -> FleshCfg {
+    FleshCfg { at: 0.006, gain: 1.8, dur: 0.55, rate: 230.0, lo: 340.0, hi: 1550.0, bright: 2.5, tail: 0.48, layer_dur: 0.61 }
+}
+
+/// The per-variant gain factors for arrow flesh variants 1 to 8.
+pub fn arrow_variant_gains() -> Vec<f64> {
+    [0.78, 0.92, 1.15, 0.86, 1.28, 0.82, 1.06, 1.20]
+}
+
+fn add_squelch_layer(mut patch: Json, cfg: FleshCfg) {
+    let layers = json_get(patch.clone(), "layers")
+    let kept: Vec<Json> = []
+    for i in 0..layers.items.len() {
+        let lay = layers.items[i].clone()
+        if exciter_type_local(lay.clone()) != "squelch" {
+            kept.push(lay)
+        }
+    }
+    kept.push(layer(round4(cfg.at), json_float(round3(cfg.gain)), 0.0, squelch(cfg.dur, cfg.rate, cfg.lo, cfg.hi, cfg.bright, cfg.tail), LayerExtra { dur: .Some(round4(cfg.layer_dur)), raw: true }))
+    json_put(mut patch, "layers", json_array(kept))
+}
+
+fn exciter_type_local(layer: Json) -> str {
+    json_as_text(json_get(json_get(layer, "exciter"), "type"))
+}
+
+/// The patch with its squelch layer from `cfg` (any earlier squelch layer replaced).
+pub fn squelch_flesh_patch(patch: Json, cfg: FleshCfg) -> Json {
+    let out = patch.clone()
+    add_squelch_layer(mut out, cfg)
+    out
+}

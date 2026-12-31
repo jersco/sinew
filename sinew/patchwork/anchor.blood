@@ -1,0 +1,239 @@
+/// Rotating a bed's event schedule (floors stay) so its loudest moment rings into the loop
+/// start: on the crossfaded loop, output time zero is the continuation at `seconds`, so an
+/// event's onset is put just before the end. A few anchor events and offsets are tried for
+/// one that passes the rules with a tiny mono seam step.
+namespace patchwork
+
+struct AnchorCand {
+    score: f64
+    at: f64
+    delay: f64
+    kind: str
+    gain: f64
+}
+
+fn rotate_patch(patch: Json, seconds: f64, offset: f64) -> Json {
+    let out = patch.clone()
+    let layers = json_get(out.clone(), "layers")
+    let rotated: Vec<Json> = Vec.with_capacity(layers.items.len())
+    for i in 0..layers.items.len() {
+        let lay = layers.items[i].clone()
+        if json_has(lay.clone(), "dur") {
+            let at = json_as_float(json_get(lay.clone(), "at"))
+            let shifted = (at - offset) % seconds
+            if shifted < 0.0 { shifted += seconds }
+            let t = round4(shifted)
+            if t >= seconds { t = 0.0 }
+            json_put(mut lay, "at", json_float(t))
+        }
+        rotated.push(lay)
+    }
+    // Stable sort by (at, floors before events at the same time).
+    let n = rotated.len()
+    for i in 1..n {
+        let j = i
+        while j > 0u64 {
+            let a = rotated[j - 1u64].clone()
+            let b = rotated[j].clone()
+            let a_at = json_as_float(json_get(a.clone(), "at"))
+            let b_at = json_as_float(json_get(b.clone(), "at"))
+            let a_flag: i64 = if json_has(a.clone(), "dur") { 1 } else { 0 }
+            let b_flag: i64 = if json_has(b.clone(), "dur") { 1 } else { 0 }
+            if b_at < a_at || (b_at == a_at && b_flag < a_flag) {
+                rotated[j - 1u64] = b
+                rotated[j] = a
+                j -= 1u64
+            } else {
+                break
+            }
+        }
+    }
+    json_put(mut out, "layers", json_array(rotated))
+    out
+}
+
+fn patch_report(patch: Json) -> (Vec<str>, f64, f64, f64) {
+    // (violations, crest150, head_db, seam)
+    let p = foundry.read_patch(std.bytes.of_str(dumps(patch.clone()))) catch { _ => return ([], 0.0, -999.0, 999.0) }
+    let stereo = foundry.render_patch(p.clone(), .None, 0.0)
+    let report = foundry.make_report(p.clone(), stereo.clone())
+    let bad = foundry.report_violations(p, report.clone(), false)
+    let bytes = foundry.wav_bytes(stereo)
+    let channels = numbers.wav_load(bytes) catch { _ => return (bad, report.crest150.to_f64(), report.head_db.to_f64(), 999.0) }
+    let mono = mono_mix(channels)
+    let seam = if mono.is_empty() { 999.0 } else { (mono[0] - mono[mono.len() - 1u64]).abs() }
+    (bad, report.crest150.to_f64(), report.head_db.to_f64(), seam)
+}
+
+fn cand_less(a: AnchorCand, b: AnchorCand) -> bool {
+    if a.score != b.score { return a.score < b.score }
+    if a.at != b.at { return a.at < b.at }
+    if a.delay != b.delay { return a.delay < b.delay }
+    if a.kind != b.kind { return a.kind < b.kind }
+    a.gain < b.gain
+}
+
+fn sort_cands(move cands: Vec<AnchorCand>) -> Vec<AnchorCand> {
+    let n = cands.len()
+    for i in 1..n {
+        let j = i
+        while j > 0u64 {
+            if cand_less(cands[j].clone(), cands[j - 1u64].clone()) {
+                let held = cands[j].clone()
+                cands[j] = cands[j - 1u64].clone()
+                cands[j - 1u64] = held
+                j -= 1u64
+            } else {
+                break
+            }
+        }
+    }
+    cands
+}
+
+fn strong_less(a: AnchorCand, b: AnchorCand) -> bool {
+    // Descending on the whole tuple, as Python's `sorted(..., reverse=True)`.
+    if a.score != b.score { return a.score > b.score }
+    if a.at != b.at { return a.at > b.at }
+    if a.delay != b.delay { return a.delay > b.delay }
+    if a.kind != b.kind { return a.kind > b.kind }
+    a.gain > b.gain
+}
+
+fn sort_strong(move cands: Vec<AnchorCand>) -> Vec<AnchorCand> {
+    let n = cands.len()
+    for i in 1..n {
+        let j = i
+        while j > 0u64 {
+            if strong_less(cands[j].clone(), cands[j - 1u64].clone()) {
+                let held = cands[j].clone()
+                cands[j] = cands[j - 1u64].clone()
+                cands[j - 1u64] = held
+                j -= 1u64
+            } else {
+                break
+            }
+        }
+    }
+    cands
+}
+
+/// Anchors one bed patch onto its loop seam and returns the rotated patch.
+pub fn anchor_patch(patch: Json) -> Json {
+    let seconds = json_as_float(json_get(patch.clone(), "seconds"))
+    let channels = patch_channels(patch.clone())
+    let mono = mono_mix(channels)
+    let win: u64 = 960
+    let peak_energy: f64 = -1.0
+    let peak_index: u64 = 0
+    let start: u64 = 0
+    let frame_index: u64 = 0
+    while start + win < mono.len() {
+        let energy: f64 = 0.0
+        for i in start..(start + win) {
+            energy += mono[i] * mono[i]
+        }
+        let rms = (energy / win.to_f64()).sqrt()
+        if rms > peak_energy {
+            peak_energy = rms
+            peak_index = frame_index
+        }
+        frame_index += 1u64
+        start += 480u64
+    }
+    let t_pk = (peak_index * 480u64 + 480u64).to_f64() / 48000.0
+    let layers = json_get(patch.clone(), "layers")
+    let cands: Vec<AnchorCand> = []
+    for i in 0..layers.items.len() {
+        let lay = layers.items[i].clone()
+        if !json_has(lay.clone(), "dur") { continue }
+        let gain_v = json_get(lay.clone(), "gain")
+        if gain_v.kind != 2u8 && gain_v.kind != 3u8 { continue }
+        let gain = json_as_float(gain_v)
+        let d = json_number_or(json_get(lay.clone(), "distance"), 0.0)
+        let delay = d / 343.0
+        let at = json_as_float(json_get(lay.clone(), "at"))
+        let dur = json_as_float(json_get(lay.clone(), "dur"))
+        let t0 = at + delay
+        let t1 = t0 + dur
+        if t0 - 0.03 <= t_pk && t_pk <= t1 + 0.03 {
+            let score = (t0 - t_pk).abs() - 0.4 * gain - 0.02 * dur + 0.015 * d
+            cands.push(AnchorCand { score, at, delay, kind: json_as_text(json_get(json_get(lay.clone(), "exciter"), "type")), gain })
+        }
+    }
+    let sorted_cands = sort_cands(move cands)
+    let strong_all: Vec<AnchorCand> = []
+    for i in 0..layers.items.len() {
+        let lay = layers.items[i].clone()
+        if !json_has(lay.clone(), "dur") { continue }
+        let gain_v = json_get(lay.clone(), "gain")
+        if gain_v.kind != 2u8 && gain_v.kind != 3u8 { continue }
+        let gain = json_as_float(gain_v)
+        let d = json_number_or(json_get(lay.clone(), "distance"), 0.0)
+        let key = gain / (1.0 + 0.05 * d)
+        strong_all.push(AnchorCand { score: key, at: json_as_float(json_get(lay.clone(), "at")), delay: d / 343.0, kind: json_as_text(json_get(json_get(lay.clone(), "exciter"), "type")), gain })
+    }
+    let sorted_strong = sort_strong(move strong_all)
+    let trials: Vec<AnchorCand> = []
+    let seen_at: Vec<f64> = []
+    let seen_gain: Vec<f64> = []
+    let seen_kind: Vec<str> = []
+    let pool: Vec<AnchorCand> = []
+    for i in 0..sorted_cands.len() {
+        if i < 8u64 { pool.push(sorted_cands[i].clone()) }
+    }
+    for i in 0..sorted_strong.len() {
+        if i < 4u64 { pool.push(sorted_strong[i].clone()) }
+    }
+    for cand in pool {
+        let duplicate = false
+        for i in 0..seen_at.len() {
+            if seen_at[i] == cand.at && seen_gain[i] == cand.gain && seen_kind[i] == cand.kind { duplicate = true }
+        }
+        if duplicate { continue }
+        seen_at.push(cand.at)
+        seen_gain.push(cand.gain)
+        seen_kind.push(cand.kind.clone())
+        trials.push(cand.clone())
+    }
+    let shifts: Vec<f64> = [0.012, 0.03, 0.06, 0.10, 0.02, 0.045, 0.08, 0.14, 0.20].clone()
+    let best_patch = patch.clone()
+    let best_rank: Vec<i64> = [100, 100, 100].clone()
+    let best_third: f64 = 0.0
+    let best_ok = false
+    let best_seam: f64 = 0.0
+    let have_best = false
+    let trial_count = if trials.len() > 10u64 { 10u64 } else { trials.len() }
+    for ti in 0..trial_count {
+        let cand = trials[ti].clone()
+        for sh in shifts.clone() {
+            let offset = cand.at - (seconds - sh - cand.delay)
+            let rotated = rotate_patch(patch.clone(), seconds, offset)
+            let (bad, crest, head, seam) = patch_report(rotated.clone())
+            let ok = bad.is_empty() && crest >= 9.3 && head >= -10.0 && seam <= 0.0030
+            let rank_first: i64 = if ok { 0 } else { 1 }
+            let rank_second: i64 = if bad.is_empty() { 0 } else { 1 }
+            let rank_third = if ok { seam } else { (numbers.maximum([0.0, -head - 10.0])) * 10.0 + seam + (9.3 - (if crest < 9.3 { crest } else { 9.3 })) * 5.0 }
+            let better = !have_best || rank_first < best_rank[0] || (rank_first == best_rank[0] && (rank_second < best_rank[1] || (rank_second == best_rank[1] && rank_third < best_third)))
+            if better {
+                best_patch = rotated.clone()
+                best_rank[0] = rank_first
+                best_rank[1] = rank_second
+                best_rank[2] = rank_second
+                best_third = rank_third
+                best_ok = ok
+                best_seam = seam
+                have_best = true
+            }
+            if ok && seam <= 0.0015 { break }
+        }
+        if best_ok && best_seam <= 0.0015 { break }
+    }
+    let _ = (best_rank, trials.len())
+    best_patch.clone()
+}
+
+/// The bed names that get anchored, in rebalance order.
+pub fn anchor_names() -> Vec<str> {
+    rebalance_order()
+}

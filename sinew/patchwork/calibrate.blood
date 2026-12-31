@@ -1,0 +1,101 @@
+/// Loudness calibration by rendering: the Python tools rendered a patch with the foundry
+/// binary, measured the loudest 0.4-second RMS of the WAV, and nudged the LUFS target until
+/// it landed. Here the same render happens in memory through the foundry library and the
+/// same window measure is taken on its samples (the WAV round trip only added 24-bit
+/// quantisation, worth far under a thousandth of a dB in this measure).
+namespace patchwork
+
+/// The stereo render of a patch value, or nothing when the value is not a readable patch.
+pub fn rendered_stereo(patch: Json) -> Option<foundry.Stereo> {
+    let p = foundry.read_patch(std.bytes.of_str(dumps(patch.clone()))) catch { _ => return .None }
+    .Some(foundry.render_patch(p, .None, 0.0))
+}
+
+/// The rendered channels as f64 sample lists (left, right), empty when the patch does not read.
+pub fn patch_channels(patch: Json) -> Vec<Vec<f64>> {
+    let st = match rendered_stereo(patch) {
+        .Some(s) => s,
+        .None => return [],
+    }
+    let left: Vec<f64> = Vec.with_capacity(st.left.len())
+    for i in 0..st.left.len() { left.push(st.left[i].to_f64()) }
+    let right: Vec<f64> = Vec.with_capacity(st.right.len())
+    for i in 0..st.right.len() { right.push(st.right[i].to_f64()) }
+    [left, right]
+}
+
+/// The two rendered channels mixed to mono, as `(left + right) / 2` per frame.
+pub fn mono_mix(channels: Vec<Vec<f64>>) -> Vec<f64> {
+    if channels.is_empty() { return [] }
+    let frames = channels[0].len()
+    let out: Vec<f64> = Vec.with_capacity(frames)
+    for i in 0..frames {
+        let total: f64 = 0.0
+        for c in 0..channels.len() {
+            if i < channels[c].len() { total += channels[c][i] }
+        }
+        out.push(total / channels.len().to_f64())
+    }
+    out
+}
+
+/// The loudest 0.4-second RMS over both channels, in dBFS, with the window sliding by 480
+/// samples and the sound zero-padded to a full window at the end, as the Python measures did.
+pub fn loudest_rms_db(channels: Vec<Vec<f64>>) -> f64 {
+    let rate: u64 = 48000
+    let win: u64 = rate * 2u64 / 5u64
+    let frames: u64 = if channels.is_empty() { 0 } else { channels[0].len() }
+    let padded = if frames > win { frames } else { win }
+    let best: f64 = 0.0
+    let start: u64 = 0
+    while start + win <= padded {
+        let energy: f64 = 0.0
+        for c in 0..channels.len() {
+            for i in start..(start + win) {
+                if i < channels[c].len() {
+                    let sample = channels[c][i]
+                    energy += sample * sample
+                }
+            }
+        }
+        let rms = (energy / (2u64 * win).to_f64()).sqrt()
+        if rms > best { best = rms }
+        start += 480u64
+    }
+    20.0 * (best + 0.000000000001).log10()
+}
+
+/// Adjusts a patch's `lufs` field until its rendered loudest-0.4s RMS meets `target` dBFS (within
+/// `tolerance`), at most `iterations` renders, as the Python calibration loops did. With `clip`,
+/// each tried target is clipped to [-45, -8] first (the last-five sounds); the running target
+/// itself is kept unclipped and unrounded between tries, as theirs was. The returned patch carries
+/// the last tried (rounded) target.
+pub fn calibrate_loudness(patch: Json, target: f64, iterations: u64, tolerance: f64, clip: bool) -> Json {
+    let out = patch.clone()
+    let raw_target = json_as_float(json_get(out, "lufs"))
+    if !json_has(out, "lufs") { raw_target = target }
+    for _ in 0..iterations {
+        let tried = if clip {
+            round2(numbers.clip_value(raw_target, -45.0, -8.0))
+        } else {
+            round2(raw_target)
+        }
+        json_put(mut out, "lufs", json_float(tried))
+        let rms = loudest_rms_db(patch_channels(out.clone()))
+        let drift = target - rms
+        if drift.abs() < tolerance { break }
+        raw_target += drift
+    }
+    out
+}
+
+test "calibrate: measures a rendered patch and lands near the target" {
+    // A short thump patch at -20 LUFS: calibration to -24 should move the target down and land within tolerance.
+    let layers: Vec<Json> = [layer(0.0, json_float(0.8), 0.0, thump(json_float(120.0), 0.8, 0.05, 0.002), LayerExtra {})]
+    let p = make_patch("calm_probe", 0.5, 1, -20.0, "fight", false, layers, space_json(.Some(0.2), .Some(0.5), .Some(1.0)), PatchExtra {})
+    let tuned = calibrate_loudness(p.clone(), -24.0, 5, 0.04, true)
+    let lufs = json_as_float(json_get(tuned.clone(), "lufs"))
+    assert lufs <= -20.0 && lufs >= -30.0
+    let rms = loudest_rms_db(patch_channels(tuned))
+    assert (rms + 24.0).abs() < 0.5
+}

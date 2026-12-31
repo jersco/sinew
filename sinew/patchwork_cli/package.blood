@@ -1,0 +1,11 @@
+Package {
+    name: "patchwork_cli"
+    entry: "patchwork_cli.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "patchwork", source: .Path { path: "../patchwork" }, caps: [], allow_ffi: true },
+        Dep { name: "numbers", source: .Path { path: "../numbers" }, caps: [], allow_ffi: true },
+        Dep { name: "foundry", source: .Path { path: "../foundry" }, caps: [], allow_ffi: true },
+    ]
+    caps: [.Fs, .Stdio, .Env]
+}

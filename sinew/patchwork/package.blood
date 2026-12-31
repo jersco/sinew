@@ -1,0 +1,8 @@
+Package {
+    name: "patchwork"
+    deps: [
+        Dep { name: "numbers", source: .Path { path: "../numbers" }, caps: [] },
+        Dep { name: "foundry", source: .Path { path: "../foundry" }, caps: [] },
+    ]
+    caps: []
+}

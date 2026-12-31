@@ -1,0 +1,427 @@
+/// The five pack-update scripts as one command over tables: what each adds or replaces in
+/// `pack.json`. Seeds are read from the variant patch files by the caller and handed in as a
+/// map from patch file name to its seed.
+namespace patchwork
+
+fn sounds_of(pack: Json) -> Vec<Json> {
+    json_get(pack, "sounds").items.clone()
+}
+
+fn put_sounds(mut pack: Json, sounds: Vec<Json>) {
+    json_put(mut pack, "sounds", json_array(sounds))
+}
+
+/// The index of the last sound with this name (the Python `byname` dict kept the last duplicate).
+fn find_last(sounds: Vec<Json>, name: str) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..sounds.len() {
+        if json_as_text(json_get(sounds[i].clone(), "name")) == name {
+            found = .Some(i)
+        }
+    }
+    found
+}
+
+fn find_first(sounds: Vec<Json>, name: str) -> Option<u64> {
+    for i in 0..sounds.len() {
+        if json_as_text(json_get(sounds[i].clone(), "name")) == name {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+fn seed_of(seeds: Map<str, i64>, file: str) -> i64 {
+    match seeds.lookup(file.clone()) {
+        .Some(value) => value,
+        .None => 0,
+    }
+}
+
+fn variant_entries(seeds: Map<str, i64>, name: str, count: u64, wolf: bool) -> Json {
+    let items: Vec<Json> = []
+    for k in 1..(count + 1u64) {
+        let base = if wolf { "wolf_${k}".clone() } else { "${name}_v${k}".clone() }
+        let entry = json_empty_object()
+        json_put(mut entry, "patch", json_text("patches/${base}.json".clone()))
+        json_put(mut entry, "seed", json_int(seed_of(seeds.clone(), "${base}.json".clone())))
+        json_put(mut entry, "vary", json_float(0.0))
+        items.push(entry)
+    }
+    json_array(items)
+}
+
+fn int_list(values: Vec<i64>) -> Json {
+    let items: Vec<Json> = Vec.with_capacity(values.len())
+    for value in values.clone() {
+        items.push(json_int(value))
+    }
+    json_array(items)
+}
+
+/// Applies the base table (`update_pack.py`): hit and wolf variants, and the new sounds.
+fn update_base(pack: Json, seeds: Map<str, i64>) -> Json {
+    let sounds = sounds_of(pack.clone())
+    let names: Vec<str> = ["sword_clash".clone(), "sword_flesh".clone(), "arrow_hit".clone(), "arrow_flesh".clone(), "build_place_small".clone()]
+    for name in names {
+        if find_last(sounds.clone(), name.clone()) is .Some(index) {
+            let entry = sounds[index].clone()
+            json_remove(mut entry, "seeds")
+            json_put(mut entry, "variants", variant_entries(seeds.clone(), name.clone(), 8, false))
+            sounds[index] = entry
+        }
+    }
+    if find_last(sounds.clone(), "wolf") is .Some(index) {
+        let entry = sounds[index].clone()
+        json_remove(mut entry, "seeds")
+        json_put(mut entry, "variants", variant_entries(seeds.clone(), "wolf", 8, true))
+        sounds[index] = entry
+    }
+    let new_sounds: Vec<(str, str, str)> = [
+        ("shield_block", "Shield block", "fight"),
+        ("armor_hit", "Armor hit", "fight"),
+        ("bone_break", "Bone break", "fight"),
+        ("blood_splat", "Blood splat", "fight"),
+        ("body_fall", "Body fall", "fight"),
+        ("axe_chop_wood", "Axe chop wood", "fight"),
+        ("gate_break", "Gate break", "fight"),
+        ("footstep_mud", "Footstep mud", "fight"),
+        ("footstep_stone", "Footstep stone", "fight"),
+        ("ui_open", "UI open", "city"),
+        ("ui_close", "UI close", "city"),
+        ("ui_confirm", "UI confirm", "city"),
+        ("ui_deny", "UI deny", "city"),
+    ]
+    for entry_info in new_sounds {
+        let name = entry_info.0.clone()
+        if find_last(sounds.clone(), name.clone()) is .Some(index) {
+            let entry = sounds[index].clone()
+            json_put(mut entry, "title", json_text(entry_info.1.clone()))
+            json_put(mut entry, "set", json_text(entry_info.2.clone()))
+            sounds[index] = entry
+        } else {
+            let entry = json_empty_object()
+            json_put(mut entry, "name", json_text(name.clone()))
+            json_put(mut entry, "title", json_text(entry_info.1.clone()))
+            json_put(mut entry, "set", json_text(entry_info.2.clone()))
+            json_put(mut entry, "patch", json_text("patches/${name}.json".clone()))
+            json_put(mut entry, "vary", json_float(0.6))
+            json_put(mut entry, "seeds", int_list([1137, 1274, 1411, 1548, 1685, 1822, 2096, 2370].clone()))
+            sounds.push(entry)
+        }
+    }
+    let out = pack.clone()
+    put_sounds(mut out, sounds)
+    out
+}
+
+fn soft_title(src: str) -> str {
+    if src == "sword_clash" { return "Sword clash (soft)".clone() }
+    if src == "shield_block" { return "Shield block (soft)".clone() }
+    if src == "armor_hit" { return "Armor hit (soft)".clone() }
+    if src == "sword_flesh" { return "Sword flesh (soft)".clone() }
+    if src == "bone_break" { return "Bone break (soft)".clone() }
+    if src == "bow_shot" { return "Bow shot (soft)".clone() }
+    if src == "arrow_hit" { return "Arrow hit (soft)".clone() }
+    "Body fall (soft)".clone()
+}
+
+fn upsert_entry(mut sounds: Vec<Json>, entry: Json) {
+    let name = json_as_text(json_get(entry.clone(), "name"))
+    if find_last(sounds.clone(), name.clone()) is .Some(index) {
+        // Python `existing.update(entry)`: existing keys keep their places, new keys append in entry order.
+        let existing = sounds[index].clone()
+        for i in 0..entry.members.len() {
+            json_put(mut existing, entry.members[i].key.clone(), entry.members[i].value.clone())
+        }
+        sounds[index] = existing
+    } else {
+        sounds.push(entry.clone())
+    }
+}
+
+/// Applies the calm table (`update_pack_calm.py`): soft blows, touches and battle_calm.
+fn update_calm(pack: Json) -> Json {
+    let sounds = sounds_of(pack.clone())
+    let soft: Vec<(str, i64, i64, f64, f64)> = [
+        ("sword_clash", 7, 8, 0.30, 1.0),
+        ("shield_block", 6, 13, 0.26, 1.0),
+        ("armor_hit", 6, 13, 0.24, 1.0),
+        ("sword_flesh", 8, 8, 0.26, 1.0),
+        ("bone_break", 5, 17, 0.18, 1.0),
+        ("bow_shot", 5, 6, 0.24, 1.0),
+        ("arrow_hit", 5, 6, 0.24, 1.0),
+        ("body_fall", 9, 6, 0.50, 0.9),
+    ]
+    for row in soft {
+        let src = row.0.clone()
+        let src_set = match find_last(sounds.clone(), src.clone()) {
+            .Some(index) => json_as_text(json_get(sounds[index].clone(), "set")),
+            .None => "".clone(),
+        }
+        let soft_obj = json_empty_object()
+        json_put(mut soft_obj, "attack_ms", json_int(row.1))
+        json_put(mut soft_obj, "cut", json_int(row.2))
+        json_put(mut soft_obj, "length", json_float(row.3))
+        json_put(mut soft_obj, "width", json_float(row.4))
+        json_put(mut soft_obj, "level", json_int(-27))
+        let entry = json_empty_object()
+        json_put(mut entry, "name", json_text("${src}_soft".clone()))
+        json_put(mut entry, "title", json_text(soft_title(src.clone())))
+        json_put(mut entry, "set", json_text(src_set))
+        json_put(mut entry, "from", json_text(src.clone()))
+        json_put(mut entry, "soft", soft_obj)
+        json_put(mut entry, "calm", json_bool(true))
+        upsert_entry(mut sounds, entry)
+    }
+    let kinds: Vec<str> = ["wood".clone(), "stone".clone(), "cloth".clone(), "iron".clone()]
+    for kind in kinds {
+        let seeds_list: Vec<i64> = if kind == "cloth" { [624, 632, 634].clone() } else { [601, 602, 603].clone() }
+        let entry = json_empty_object()
+        json_put(mut entry, "name", json_text("touch_${kind}".clone()))
+        json_put(mut entry, "title", json_text("Touch: ${kind}".clone()))
+        json_put(mut entry, "set", json_text("city"))
+        json_put(mut entry, "patch", json_text("patches/touch_${kind}.json".clone()))
+        json_put(mut entry, "vary", json_float(0.6))
+        json_put(mut entry, "seeds", int_list(seeds_list))
+        json_put(mut entry, "calm", json_bool(true))
+        upsert_entry(mut sounds, entry)
+    }
+    let entry = json_empty_object()
+    json_put(mut entry, "name", json_text("battle_calm"))
+    json_put(mut entry, "title", json_text("Battle (calm, far)"))
+    json_put(mut entry, "set", json_text("city"))
+    json_put(mut entry, "patch", json_text("patches/battle_calm.json"))
+    json_put(mut entry, "vary", json_float(0.6))
+    json_put(mut entry, "seeds", json_array([]))
+    json_put(mut entry, "calm", json_bool(true))
+    upsert_entry(mut sounds, entry)
+    let out = pack.clone()
+    put_sounds(mut out, sounds)
+    out
+}
+
+/// The four sounds replaced by found recordings.
+pub fn found_names() -> Vec<str> {
+    ["ice_break".clone(), "horse_neigh".clone(), "horse_gallop".clone(), "body_water".clone()]
+}
+
+/// The found recording files for `name`, as `found/…` pack paths.
+pub fn found_files_for(name: str) -> Vec<str> {
+    let out: Vec<str> = ["found/${name}.wav".clone()]
+    for k in 1..5u64 {
+        out.push("found/${name}-${k}.wav".clone())
+    }
+    out
+}
+
+/// The made-patch files the found table removes (the four sounds and their variants).
+pub fn found_patch_files() -> Vec<str> {
+    let out: Vec<str> = []
+    for name in found_names() {
+        out.push("${name}.json".clone())
+        for k in 1..5u64 {
+            out.push("${name}_v${k}.json".clone())
+        }
+    }
+    out
+}
+
+/// Applies the found table (`update_pack_found.py`) to the pack value. File checks and patch
+/// removal are the caller's work (see `found_files_for` and `found_patch_files`).
+fn update_found(pack: Json) -> Json {
+    let sounds = sounds_of(pack.clone())
+    let rows: Vec<(str, str, str, bool)> = [
+        ("ice_break", "Ice breaks", "fight", false),
+        ("horse_neigh", "Horse neigh", "creatures", false),
+        ("horse_gallop", "Horse gallop (soft earth)", "fight", true),
+        ("body_water", "Body meets water", "fight", false),
+    ]
+    for row in rows {
+        let entry = json_empty_object()
+        json_put(mut entry, "name", json_text(row.0.clone()))
+        json_put(mut entry, "title", json_text(row.1.clone()))
+        json_put(mut entry, "set", json_text(row.2.clone()))
+        let files: Vec<Json> = []
+        for file in found_files_for(row.0.clone()) {
+            files.push(json_text(file))
+        }
+        json_put(mut entry, "found", json_array(files))
+        if row.3 { json_put(mut entry, "loop", json_bool(true)) }
+        json_put(mut entry, "calm", json_bool(true))
+        json_put(mut entry, "source", json_text("SSE Library (USC Cinema, archive.org), cut and softened"))
+        json_put(mut entry, "licence", json_text("CC0 1.0"))
+        match find_first(sounds.clone(), row.0.clone()) {
+            .Some(index) => sounds[index] = entry.clone(),
+            .None => sounds.push(entry.clone()),
+        }
+    }
+    let out = pack.clone()
+    put_sounds(mut out, sounds)
+    out
+}
+
+/// Applies the last-five table (`update_pack_last5.py`).
+fn update_last5(pack: Json, seeds: Map<str, i64>) -> Json {
+    let sounds = sounds_of(pack.clone())
+    let rows: Vec<(str, str, str)> = [
+        ("house_fall", "Timber house falls", "fight"),
+        ("ice_break", "Ice breaks (thick)", "fight"),
+        ("horse_neigh", "Horse neigh", "creatures"),
+        ("horse_gallop", "Horse gallop (soft earth)", "fight"),
+        ("body_water", "Body meets water", "fight"),
+    ]
+    for row in rows {
+        let entry = json_empty_object()
+        json_put(mut entry, "name", json_text(row.0.clone()))
+        json_put(mut entry, "title", json_text(row.1.clone()))
+        json_put(mut entry, "set", json_text(row.2.clone()))
+        json_put(mut entry, "patch", json_text("patches/${row.0}.json".clone()))
+        json_put(mut entry, "vary", json_float(0.0))
+        json_put(mut entry, "variants", variant_entries(seeds.clone(), row.0.clone(), 4, false))
+        json_put(mut entry, "calm", json_bool(true))
+        match find_last(sounds.clone(), row.0.clone()) {
+            .Some(index) => sounds[index] = entry.clone(),
+            .None => sounds.push(entry.clone()),
+        }
+    }
+    let out = pack.clone()
+    put_sounds(mut out, sounds)
+    out
+}
+
+/// Applies the turn table (`update_pack_turn.py`): siege and gore variants, plus two seed lists.
+fn update_turn(pack: Json, seeds: Map<str, i64>) -> Json {
+    let sounds = sounds_of(pack.clone())
+    let names: Vec<str> = ["wall_fall".clone(), "wall_crack".clone(), "ram_hit".clone(), "ladder_set".clone(), "ladder_fall".clone(), "tower_bridge".clone(), "blood_splat".clone(), "body_fall".clone()]
+    for name in names {
+        if find_last(sounds.clone(), name.clone()) is .Some(index) {
+            let entry = sounds[index].clone()
+            json_remove(mut entry, "seeds")
+            json_put(mut entry, "variants", variant_entries(seeds.clone(), name.clone(), 4, false))
+            json_put(mut entry, "vary", json_float(0.6))
+            sounds[index] = entry
+        }
+    }
+    if find_last(sounds.clone(), "sword_flesh_heavy") is .Some(index) {
+        let entry = sounds[index].clone()
+        json_remove(mut entry, "variants")
+        json_put(mut entry, "seeds", int_list([1137, 1548, 1685, 1822].clone()))
+        sounds[index] = entry
+    }
+    if find_last(sounds.clone(), "arrow_flesh") is .Some(index) {
+        let entry = sounds[index].clone()
+        json_remove(mut entry, "seeds")
+        let items: Vec<Json> = []
+        for k in [1i64, 3, 5, 8] {
+            let variant = json_empty_object()
+            json_put(mut variant, "patch", json_text("patches/arrow_flesh_v${k}.json".clone()))
+            json_put(mut variant, "seed", json_int(seed_of(seeds.clone(), "arrow_flesh_v${k}.json".clone())))
+            json_put(mut variant, "vary", json_float(0.0))
+            items.push(variant)
+        }
+        json_put(mut entry, "variants", json_array(items))
+        sounds[index] = entry
+    }
+    let out = pack.clone()
+    put_sounds(mut out, sounds)
+    out
+}
+
+/// The patch file names whose seeds a table reads, for the caller to gather.
+pub fn update_pack_seed_files(table: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if table == "base" {
+        let names: Vec<str> = ["sword_clash".clone(), "sword_flesh".clone(), "arrow_hit".clone(), "arrow_flesh".clone(), "build_place_small".clone()]
+        for name in names.clone() {
+            for k in 1..9u64 {
+                out.push("${name}_v${k}.json".clone())
+            }
+        }
+        for k in 1..9u64 {
+            out.push("wolf_${k}.json".clone())
+        }
+    } else if table == "last5" {
+        for name in ["house_fall".clone(), "ice_break".clone(), "horse_neigh".clone(), "horse_gallop".clone(), "body_water".clone()] {
+            for k in 1..5u64 {
+                out.push("${name}_v${k}.json".clone())
+            }
+        }
+    } else if table == "turn" {
+        let names: Vec<str> = ["wall_fall".clone(), "wall_crack".clone(), "ram_hit".clone(), "ladder_set".clone(), "ladder_fall".clone(), "tower_bridge".clone(), "blood_splat".clone(), "body_fall".clone()]
+        for name in names.clone() {
+            for k in 1..5u64 {
+                out.push("${name}_v${k}.json".clone())
+            }
+        }
+        for k in [1u64, 3, 5, 8] {
+            out.push("arrow_flesh_v${k}.json".clone())
+        }
+    }
+    out
+}
+
+/// The table names in the order the combined command applies them. Found runs last: its entries
+/// replace the last-five patch entries for the same sounds, and its patch deletions would
+/// otherwise starve the later tables' seed reads.
+pub fn update_pack_tables() -> Vec<str> {
+    ["base".clone(), "calm".clone(), "last5".clone(), "turn".clone(), "found".clone()]
+}
+
+/// The first sound name a table needs to already exist, or nothing when all are present.
+/// The Python tables fail outright when one is missing (they index the by-name dict), so the
+/// caller can fail before writing anything, as they did.
+pub fn update_pack_required_missing(pack: Json, table: str) -> Option<str> {
+    let sounds = sounds_of(pack.clone())
+    let required: Vec<str> = if table == "base" {
+        ["sword_clash".clone(), "sword_flesh".clone(), "arrow_hit".clone(), "arrow_flesh".clone(), "build_place_small".clone(), "wolf".clone()]
+    } else if table == "calm" {
+        ["sword_clash".clone(), "shield_block".clone(), "armor_hit".clone(), "sword_flesh".clone(), "bone_break".clone(), "bow_shot".clone(), "arrow_hit".clone(), "body_fall".clone()]
+    } else if table == "turn" {
+        ["wall_fall".clone(), "wall_crack".clone(), "ram_hit".clone(), "ladder_set".clone(), "ladder_fall".clone(), "tower_bridge".clone(), "blood_splat".clone(), "body_fall".clone(), "sword_flesh_heavy".clone(), "arrow_flesh".clone()]
+    } else {
+        []
+    }
+    for name in required {
+        if find_last(sounds.clone(), name.clone()) is .None {
+            return .Some(name.clone())
+        }
+    }
+    .None
+}
+
+/// Applies one pack table (`base`, `calm`, `found`, `last5` or `turn`) to a pack value.
+pub fn update_pack_table(pack: Json, seeds: Map<str, i64>, table: str) -> Json {
+    if table == "base" { return update_base(pack, seeds) }
+    if table == "calm" { return update_calm(pack) }
+    if table == "found" { return update_found(pack) }
+    if table == "last5" { return update_last5(pack, seeds) }
+    if table == "turn" { return update_turn(pack, seeds) }
+    pack.clone()
+}
+
+test "update pack: last5 replaces an entry wholesale with variants" {
+    let old = json_empty_object()
+    json_put(mut old, "name", json_text("house_fall"))
+    json_put(mut old, "title", json_text("Old title"))
+    json_put(mut old, "seeds", int_list([1, 2].clone()))
+    let pack = json_empty_object()
+    json_put(mut pack, "sounds", json_array([old]))
+    let seeds: Map<str, i64> = Map.new()
+    seeds.insert(move "house_fall_v1.json".clone(), 701)
+    seeds.insert(move "house_fall_v2.json".clone(), 702)
+    seeds.insert(move "house_fall_v3.json".clone(), 703)
+    seeds.insert(move "house_fall_v4.json".clone(), 704)
+    for name in ["ice_break".clone(), "horse_neigh".clone(), "horse_gallop".clone(), "body_water".clone()] {
+        for k in 1..5u64 {
+            seeds.insert(move "${name}_v${k}.json".clone(), 700 + k.to_i64())
+        }
+    }
+    let out = update_pack_table(pack, seeds, "last5")
+    let first = json_at(json_get(out.clone(), "sounds"), 0u64)
+    assert json_as_text(json_get(first.clone(), "title")) == "Timber house falls"
+    assert !json_has(first.clone(), "seeds")
+    let variants = json_get(first, "variants")
+    assert variants.items.len() == 4 && variants.items[0].members[1].value.int_value == 701
+    assert dumps(out).contains("\"calm\":true")
+}

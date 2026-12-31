@@ -1,0 +1,167 @@
+/// Eight wolf variation patches: different animals and calls. Pure howl voices, soft swell from
+/// nothing, no dirt and no low shadow under the pitch.
+namespace patchwork
+
+/// A gain curve that starts and ends at zero with strictly rising times, as `clean_gain` tidied them.
+fn clean_gain(points: Vec<(f64, f64)>, seconds: f64) -> Vec<(f64, f64)> {
+    // Keyed by the time rounded to 4 places (later points win), then sorted by time.
+    let times: Vec<f64> = []
+    let values: Vec<f64> = []
+    for point in points {
+        let clamped = numbers.clip_value(point.0, 0.0, seconds)
+        let key = round4(clamped)
+        let found: u64 = times.len()
+        for i in 0..times.len() {
+            if times[i] == key { found = i }
+        }
+        if found < times.len() {
+            values[found] = point.1
+        } else {
+            times.push(key)
+            values.push(point.1)
+        }
+    }
+    let order = numbers.argsort(times.clone())
+    let out: Vec<(f64, f64)> = []
+    if !order.is_empty() && times[order[0]] > 0.0 {
+        out.push((0.0, 0.0))
+    }
+    for index in order {
+        let t = times[index]
+        if t == 0.0 {
+            out.push((0.0, if values[index] < 0.02 { 0.0 } else { values[index] }))
+        } else {
+            out.push((t, values[index]))
+        }
+    }
+    if !out.is_empty() && out[out.len() - 1u64].0 < seconds - 0.000001 {
+        out.push((round3(seconds), 0.0))
+    }
+    if !out.is_empty() {
+        let last = out.len() - 1u64
+        out[last] = (out[last].0, 0.0)
+    }
+    out
+}
+
+/// One howling voice layer. Curve times are relative to the voice's own start (shifted by `offset`).
+fn voice(hz: Vec<(f64, f64)>, seconds: f64, rise: f64, pan: f64, fall_start: Option<f64>, am_hz: f64, am_depth: f64, offset: f64, level: f64, wob: Vec<(f64, f64)>) -> Json {
+    let end = seconds - offset
+    let times: Vec<f64> = Vec.with_capacity(hz.len())
+    let freqs: Vec<f64> = Vec.with_capacity(hz.len())
+    for point in hz.clone() {
+        times.push(point.0)
+        freqs.push(point.1)
+    }
+    let curve: Vec<(f64, f64)> = []
+    for point in hz.clone() {
+        if point.0 < end - 0.000001 {
+            curve.push((round3(point.0), point.1))
+        }
+    }
+    if curve.is_empty() || curve[0].0 > 0.0 {
+        let with_first: Vec<(f64, f64)> = [(0.0, numbers.interp(0.0, times.clone(), freqs.clone()))]
+        for point in curve.clone() { with_first.push(point) }
+        curve = with_first
+    }
+    curve.push((round3(end), numbers.interp(end, times, freqs)))
+    let fall = match fall_start {
+        .Some(value) => value,
+        .None => end - 0.5,
+    }
+    let swell_peak = if fall < rise + 0.25 { fall } else { rise + 0.25 }
+    let points: Vec<(f64, f64)> = [
+        (0.0, 0.0),
+        (rise * 0.12, 0.006 * level),
+        (rise * 0.32, 0.035 * level),
+        (rise * 0.5, 0.12 * level),
+        (rise * 0.68, 0.30 * level),
+        (rise * 0.85, 0.62 * level),
+        (rise, 0.88 * level),
+        (swell_peak, 1.0 * level),
+    ]
+    for point in wob {
+        points.push((point.0, point.1 * level))
+    }
+    points.push((end, 0.0))
+    let gain = clean_gain(points, end)
+    let extra = ThumpExtra {
+        am_hz: if am_hz != 0.0 { .Some(am_hz) } else { .None },
+        am_depth: if am_hz != 0.0 { .Some(am_depth) } else { .None },
+        vary_pitch: .Some(0.0),
+    }
+    raw_layer(round3(offset), json_curve(gain), pan, thump_full(json_curve(curve), 0.0, 30.0, 0.0006, extra), LayerExtra {})
+}
+
+fn wolf_variant_patch(name: str, seconds: f64, voices: Vec<Json>, room: f64, room_decay: f64, width: f64) -> PatchFile {
+    let seed_number: i64 = 0
+    // The seed is 101 plus the variant number in the file name (wolf_3 -> 104).
+    let chars = name.clone()
+    let underscore = chars.len()
+    for i in 0..chars.len() {
+        if chars.byte(i) == '_' { underscore = i }
+    }
+    let digits = chars[underscore + 1u64..chars.len()].clone()
+    seed_number = 101i64 + (std.num.parse_i64(digits) catch { _ => 0 })
+    let p = make_patch("wolf", seconds, seed_number, -20.0, "creatures", false, voices, space_json(.Some(room), .Some(room_decay), .Some(width)), PatchExtra {})
+    patch_file(name, p)
+}
+
+/// The eight wolf variants, in bed order.
+pub fn wolf_variant_patches() -> Vec<PatchFile> {
+    let out: Vec<PatchFile> = []
+    // 1: yearling; short, breaks upward early from F4 to C5, ends a little above where it started.
+    let s1: f64 = 2.4
+    let v1 = voice([(0.0, 336.0), (0.16, 344.0), (0.22, 350.0), (0.42, 520.0), (0.62, 523.0), (1.0, 523.0), (1.35, 512.0), (1.7, 494.0), (2.05, 466.0), (s1, 440.0)], s1, 0.30, -0.1, .Some(1.72), 4.1, 0.13, 0.0, 1.0, [(0.95, 0.92), (1.25, 1.0)])
+    let v1b = voice([(0.0, 524.0), (0.5, 527.0), (1.0, 520.0), (1.5, 500.0), (s1, 470.0)], s1, 0.36, 0.18, .Some(1.78), 4.6, 0.1, 0.05, 0.28, [])
+    out.push(wolf_variant_patch("wolf_1", s1, [v1, v1b], 0.16, 1.6, 1.5))
+    // 2: big old male; long and low, rises gently to G4, holds, falls in two steps near the end.
+    let s2: f64 = 4.8
+    let v2 = voice([(0.0, 350.0), (0.45, 354.0), (0.85, 362.0), (1.35, 378.0), (1.85, 388.0), (2.3, 392.0), (2.9, 392.0), (3.25, 364.0), (3.62, 364.0), (3.9, 352.0), (4.25, 350.0), (s2, 349.0)], s2, 0.55, -0.08, .Some(3.95), 3.0, 0.13, 0.0, 1.0, [(2.4, 0.94), (2.7, 1.0)])
+    let v2b = voice([(0.0, 351.0), (1.0, 355.0), (2.0, 368.0), (2.6, 368.0), (3.2, 354.0), (s2, 349.0)], s2, 0.7, 0.2, .Some(3.85), 2.6, 0.1, 0.12, 0.22, [])
+    out.push(wolf_variant_patch("wolf_2", s2, [v2, v2b], 0.16, 1.6, 1.5))
+    // 3: stressed female; a break upward right at the start to D5, held with a waver, then falls.
+    let s3: f64 = 2.8
+    let v3 = voice([(0.0, 372.0), (0.14, 380.0), (0.2, 392.0), (0.46, 580.0), (0.7, 587.0), (1.1, 582.0), (1.55, 587.0), (1.95, 566.0), (2.3, 523.0), (s3, 494.0)], s3, 0.28, 0.1, .Some(1.95), 4.4, 0.15, 0.0, 1.0, [(1.3, 0.9), (1.6, 1.0)])
+    let v3b = voice([(0.0, 588.0), (0.8, 594.0), (1.6, 588.0), (2.2, 540.0), (s3, 500.0)], s3, 0.4, -0.2, .Some(2.0), 4.9, 0.11, 0.06, 0.3, [])
+    out.push(wolf_variant_patch("wolf_3", s3, [v3, v3b], 0.16, 1.6, 1.5))
+    // 4: pup; short and high (top about 620 Hz), a little unsteady.
+    let s4: f64 = 2.2
+    let v4 = voice([(0.0, 466.0), (0.1, 478.0), (0.34, 610.0), (0.55, 620.0), (0.85, 614.0), (1.1, 620.0), (1.35, 587.0), (1.65, 554.0), (1.95, 523.0), (s4, 494.0)], s4, 0.24, -0.14, .Some(1.55), 5.4, 0.16, 0.0, 1.0, [(0.95, 0.88), (1.2, 1.0)])
+    let v4b = voice([(0.0, 620.0), (0.35, 626.0), (0.7, 616.0), (1.1, 590.0), (1.6, 520.0), (s4, 490.0)], s4, 0.3, 0.2, .Some(1.62), 6.0, 0.12, 0.04, 0.26, [])
+    out.push(wolf_variant_patch("wolf_4", s4, [v4, v4b], 0.16, 1.6, 1.5))
+    // 5: far away lone wolf; long, slow swell, far distance and big room, faint echoes after the call.
+    let s5: f64 = 5.0
+    let h5: Vec<(f64, f64)> = [(0.0, 354.0), (0.7, 358.0), (1.2, 378.0), (1.9, 415.0), (2.5, 436.0), (3.1, 440.0), (3.5, 430.0), (3.9, 396.0), (s5, 368.0)]
+    let v5 = voice(h5.clone(), s5, 0.85, -0.25, .Some(4.1), 2.8, 0.13, 0.0, 1.0, [(2.0, 0.95), (2.6, 1.0), (3.2, 0.96)])
+    json_put(mut v5, "distance", json_float(48.0))
+    json_put(mut v5, "send", json_float(4.2))
+    let h5e: Vec<(f64, f64)> = []
+    for point in h5.clone() { h5e.push((point.0, point.1 * 0.995)) }
+    let v5e = voice(h5e, s5, 0.9, 0.22, .Some(4.15), 2.7, 0.1, 0.31, 0.36, [])
+    json_put(mut v5e, "distance", json_float(75.0))
+    json_put(mut v5e, "send", json_float(6.5))
+    let h5e2: Vec<(f64, f64)> = []
+    for point in h5.clone() { h5e2.push((point.0, point.1 * 1.004)) }
+    let v5e2 = voice(h5e2, s5, 0.95, 0.5, .Some(4.2), 2.5, 0.08, 0.68, 0.2, [])
+    json_put(mut v5e2, "distance", json_float(110.0))
+    json_put(mut v5e2, "send", json_float(9.0))
+    out.push(wolf_variant_patch("wolf_5", s5, [v5, v5e, v5e2], 0.5, 2.6, 1.7))
+    // 6: elder; medium length, top about A4, falls in two clear steps with a held shelf in between.
+    let s6: f64 = 3.6
+    let v6 = voice([(0.0, 350.0), (0.35, 356.0), (0.65, 388.0), (0.95, 428.0), (1.25, 442.0), (1.65, 446.0), (2.0, 442.0), (2.22, 402.0), (2.55, 398.0), (2.82, 360.0), (3.15, 344.0), (s6, 338.0)], s6, 0.4, 0.12, .Some(3.05), 3.3, 0.14, 0.0, 1.0, [(1.75, 0.93), (1.92, 1.0)])
+    let v6b = voice([(0.0, 444.0), (0.7, 448.0), (1.4, 404.0), (2.2, 400.0), (2.8, 350.0), (s6, 338.0)], s6, 0.5, -0.16, .Some(3.1), 3.7, 0.1, 0.08, 0.25, [])
+    out.push(wolf_variant_patch("wolf_6", s6, [v6, v6b], 0.16, 1.6, 1.5))
+    // 7: a pack of three entering one after another (0.0, 0.55, 1.15 s), each soft.
+    let s7: f64 = 4.6
+    let v7a = voice([(0.0, 348.0), (0.5, 350.0), (1.0, 358.0), (1.6, 384.0), (2.2, 398.0), (2.9, 402.0), (3.35, 374.0), (3.9, 352.0), (s7, 348.0)], s7, 0.5, -0.42, .Some(3.75), 3.2, 0.13, 0.0, 1.0, [(2.4, 0.95), (2.75, 1.0)])
+    let v7b = voice([(0.0, 412.0), (0.55, 420.0), (1.0, 452.0), (1.5, 490.0), (2.0, 496.0), (2.7, 492.0), (3.15, 466.0), (3.6, 424.0), (s7, 400.0)], s7, 0.45, 0.02, .Some(2.9), 3.8, 0.12, 0.55, 0.85, [(2.3, 0.93), (2.65, 1.0)])
+    let v7c = voice([(0.0, 470.0), (0.5, 480.0), (1.0, 524.0), (1.4, 566.0), (1.8, 572.0), (2.4, 568.0), (2.85, 532.0), (3.3, 488.0), (3.75, 462.0), (s7, 450.0)], s7, 0.4, 0.44, .Some(2.3), 4.3, 0.13, 1.15, 0.8, [(2.05, 0.92), (2.35, 1.0)])
+    out.push(wolf_variant_patch("wolf_7", s7, [v7a, v7b, v7c], 0.16, 1.6, 1.5))
+    // 8: sharp break upward late in the start to D5, then a high hold and a two-step descent.
+    let s8: f64 = 3.0
+    let v8 = voice([(0.0, 404.0), (0.22, 412.0), (0.3, 420.0), (0.52, 600.0), (0.75, 606.0), (1.2, 598.0), (1.55, 604.0), (1.8, 554.0), (2.05, 550.0), (2.35, 498.0), (2.65, 466.0), (s8, 450.0)], s8, 0.3, -0.06, .Some(2.25), 4.2, 0.15, 0.0, 1.0, [(1.35, 0.9), (1.62, 1.0)])
+    let v8b = voice([(0.0, 606.0), (0.6, 610.0), (1.2, 600.0), (1.9, 560.0), (2.4, 506.0), (s8, 452.0)], s8, 0.36, 0.2, .Some(2.3), 4.7, 0.1, 0.05, 0.25, [])
+    out.push(wolf_variant_patch("wolf_8", s8, [v8, v8b], 0.16, 1.6, 1.5))
+    out
+}

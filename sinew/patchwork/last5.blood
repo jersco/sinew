@@ -1,0 +1,407 @@
+/// The last five calm sounds: house fall, ice break, horse neigh, horse gallop (4 s loop) and
+/// body meets water. Each has a canonical patch and four variants, loudness-calibrated so the
+/// loudest 0.4 s RMS hits its target.
+namespace patchwork
+
+fn last5_base(name: str, seconds: f64, seed: i64, set: str, heavy: bool, lowpass: f64, room: f64, decay: f64, width: f64, looped: bool, layers: Vec<Json>) -> Json {
+    let extra = PatchExtra { dirt: .Some(0.2), dirt_clean: .Some(0.32) }
+    if looped {
+        extra.looped = true
+        extra.loop_xfade = true
+    }
+    if lowpass != 0.0 { extra.lowpass = .Some(round4(lowpass)) }
+    make_patch(name.clone(), round4(seconds), seed, -24.0, set.clone(), heavy, layers, space_json(.Some(round4(room)), .Some(round4(decay)), .Some(round4(width))), extra)
+}
+
+struct HousePreset {
+    sec: f64
+    beams: Vec<(f64, f64, f64, f64)>
+    nb: u64
+    p: f64
+    w: f64
+    b: f64
+    gr: f64
+    dust: f64
+    seed: i64
+}
+
+fn house_preset(v: u64) -> HousePreset {
+    if v == 0u64 {
+        return HousePreset { sec: 2.40, beams: [(0.14, 104.0, 0.60, -0.18), (0.33, 96.0, 0.50, 0.22), (0.56, 112.0, 0.52, -0.12), (0.92, 90.0, 0.42, 0.16), (1.38, 100.0, 0.38, -0.14)], nb: 8, p: 1.05, w: 0.82, b: 0.82, gr: 1.28, dust: 1.2, seed: 701 }
+    }
+    if v == 1u64 {
+        return HousePreset { sec: 2.45, beams: [(0.12, 100.0, 0.58, 0.1), (0.30, 92.0, 0.48, -0.22), (0.52, 108.0, 0.46, 0.2), (0.86, 88.0, 0.40, -0.1), (1.24, 102.0, 0.36, 0.15), (1.62, 94.0, 0.30, -0.1)], nb: 9, p: 0.96, w: 0.82, b: 0.98, gr: 1.28, dust: 0.75, seed: 702 }
+    }
+    if v == 2u64 {
+        return HousePreset { sec: 2.20, beams: [(0.15, 110.0, 0.58, -0.2), (0.34, 102.0, 0.46, 0.22), (0.58, 116.0, 0.48, 0.08), (0.94, 96.0, 0.36, 0.26), (1.32, 104.0, 0.34, -0.14), (1.70, 92.0, 0.28, 0.1)], nb: 7, p: 1.08, w: 0.98, b: 1.22, gr: 0.8, dust: 1.5, seed: 703 }
+    }
+    if v == 3u64 {
+        return HousePreset { sec: 2.42, beams: [(0.20, 98.0, 0.62, 0.18), (0.40, 90.0, 0.48, -0.2), (0.64, 110.0, 0.50, 0.12), (1.02, 94.0, 0.42, -0.16), (1.48, 100.0, 0.36, 0.1), (1.90, 82.0, 0.30, -0.08)], nb: 8, p: 0.96, w: 1.22, b: 0.9, gr: 0.92, dust: 1.5, seed: 704 }
+    }
+    HousePreset { sec: 1.95, beams: [(0.13, 116.0, 0.60, -0.12), (0.28, 104.0, 0.46, 0.2), (0.48, 120.0, 0.42, 0.1), (0.84, 108.0, 0.36, -0.16)], nb: 6, p: 1.02, w: 1.14, b: 1.22, gr: 1.04, dust: 1.35, seed: 705 }
+}
+
+fn build_house_fall(v: u64) -> Json {
+    let preset = house_preset(v)
+    let sec = preset.sec
+    let p = preset.p
+    let w = preset.w
+    let b = preset.b
+    let gr = preset.gr
+    let dust = preset.dust
+    let layers: Vec<Json> = [
+        layer(0.0, json_float(round4(0.62 * (0.85 + 0.15 * w))), 0.0, strike(0.56, 2.6, 2.8), LayerExtra { body: .Some(modes_body("bar", "wood", json_float(round4(172.0 * p)), 0.38, 16, 2.2)), dur: .Some(min2(0.45, sec)) }),
+        layer(0.0, json_float(round4(0.74 * (0.65 + 0.35 * b))), 0.0, noise_full(round4(220.0 * p), round4(1500.0 * (0.8 + 0.2 * b)), 0.030, 0.003, 2, NoiseExtra { tau2: .Some(0.06), mix2: .Some(0.22) }), LayerExtra { dur: .Some(min2(0.4, sec)) }),
+        layer(0.0, json_float(round4(0.14 * w)), 0.0, thump(json_float(round4(96.0 * p)), 0.65, 0.06, 0.003), LayerExtra { dur: .Some(min2(0.35, sec)) }),
+        layer(0.0, json_float(round4(0.55 * gr)), -0.12, rub(0.95, round4(215.0 * p), round4(130.0 * p), RubExtra { slip: 9.0, slip_depth: 0.85, q: 0.30, attack: 0.12 }), LayerExtra { body: .Some(modes_body("plate", "wood", json_float(round4(175.0 * p)), 0.40, 18, 2.0)), dur: .Some(min2(sec, 1.25)) }),
+        layer(0.03, json_float(round4(0.40 * gr)), 0.16, rub(1.05, round4(300.0 * p), round4(165.0 * p), RubExtra { slip: 13.0, slip_depth: 0.8, q: 0.35, attack: 0.1 }), LayerExtra { body: .Some(modes_body("bar", "wood", json_float(round4(265.0 * p)), 0.30, 14, 2.2)), dur: .Some(min2(sec, 1.3)) }),
+        layer(0.0, json_float(round4(0.30 * gr * w)), 0.0, noise(round4(110.0 * p), round4(520.0 * p), 0.5, 0.06, 1), LayerExtra { dur: .Some(min2(sec, 1.0)) }),
+    ]
+    for j in 0..preset.beams.len() {
+        let beam = preset.beams[j]
+        let t = beam.0
+        let hz = beam.1 * p
+        let g = beam.2
+        let pan = beam.3
+        let cycle = (j + v) % 3u64
+        layers.push(layer(t, json_float(round4(g * 0.96)), pan, strike(0.52, 2.8, 3.2), LayerExtra { body: .Some(crack_body("wood", "bar", json_float(round4(hz * 1.5)), 0.46, 28, round4(1.5 + 0.15 * cycle.to_f64()), 4u64 + cycle, round4(0.08 + 0.03 * (j % 3u64).to_f64()), 0.8)), dur: .Some(min2(sec - t, 1.0)) }))
+        layers.push(layer(t, json_float(round4(g * 0.16 * w)), pan, thump(json_float(round4(hz * 0.95)), 0.75, 0.085, 0.004), LayerExtra { dur: .Some(0.6) }))
+        layers.push(layer(t, json_float(round4(g * 0.86 * b)), pan + 0.08, noise_full(round4(260.0 * p), round4(1600.0 * (0.75 + 0.25 * b)), 0.030, 0.004, 2, NoiseExtra { tau2: .Some(0.07), mix2: .Some(0.22) }), LayerExtra { dur: .Some(0.45) }))
+        layers.push(layer(t + 0.004, json_float(round4(g * 0.42 * b)), pan, noise(round4(700.0 * (0.8 + 0.2 * b)), round4(2300.0 * b), 0.016, 0.0025, 2), LayerExtra { dur: .Some(0.22) }))
+        layers.push(layer(t + 0.008, json_float(round4(g * 0.34)), pan, partials([(round4(hz * 2.4), 1.0, 0.055), (round4(hz * 4.1), 0.75, 0.04), (round4(hz * 6.4), 0.55, 0.028)], 0.003), LayerExtra { dur: .Some(0.18) }))
+    }
+    for j in 0..preset.nb {
+        let t = 0.42 + (sec - 1.0) * ((j.to_f64() + 0.31 + 0.17 * v.to_f64()) / preset.nb.to_f64()) + 0.015 * ((j * 7u64 + v) % 5u64).to_f64()
+        if t > sec - 0.35 { t = sec - 0.35 - 0.03 * (j % 4u64).to_f64() }
+        let hz = p * (150.0 + 55.0 * ((j * 3u64 + 2u64 * v) % 7u64).to_f64() / 6.0)
+        let g = (0.20 + 0.15 * ((j * 5u64 + v) % 4u64).to_f64() / 3.0) * (0.8 + 0.2 * w)
+        let pan = -0.32 + 0.64 * (((j * 3u64 + v) % 7u64).to_f64() / 6.0)
+        layers.push(layer(round4(t), json_float(round4(g * 1.1)), round4(pan), strike(0.55, 2.0, 1.4), LayerExtra { body: .Some(modes_body("bar", "wood", json_float(round4(hz)), 0.30, 14, 2.5)), dur: .Some(0.28) }))
+        layers.push(layer(round4(t), json_float(round4(g * 1.05 * b)), round4(pan), noise(round4(hz * 2.2), round4(1500.0 * (0.8 + 0.2 * b)), 0.016, 0.001, 2), LayerExtra { dur: .Some(0.18) }))
+        layers.push(layer(round4(t), json_float(round4(g * 0.14 * w)), round4(pan), thump(json_float(round4(hz * 0.72)), 0.6, 0.045, 0.003), LayerExtra { dur: .Some(0.24) }))
+    }
+    layers.push(layer(0.16, json_float(round4(0.28 * dust * (0.7 + 0.3 * w))), 0.0, noise(round4(170.0 * p), round4(1050.0 * (0.8 + 0.2 * b)), max2(0.3, sec * 0.14), 0.12, 1), LayerExtra { dur: .Some(max2(0.5, sec - 0.25)) }))
+    layers.push(layer(0.42, json_float(round4(0.44 * dust * b)), 0.12, noise(round4(420.0 * (0.8 + 0.2 * b)), round4(2100.0 * b), max2(0.2, sec * 0.1), 0.1, 1), LayerExtra { dur: .Some(max2(0.4, sec - 0.55)) }))
+    layers.push(layer(0.55, json_float(round4(0.80 * dust)), 0.0, grit(200.0, 0.009, 0.9, 0.35, 0.5), LayerExtra { laws: .Some(dirt_laws(0.2)), dur: .Some(max2(0.4, sec - 0.7)) }))
+    layers.push(layer(0.18, json_float(0.15), 0.0, noise(2000.0, 10000.0, 0.35, 0.12, 1), LayerExtra { dur: .Some(max2(0.5, sec - 0.28)) }))
+    last5_base("house_fall", sec, preset.seed, "fight", true, 2600.0, 0.3, 1.0, 1.05, false, layers)
+}
+
+struct IcePreset {
+    sec: f64
+    hz: f64
+    p: f64
+    w: f64
+    b: f64
+    pieces: Vec<(f64, f64, f64, f64)>
+    seed: i64
+}
+
+fn ice_preset(v: u64) -> IcePreset {
+    if v == 0u64 {
+        return IcePreset { sec: 1.05, hz: 205.0, p: 1.0, w: 1.0, b: 1.0, pieces: [(0.17, 0.26, -0.18, 240.0), (0.33, 0.20, 0.22, 310.0), (0.55, 0.16, -0.1, 270.0), (0.74, 0.12, 0.15, 340.0)], seed: 711 }
+    }
+    if v == 1u64 {
+        return IcePreset { sec: 1.12, hz: 190.0, p: 0.96, w: 1.18, b: 0.84, pieces: [(0.15, 0.28, 0.2, 220.0), (0.38, 0.19, -0.2, 285.0), (0.64, 0.14, 0.12, 250.0)], seed: 712 }
+    }
+    if v == 2u64 {
+        return IcePreset { sec: 0.95, hz: 226.0, p: 1.06, w: 0.88, b: 1.16, pieces: [(0.14, 0.22, -0.12, 290.0), (0.29, 0.18, 0.18, 360.0), (0.47, 0.14, 0.05, 330.0), (0.66, 0.11, -0.16, 390.0)], seed: 713 }
+    }
+    if v == 3u64 {
+        return IcePreset { sec: 1.18, hz: 196.0, p: 0.995, w: 1.04, b: 0.96, pieces: [(0.22, 0.30, -0.22, 215.0), (0.46, 0.22, 0.2, 265.0), (0.68, 0.17, 0.1, 300.0), (0.88, 0.13, -0.12, 240.0), (1.02, 0.10, 0.16, 320.0)], seed: 714 }
+    }
+    IcePreset { sec: 0.88, hz: 218.0, p: 1.17, w: 1.12, b: 0.90, pieces: [(0.13, 0.26, 0.15, 300.0), (0.34, 0.18, -0.18, 360.0)], seed: 715 }
+}
+
+fn build_ice_break(v: u64) -> Json {
+    let preset = ice_preset(v)
+    let sec = preset.sec
+    let p = preset.p
+    let w = preset.w
+    let b = preset.b
+    let layers: Vec<Json> = [
+        layer(0.0, json_float(0.9), 0.0, strike(0.55, 3.0, 4.4), LayerExtra { body: .Some(modes_body("plate", "ice", json_float(round4(preset.hz)), 0.62, 18, 3.2)), dur: .Some(min2(0.55, sec)) }),
+        layer(0.0, json_float(round4(1.0 * (0.7 + 0.3 * w))), 0.0, noise_full(round4(300.0 * p), round4(2100.0 * (0.8 + 0.2 * b)), 0.016, 0.0006, 2, NoiseExtra { tau2: .Some(0.055), mix2: .Some(0.22) }), LayerExtra { dur: .Some(min2(0.45, sec)) }),
+        layer(0.0, json_float(round4(0.52 * b)), 0.05, noise(round4(900.0 * (0.85 + 0.15 * b)), round4(2900.0 * b), 0.01, 0.0005, 2), LayerExtra { dur: .Some(min2(0.25, sec)) }),
+        layer(0.0, json_float(round4(0.62 * w)), 0.0, thump(json_float(round4(88.0 * p)), 0.75, 0.075, 0.003), LayerExtra { dur: .Some(min2(0.5, sec)) }),
+        layer(0.006, json_float(round4(0.42 * w)), -0.04, thump(json_float(round4(148.0 * p)), 0.5, 0.045, 0.0025), LayerExtra { dur: .Some(min2(0.35, sec)) }),
+    ]
+    for j in 0..preset.pieces.len() {
+        let piece = preset.pieces[j]
+        let t = min2(piece.0, sec - 0.14)
+        let material = if j % 2u64 == 1u64 { "ice" } else { "stone" }
+        layers.push(layer(round4(t), json_float(round4(piece.1)), piece.2, strike(0.5, 1.8, 1.1), LayerExtra { body: .Some(modes_body("bar", material, json_float(round4(piece.3 * p)), 0.2, 10, 3.6)), dur: .Some(0.16) }))
+        layers.push(layer(round4(t), json_float(round4(piece.1 * 0.5 * b)), piece.2, noise(round4(350.0 * p), round4(1600.0 * b), 0.012, 0.0008, 2), LayerExtra { dur: .Some(0.1) }))
+        layers.push(layer(round4(t), json_float(round4(piece.1 * 0.35 * w)), piece.2, thump(json_float(round4(piece.3 * 0.6 * p)), 0.5, 0.03, 0.002), LayerExtra { dur: .Some(0.12) }))
+    }
+    layers.push(layer(0.18, json_float(round4(0.26 * w)), 0.0, noise(round4(140.0 * p), round4(650.0 * b), max2(0.15, sec * 0.16), 0.07, 1), LayerExtra { dur: .Some(max2(0.25, sec - 0.22)) }))
+    layers.push(layer(0.12, json_float(0.055), 0.0, noise(2200.0, 12000.0, 0.25, 0.08, 1), LayerExtra { dur: .Some(max2(0.3, sec - 0.2)) }))
+    last5_base("ice_break", sec, preset.seed, "fight", true, 2700.0, 0.26, 0.75, 1.05, false, layers)
+}
+
+struct WaterPreset {
+    sec: f64
+    p: f64
+    w: f64
+    b: f64
+    gulp: (f64, f64, f64, f64, f64)
+    drops: Vec<(f64, f64, f64, f64)>
+    seed: i64
+}
+
+fn water_preset(v: u64) -> WaterPreset {
+    if v == 0u64 {
+        return WaterPreset { sec: 1.05, p: 1.0, w: 1.0, b: 1.0, gulp: (0.032, 0.28, 0.55, 0.07, 0.22), drops: [(0.36, 0.22, -0.2, 0.0065), (0.55, 0.18, 0.22, 0.0075), (0.71, 0.15, -0.1, 0.006), (0.86, 0.12, 0.14, 0.008)], seed: 721 }
+    }
+    if v == 1u64 {
+        return WaterPreset { sec: 1.16, p: 0.97, w: 1.13, b: 0.89, gulp: (0.038, 0.24, 0.60, 0.09, 0.26), drops: [(0.34, 0.24, 0.2, 0.007), (0.58, 0.19, -0.22, 0.0065), (0.82, 0.14, 0.1, 0.008), (1.0, 0.10, -0.12, 0.007)], seed: 722 }
+    }
+    if v == 2u64 {
+        return WaterPreset { sec: 0.94, p: 1.04, w: 0.92, b: 1.10, gulp: (0.028, 0.33, 0.48, 0.05, 0.18), drops: [(0.31, 0.20, -0.15, 0.0075), (0.5, 0.16, 0.24, 0.006), (0.68, 0.13, 0.06, 0.008)], seed: 723 }
+    }
+    if v == 3u64 {
+        return WaterPreset { sec: 1.12, p: 0.98, w: 1.04, b: 0.97, gulp: (0.035, 0.30, 0.58, 0.115, 0.20), drops: [(0.41, 0.23, -0.24, 0.006), (0.63, 0.18, 0.18, 0.008), (0.76, 0.14, 0.04, 0.0065), (0.94, 0.11, -0.1, 0.0075), (1.04, 0.09, 0.2, 0.007)], seed: 724 }
+    }
+    WaterPreset { sec: 0.88, p: 1.07, w: 0.93, b: 1.06, gulp: (0.026, 0.35, 0.45, 0.045, 0.16), drops: [(0.29, 0.21, 0.16, 0.008), (0.47, 0.16, -0.18, 0.0065), (0.64, 0.12, 0.08, 0.007)], seed: 725 }
+}
+
+fn build_body_water(v: u64) -> Json {
+    let preset = water_preset(v)
+    let sec = preset.sec
+    let p = preset.p
+    let w = preset.w
+    let b = preset.b
+    let gs = preset.gulp.0
+    let gd = preset.gulp.1
+    let grise = preset.gulp.2
+    let gdly = preset.gulp.3
+    let gdur = preset.gulp.4
+    let layers: Vec<Json> = [
+        layer(0.0, json_float(0.58), 0.0, thump(json_float(round4(98.0 * p)), 0.6, 0.07, 0.004), LayerExtra { dur: .Some(min2(0.5, sec)) }),
+        layer(0.0, json_float(round4(0.34 * w)), 0.0, thump(json_float(round4(158.0 * p)), 0.45, 0.045, 0.003), LayerExtra { dur: .Some(min2(0.35, sec)) }),
+        layer(0.0, json_float(round4(1.0 * (0.75 + 0.25 * b))), 0.0, noise_full(round4(130.0 * p), round4(950.0 * (0.8 + 0.2 * b)), 0.038, 0.0015, 2, NoiseExtra { tau2: .Some(0.1), mix2: .Some(0.2) }), LayerExtra { dur: .Some(min2(0.55, sec)) }),
+        layer(0.0, json_float(round4(0.34 * b)), 0.06, noise(round4(600.0 * (0.85 + 0.15 * b)), round4(2200.0 * b), 0.022, 0.001, 2), LayerExtra { dur: .Some(min2(0.3, sec)) }),
+        layer(round4(gdly), json_float(round4(0.75 * (0.8 + 0.2 * w))), -0.04, bubbles(round4(gs), round4(28.0 * (0.8 + 0.4 * (1.0 - b + 0.5))), 0.3, grise, 0.55), LayerExtra { dur: .Some(min2(sec - gdly - 0.05, max2(0.35, gdur + 0.28))) }),
+        layer(round4(gdly), json_float(round4(0.42 * w)), 0.03, noise(round4(110.0 * p), round4(520.0 * p), max2(0.12, gdur * 0.7), 0.07, 1), LayerExtra { dur: .Some(min2(sec - gdly - 0.03, 0.75)) }),
+        layer(round4(gdly + 0.02), json_float(round4(0.30 * b)), -0.08, noise(round4(420.0 * p), round4(1300.0 * (0.85 + 0.15 * b)), 0.11, 0.05, 1), LayerExtra { dur: .Some(min2(0.6, sec - gdly - 0.08)) }),
+    ]
+    let _ = gd
+    for drop in preset.drops.clone() {
+        let t = min2(drop.0, sec - 0.1)
+        layers.push(layer(round4(t), json_float(round4(drop.1)), drop.2, bubbles(round4(drop.3 * p), 55.0, 0.06, 0.5, 0.35), LayerExtra { dur: .Some(0.14) }))
+        layers.push(layer(round4(t), json_float(round4(drop.1 * 0.36)), drop.2, noise(round4(650.0 * p), round4(1700.0 * b), 0.007, 0.001, 2), LayerExtra { dur: .Some(0.05) }))
+    }
+    last5_base("body_water", sec, preset.seed, "fight", true, 2700.0, 0.2, 0.7, 1.05, false, layers)
+}
+
+struct NeighPreset {
+    sec: f64
+    vd: f64
+    fl: f64
+    f0: f64
+    fp: f64
+    fmid: f64
+    fend: f64
+    tp: f64
+    tmid: f64
+    fm: f64
+    pt: f64
+    g0: f64
+    g1: f64
+    phi: f64
+    plo: f64
+    phi_p: f64
+    pon: f64
+    tube_len: f64
+    opening: f64
+    bw: f64
+    bm: f64
+    lp: f64
+    seed: i64
+    pk: f64 = 0.88
+    pl: f64 = 0.84
+    mid: f64 = 0.68
+}
+
+fn neigh_preset(v: u64) -> NeighPreset {
+    if v == 0u64 {
+        return NeighPreset { sec: 1.07, vd: 0.82, fl: 9.8, f0: 300.0, fp: 760.0, fmid: 480.0, fend: 350.0, tp: 0.075, tmid: 0.40, fm: 32.0, pt: 1.26, g0: 0.06, g1: 0.78, phi: 0.62, plo: 0.60, phi_p: 0.86, pon: 0.018, tube_len: 0.30, opening: 0.42, bw: 1.0, bm: 1.0, lp: 2800.0, seed: 731 }
+    }
+    if v == 1u64 {
+        return NeighPreset { sec: 1.18, vd: 0.92, fl: 8.7, f0: 245.0, fp: 650.0, fmid: 405.0, fend: 285.0, tp: 0.090, tmid: 0.46, fm: 28.0, pt: 1.30, g0: 0.06, g1: 0.86, phi: 1.25, plo: 0.60, phi_p: 0.84, pon: 0.018, tube_len: 0.36, opening: 0.50, bw: 1.25, bm: 0.84, lp: 2800.0, seed: 732, pk: 0.76, pl: 0.88, mid: 0.76 }
+    }
+    if v == 2u64 {
+        return NeighPreset { sec: 0.97, vd: 0.72, fl: 11.0, f0: 335.0, fp: 820.0, fmid: 520.0, fend: 385.0, tp: 0.060, tmid: 0.36, fm: 36.0, pt: 1.30, g0: 0.08, g1: 0.66, phi: 0.1, plo: 0.61, phi_p: 0.88, pon: 0.018, tube_len: 0.27, opening: 0.40, bw: 0.92, bm: 1.06, lp: 2800.0, seed: 733 }
+    }
+    if v == 3u64 {
+        return NeighPreset { sec: 1.20, vd: 0.94, fl: 10.3, f0: 280.0, fp: 720.0, fmid: 455.0, fend: 320.0, tp: 0.090, tmid: 0.45, fm: 40.0, pt: 1.24, g0: 0.07, g1: 0.92, phi: 2.0, plo: 0.60, phi_p: 0.85, pon: 0.018, tube_len: 0.31, opening: 0.44, bw: 1.15, bm: 0.98, lp: 2800.0, seed: 734 }
+    }
+    NeighPreset { sec: 0.90, vd: 0.66, fl: 8.6, f0: 370.0, fp: 930.0, fmid: 595.0, fend: 435.0, tp: 0.048, tmid: 0.35, fm: 38.0, pt: 1.42, g0: 0.05, g1: 0.52, phi: 0.9, plo: 0.61, phi_p: 0.87, pon: 0.018, tube_len: 0.215, opening: 0.33, bw: 0.66, bm: 1.24, lp: 2450.0, seed: 735 }
+}
+
+fn neigh_base_pitch(preset: NeighPreset, t_in: f64) -> f64 {
+    let t = numbers.clip_value(t_in, 0.0, preset.vd)
+    if t < preset.tp {
+        return preset.f0 + (preset.fp - preset.f0) * (3.141592653589793 * 0.5 * t / preset.tp).sin()
+    }
+    if t < preset.tmid {
+        let span = preset.tmid - preset.tp
+        let u = (t - preset.tp) / (if span > 0.0001 { span } else { 0.0001 })
+        return preset.fp + (preset.fmid - preset.fp) * (1.0 - (1.0 - u).pow(1.8))
+    }
+    let span = preset.vd - preset.tmid
+    let u = (t - preset.tmid) / (if span > 0.0001 { span } else { 0.0001 })
+    preset.fmid + (preset.fend - preset.fmid) * u
+}
+
+fn neigh_pitch_at(preset: NeighPreset, t: f64) -> f64 {
+    let w = min2(1.0, t / (preset.tp * 1.15))
+    neigh_base_pitch(preset.clone(), t) + preset.fm * w * (2.0 * 3.141592653589793 * preset.fl * t + preset.phi).sin()
+}
+
+fn build_horse_neigh(v: u64) -> Json {
+    let preset = neigh_preset(v)
+    let sec = preset.sec
+    let vd = preset.vd
+    let fl = preset.fl
+    let body = tube_body(preset.tube_len, preset.opening, 0.5, 0.45, 0.25, 0.86, 0.8, .None, .None)
+    let layers: Vec<Json> = []
+    let t0 = 0.0
+    while t0 <= vd - 0.055 {
+        let pd = min2(preset.pt / fl, max2(0.07, vd - t0 + 0.02))
+        let step = 1.0 / 160.0
+        let npts_i = (pd / step).to_i64() + 1
+        let npts: u64 = if npts_i < 3 { 3 } else { npts_i.to_u64() }
+        let pitch: Vec<(f64, f64)> = Vec.with_capacity(npts)
+        let press: Vec<(f64, f64)> = Vec.with_capacity(npts)
+        let growl: Vec<(f64, f64)> = Vec.with_capacity(npts)
+        for i in 0..npts {
+            let u = min2(pd, i.to_f64() * step)
+            pitch.push((round4(u), round2(max2(80.0, neigh_pitch_at(preset.clone(), t0 + u)))))
+            let pr = if u < preset.pon {
+                preset.phi_p + (preset.plo - preset.phi_p) * (u / preset.pon)
+            } else {
+                let span = if pd - preset.pon > 0.001 { pd - preset.pon } else { 0.001 }
+                preset.plo - 0.02 * ((u - preset.pon) / span)
+            }
+            press.push((round4(u), round3(pr)))
+            growl.push((round4(u), round3(preset.g0 + (preset.g1 - preset.g0) * min2(1.0, (t0 + u) / vd))))
+        }
+        let gk = 0.88 + 0.12 * (2.0 * 3.141592653589793 * fl * t0 + preset.phi + 0.9).sin()
+        let gn = json_curve([(0.0, 0.0), (0.007, round4(preset.pk * gk)), (round3(0.04), round4(preset.pl * gk)), (round3(pd * 0.55), round4(preset.mid * gk)), (round3(pd * 0.82), round4(0.40 * gk)), (round3(pd), 0.0)])
+        let pan = 0.12 * (2.0 * 3.141592653589793 * 0.6 * t0 + 0.4).sin()
+        layers.push(layer(round4(t0), gn, round3(pan), throat(json_curve(press), json_curve(pitch), json_curve(growl)), LayerExtra { body: .Some(body.clone()), dur: .Some(round3(pd)) }))
+        layers.push(layer(round4(t0 + 0.002), json_float(round4(0.012 * preset.bw * (0.8 + 0.2 * gk))), round3(-pan), noise(360.0, 1150.0 * preset.bm, 0.030, 0.005, 1), LayerExtra { dur: .Some(round3(min2(0.16, pd))) }))
+        t0 += 1.0 / fl
+    }
+    let ba = min2(vd + 0.025, sec - 0.20)
+    layers.push(layer(round3(ba), json_float(round4(0.040 * preset.bw)), 0.05, noise(380.0, 1250.0 * preset.bm, 0.13, 0.045, 1), LayerExtra { dur: .Some(min2(0.26, round3(sec - ba))) }))
+    layers.push(layer(round3(ba + 0.055), json_float(round4(0.025 * preset.bw)), -0.06, noise(520.0, 1550.0 * preset.bm, 0.10, 0.04, 1), LayerExtra { dur: .Some(min2(0.20, round3(sec - ba - 0.055))) }))
+    last5_base("horse_neigh", sec, preset.seed, "creatures", false, preset.lp, 0.2, 0.6, 1.0, false, layers)
+}
+
+struct GallopPreset {
+    seed: i64
+    off: f64
+    stride: f64
+    jit: Vec<f64>
+    w: f64
+    b: f64
+    dec: f64
+    gt: f64
+    air: f64
+    dts: Vec<Vec<f64>>
+    wts: Vec<Vec<f64>>
+}
+
+fn gallop_preset(v: u64) -> GallopPreset {
+    if v == 0u64 {
+        return GallopPreset { seed: 741, off: 0.006, stride: 0.800, jit: [0.000, 0.010, -0.008, 0.006, -0.006], w: 1.00, b: 1.02, dec: 0.98, gt: 0.32, air: 0.88, dts: [[0.108, 0.088, 0.096], [0.101, 0.094, 0.090], [0.113, 0.084, 0.100], [0.104, 0.090, 0.087], [0.110, 0.086, 0.094]], wts: [[0.76, 0.95, 0.84, 1.00], [0.92, 0.80, 1.00, 0.86], [0.82, 0.98, 0.88, 0.92], [0.98, 0.84, 0.90, 1.00], [0.80, 0.92, 0.78, 0.96]] }
+    }
+    if v == 1u64 {
+        return GallopPreset { seed: 742, off: 0.016, stride: 0.780, jit: [0.000, -0.012, 0.008, -0.006, 0.010], w: 1.28, b: 0.86, dec: 1.12, gt: 0.46, air: 0.80, dts: [[0.112, 0.082, 0.102], [0.096, 0.098, 0.092], [0.116, 0.080, 0.096], [0.106, 0.090, 0.084], [0.102, 0.094, 0.100]], wts: [[0.62, 0.98, 0.80, 1.00], [0.95, 0.68, 1.00, 0.82], [0.70, 0.96, 0.86, 0.90], [1.00, 0.74, 0.88, 0.96], [0.66, 0.92, 0.72, 0.98]] }
+    }
+    if v == 2u64 {
+        return GallopPreset { seed: 743, off: 0.004, stride: 0.840, jit: [0.000, 0.008, -0.012, 0.004, -0.004], w: 0.84, b: 1.20, dec: 0.88, gt: 0.24, air: 1.35, dts: [[0.104, 0.090, 0.092], [0.110, 0.086, 0.088], [0.100, 0.096, 0.094], [0.108, 0.088, 0.086], [0.102, 0.092, 0.098]], wts: [[0.86, 0.96, 0.90, 1.00], [0.94, 0.88, 1.00, 0.92], [0.88, 0.98, 0.92, 0.96], [0.96, 0.90, 0.94, 1.00], [0.90, 0.94, 0.86, 0.98]] }
+    }
+    if v == 3u64 {
+        return GallopPreset { seed: 744, off: 0.014, stride: 0.760, jit: [0.000, 0.012, -0.010, 0.008, -0.008], w: 1.12, b: 0.87, dec: 1.28, gt: 0.56, air: 1.90, dts: [[0.116, 0.080, 0.106], [0.100, 0.096, 0.090], [0.120, 0.078, 0.098], [0.108, 0.086, 0.088], [0.098, 0.100, 0.102]], wts: [[0.70, 0.92, 0.78, 1.00], [0.96, 0.72, 0.98, 0.84], [0.78, 0.90, 0.84, 0.94], [1.00, 0.76, 0.86, 0.92], [0.74, 0.96, 0.68, 1.00]] }
+    }
+    GallopPreset { seed: 745, off: 0.022, stride: 0.820, jit: [0.000, -0.006, 0.012, -0.010, 0.006], w: 0.86, b: 1.15, dec: 0.74, gt: 0.16, air: 0.40, dts: [[0.106, 0.086, 0.094], [0.114, 0.082, 0.090], [0.102, 0.092, 0.092], [0.108, 0.088, 0.084], [0.100, 0.094, 0.096]], wts: [[0.82, 1.00, 0.86, 0.92], [0.98, 0.80, 0.94, 0.88], [0.84, 0.96, 0.90, 1.00], [0.94, 0.82, 0.88, 0.96], [0.86, 0.98, 0.80, 0.94]] }
+}
+
+fn build_horse_gallop(v: u64) -> Json {
+    let preset = gallop_preset(v)
+    let layers: Vec<Json> = []
+    let pans: Vec<f64> = [-0.26, 0.20, -0.17, 0.26]
+    let idx: u64 = 0
+    for g in 0..5u64 {
+        let tb = preset.off + g.to_f64() * preset.stride + preset.jit[g]
+        for b in 0..4u64 {
+            if b > 0u64 {
+                tb += preset.dts[g][b - 1u64] * (1.0 + 0.02 * (1.7 * idx.to_f64() + 0.6 * v.to_f64()).sin())
+            }
+            let wgt = 1.0 + (preset.wts[g][b] - 1.0) * preset.w
+            let fp = 1.0 * (0.94 + 0.10 * (((b * 3u64 + g * 2u64 + v) % 5u64).to_f64() / 4.0))
+            let hz = 74.0 * 1.00 * fp
+            let pan = pans[b] + 0.03 * (0.9 * idx.to_f64() + 0.3 * v.to_f64()).sin()
+            let dur = 0.30 * preset.dec
+            layers.push(layer(round4(tb), json_float(round4(0.80 * wgt)), round3(pan), thump(json_float(round2(hz)), 0.74, round4(0.066 * preset.dec), 0.0042), LayerExtra { dur: .Some(round3(dur)) }))
+            layers.push(layer(round4(tb), json_float(round4(0.38 * wgt)), round3(pan), strike(0.44, 2.0, 2.4, 0.15), LayerExtra { body: .Some(modes_body("plate", "stone", json_float(round2(hz * 1.55)), 0.58, 12, 3.2)), dur: .Some(round3(min2(dur, 0.22))) }))
+            layers.push(layer(round4(tb), json_float(round4(0.58 * wgt * preset.b)), round3(pan + 0.03), noise_full(round1(140.0 * fp), round1(820.0 * (0.82 + 0.18 * preset.b)), 0.026, 0.0032, 1, NoiseExtra { tau2: .Some(0.07), mix2: .Some(0.24) }), LayerExtra { dur: .Some(round3(min2(dur, 0.27))) }))
+            layers.push(layer(round4(tb + 0.001), json_float(round4(0.24 * wgt * preset.b)), round3(pan), noise(round1(380.0 * fp), round1(1300.0 * (0.85 + 0.15 * preset.b)), 0.013, 0.0015, 2), LayerExtra { dur: .Some(round3(min2(dur, 0.14))) }))
+            layers.push(layer(round4(tb + 0.006), json_float(round4(0.115 * wgt * preset.b)), round3(pan - 0.02), grit(round0(120.0 * preset.gt / 0.34), 0.006, 0.8, round4(0.05 * preset.dec), 0.34), LayerExtra { dur: .Some(round3(min2(0.20, preset.gt))) }))
+            layers.push(layer(round4(tb + 0.008), json_float(round4(0.055 * wgt * preset.b * preset.air)), round3(pan + 0.05), noise_full(round1(1900.0 * fp), round1(6200.0 * (0.86 + 0.14 * preset.b)), 0.022, 0.005, 1, NoiseExtra { tau2: .Some(0.05), mix2: .Some(0.2) }), LayerExtra { dur: .Some(round3(min2(0.24, preset.gt + 0.02))) }))
+            idx += 1u64
+        }
+    }
+    let p = last5_base("horse_gallop", 4.0, preset.seed, "fight", true, 0.0, 0.16, 0.45, 1.05, true, layers)
+    // The gallop loop is a plain fold-back: no crossfade at the seam.
+    let out = p.clone()
+    json_put(mut out, "loop_xfade", json_bool(false))
+    out
+}
+
+fn last5_target(name: str) -> f64 {
+    if name == "house_fall" {
+        -20.0
+    } else if name == "ice_break" {
+        -24.0
+    } else if name == "horse_neigh" {
+        -24.0
+    } else if name == "horse_gallop" {
+        -26.0
+    } else {
+        -24.0
+    }
+}
+
+fn last5_build(name: str, v: u64) -> Json {
+    if name == "house_fall" {
+        return build_house_fall(v)
+    }
+    if name == "ice_break" {
+        return build_ice_break(v)
+    }
+    if name == "horse_neigh" {
+        return build_horse_neigh(v)
+    }
+    if name == "horse_gallop" {
+        return build_horse_gallop(v)
+    }
+    build_body_water(v)
+}
+
+/// The five sounds, canonical and four variants each, loudness-calibrated to their targets.
+pub fn last5_patches() -> Vec<PatchFile> {
+    let names: Vec<str> = ["house_fall".clone(), "ice_break".clone(), "horse_neigh".clone(), "horse_gallop".clone(), "body_water".clone()]
+    let out: Vec<PatchFile> = []
+    for name in names {
+        for v in 0..5u64 {
+            let tuned = calibrate_loudness(last5_build(name.clone(), v), last5_target(name.clone()), 5, 0.04, true)
+            let file_name = if v == 0u64 { name.clone() } else { "${name}_v${v}".clone() }
+            out.push(patch_file(file_name, tuned))
+        }
+    }
+    out
+}

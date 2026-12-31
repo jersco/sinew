@@ -1,0 +1,190 @@
+/// Blood splat and body fall, rebuilt from the gore sketch with the squelch and spray exciters.
+/// Canonicals are kind C; variants are A, B, B, C (B carries mail rings on the fall).
+namespace patchwork
+
+fn cfg_num(section: Json, key: str, fallback: f64) -> f64 {
+    if json_has(section.clone(), key) {
+        json_as_float(json_get(section, key))
+    } else {
+        fallback
+    }
+}
+
+fn merged_section(cfg: Json, family: str, base_key: str, over_key: str) -> Json {
+    let out = json_get(json_get(cfg.clone(), family), base_key)
+    let over = json_get(cfg, over_key)
+    if over.kind == 6u8 {
+        for i in 0..over.members.len() {
+            json_put(mut out, over.members[i].key.clone(), over.members[i].value.clone())
+        }
+    }
+    out
+}
+
+fn gore_thump(hz: f64, drop: f64, tau: f64, rise: f64) -> Json {
+    thump_full(json_float(hz), drop, tau, rise, ThumpExtra { drop_tau: .Some(0.022) })
+}
+
+// Kind tables from the gore sketch: (duration, low gain, base hz, wet duration, wet count, spray count, lump count).
+fn splat_kind(kind: str) -> (f64, f64, f64, f64, u64, u64, u64) {
+    if kind == "A" {
+        (0.62, 0.62, 112.0, 0.40, 1, 70, 0)
+    } else if kind == "B" {
+        (0.80, 0.85, 88.0, 0.58, 2, 120, 2)
+    } else {
+        (0.95, 1.10, 70.0, 0.62, 3, 160, 3)
+    }
+}
+
+fn make_splat(name: str, kind: str, seed: i64, over_key: str) -> PatchFile {
+    let cfg = merged_section(gore_config(), "splat", kind.clone(), over_key)
+    let (d, low_base, base_f, wet_dur, wet_count, spray_count, lumps) = splat_kind(kind.clone())
+    let rng = numbers.Rng.from_seeds([seed.to_u64(), 11, 2])
+    let layers: Vec<Json> = []
+    let low = low_base * cfg_num(cfg.clone(), "low_mul", 1.0)
+    let f = base_f * cfg_num(cfg.clone(), "f_mul", 1.0) * rng.uniform(0.88, 1.14)
+    let first_dur = if d > 0.3 { d } else { 0.3 }
+    layers.push(layer(0.0, json_float(round4(low)), 0.0, gore_thump(round4(f), 1.4, 0.045, 0.003), LayerExtra { dur: .Some(round4(first_dur)) }))
+    let second_base = d * 0.8
+    let second_dur = if second_base > 0.25 { second_base } else { 0.25 }
+    layers.push(layer(0.0, json_float(round4(low * 0.7)), 0.0, gore_thump(round4(f * 2.1), 0.8, 0.03, 0.003), LayerExtra { dur: .Some(round4(second_dur)) }))
+    layers.push(layer(0.0, json_float(round4(0.6 * cfg_num(cfg.clone(), "slap_mul", 1.0))), 0.0, noise_full(500.0, 5200.0, 0.007, 0.0003, 1, NoiseExtra { tau2: .Some(0.035), mix2: .Some(0.3) }), LayerExtra { dur: .Some(0.25) }))
+    let wet_mul = cfg_num(cfg.clone(), "wet_mul", 1.0)
+    for j in 0..wet_count {
+        let dur = wet_dur * rng.uniform(0.7, 1.15)
+        let lo = rng.uniform(280.0, 430.0) + cfg_num(cfg.clone(), "lo_add", 0.0)
+        let hi = rng.uniform(1100.0, 1700.0) + cfg_num(cfg.clone(), "hi_add", 0.0)
+        let rate = rng.uniform(120.0, 230.0)
+        let at = if j == 0u64 { 0.006 } else { 0.006 + rng.uniform(0.05, 0.2) }
+        let g = (if j == 0u64 { 1.25 } else { rng.uniform(0.4, 0.75) }) * wet_mul
+        let base_dur = if d - at < dur { d - at } else { dur }
+        layers.push(layer(round4(at), json_float(round4(g)), 0.0, squelch(dur, rate, lo, hi, 1.1 * cfg_num(cfg.clone(), "sq_bright", 1.0), cfg_num(cfg.clone(), "sq_tail", 0.27)), LayerExtra { dur: .Some(round4(base_dur + 0.04)) }))
+    }
+    layers.push(layer(0.012, json_float(round4(0.62 * cfg_num(cfg.clone(), "spray_mul", 1.0))), 0.0, spray((spray_count.to_f64() * rng.uniform(0.8, 1.25)).to_u64(), d - 0.03, 1800.0, 6000.0, 0.05, 0.11), LayerExtra { dur: .Some(round4(d - 0.03)), raw: true }))
+    let lump_mul = cfg_num(cfg.clone(), "lump_mul", 1.0)
+    for _ in 0..lumps {
+        let size = rng.uniform(0.8, 1.5)
+        let at = rng.uniform(0.14, 0.42)
+        let g = rng.uniform(0.14, 0.28) * lump_mul
+        layers.push(layer(round4(at), json_float(round4(0.9 * g)), 0.0, gore_thump(round4(150.0 / size), 0.6, round4(0.022 * size), 0.003), LayerExtra { dur: .Some(0.18), raw: true }))
+        layers.push(layer(round4(at), json_float(round4(0.5 * g)), 0.0, noise(250.0, 1400.0, 0.012, 0.0005, 1), LayerExtra { dur: .Some(0.14), raw: true }))
+        layers.push(layer(round4(at), json_float(round4(0.55 * g)), 0.0, squelch(0.14, 200.0, 300.0, 1000.0, 0.4 * cfg_num(cfg.clone(), "sq_bright", 1.0), cfg_num(cfg.clone(), "lump_tail", 0.4)), LayerExtra { dur: .Some(0.16), raw: true }))
+    }
+    let lowpass = cfg_num(cfg.clone(), "lowpass", 0.0)
+    let extra = PatchExtra {
+        dirt: .Some(round4(cfg_num(cfg.clone(), "dirt", 0.0))),
+        dirt_clean: .Some(round4(cfg_num(cfg.clone(), "clean", 0.0))),
+        lowpass: if lowpass != 0.0 { .Some(round4(lowpass)) } else { .None },
+    }
+    let space = space_json(.Some(round4(cfg_num(cfg.clone(), "room", 0.0))), .Some(round4(cfg_num(cfg.clone(), "decay", 0.0))), .Some(round4(cfg_num(cfg.clone(), "width", 1.05))))
+    let p = make_patch("blood_splat", round4(cfg_num(cfg.clone(), "seconds", 0.0)), seed, -20.0, "fight", true, layers, space, extra)
+    patch_file(name, p)
+}
+
+/// The heavy landing layers (three thumps, a low noise, a mid noise) scaled by the hit gain.
+fn heavy_layers(mut layers: Vec<Json>, t: f64, g: f64, f: f64, q: f64, cfg: Json) {
+    let tm = cfg_num(cfg.clone(), "thump_mul", 1.0)
+    layers.push(layer(round4(t), json_float(round4(1.0 * g * tm)), 0.0, gore_thump(round4(f * q), 0.9, 0.075, 0.004), LayerExtra { dur: .Some(0.55) }))
+    layers.push(layer(round4(t), json_float(round4(0.85 * g * tm)), 0.0, gore_thump(round4(f * q * 1.9), 0.6, 0.05, 0.003), LayerExtra { dur: .Some(0.45) }))
+    layers.push(layer(round4(t), json_float(round4(0.5 * g * tm)), 0.0, gore_thump(round4(f * q * 3.1), 0.5, 0.03, 0.002), LayerExtra { dur: .Some(0.35) }))
+    layers.push(layer(round4(t), json_float(round4(0.8 * g * cfg_num(cfg.clone(), "lo_noise_mul", 1.0))), 0.0, noise(70.0, 420.0, 0.05, 0.003, 1), LayerExtra { dur: .Some(0.4) }))
+    layers.push(layer(round4(t), json_float(round4(0.22 * g * cfg_num(cfg.clone(), "mid_noise_mul", 1.0))), 0.0, noise(400.0, 1800.0, 0.012, 0.0005, 1), LayerExtra { dur: .Some(0.2) }))
+}
+
+// Fall kind table from the gore sketch: (base hz, mud gain, mail count).
+fn fall_kind(kind: str) -> (f64, f64, u64) {
+    if kind == "A" {
+        (62.0, 0.30, 0)
+    } else if kind == "B" {
+        (56.0, 0.22, 26)
+    } else {
+        (47.0, 0.42, 14)
+    }
+}
+
+fn make_fall(name: str, kind: str, seed: i64, over_key: str) -> PatchFile {
+    let cfg = merged_section(gore_config(), "fall", kind.clone(), over_key)
+    let (base_f, mud, mail_count) = fall_kind(kind.clone())
+    let rng = numbers.Rng.from_seeds([seed.to_u64(), 13, 4])
+    let layers: Vec<Json> = []
+    let f = base_f * rng.uniform(0.9, 1.12)
+    let kk = rng.uniform(0.07, 0.15)
+    let t2 = kk + rng.uniform(0.07, 0.13)
+    let g2 = rng.uniform(0.5, 0.75)
+    let t3 = kk + rng.uniform(0.19, 0.32)
+    let g3 = rng.uniform(0.25, 0.42)
+    let hits: Vec<(f64, f64, f64)> = [(0.0, 0.5, 1.5), (kk, 1.0, 1.0), (t2, g2, 1.35), (t3, g3, 1.7)]
+    let fm = cfg_num(cfg.clone(), "f_mul", 1.0)
+    let smooth = cfg_num(cfg.clone(), "mud_mul", 1.0)
+    for hit in hits.clone() {
+        heavy_layers(mut layers, hit.0, hit.1 * cfg_num(cfg.clone(), "hit_mul", 1.0), f * fm, hit.2, cfg.clone())
+        let sd = rng.uniform(0.12, 0.3)
+        layers.push(layer(round4(hit.0 + 0.008), json_float(round4(mud * hit.1 * smooth)), 0.0, squelch(sd, 110.0, 220.0 + cfg_num(cfg.clone(), "sq_lo_add", 0.0), 900.0 + cfg_num(cfg.clone(), "sq_hi_add", 0.0), cfg_num(cfg.clone(), "sq_bright", 0.35), 0.4), LayerExtra { dur: .Some(round4(sd + 0.05)) }))
+    }
+    // Cloth swelling under the fall.
+    let cdur = kk + 0.45
+    let cloth_gain = json_curve([(0.0, 0.0), (round4(cdur * 0.42), round4(0.10 * cfg_num(cfg.clone(), "cloth_mul", 1.0))), (round4(cdur), 0.0)])
+    layers.push(layer(0.0, cloth_gain, 0.0, noise(350.0, 2200.0, 0.0, 0.02, 1), LayerExtra { dur: .Some(round4(cdur)) }))
+    // Mail after the dirt (raw): rings and buckles on trunk, shoulder, arm.
+    if mail_count > 0u64 {
+        let mm = cfg_num(cfg.clone(), "mail_mul", 1.0)
+        for hi in 1..hits.len() {
+            let hit = hits[hi]
+            let cnt_raw = (mail_count.to_f64() * hit.1).to_i64()
+            let cnt: i64 = if cnt_raw < 3 { 3 } else { cnt_raw }
+            let nev_raw = cnt / 3
+            let nev: u64 = if nev_raw < 3 { 3 } else if nev_raw > 8 { 8 } else { nev_raw.to_u64() }
+            for e in 0..nev {
+                let at = hit.0 + 0.004 + rng.uniform(0.0, 0.05) * (e.to_f64() + 0.3) + rng.gamma(1.2, 0.018)
+                let ps: Vec<(f64, f64, f64)> = []
+                let ratios: Vec<(f64, f64, f64)> = [(1.0, 1.0, 0.009), (1.47, 0.7, 0.007), (2.13, 0.4, 0.004)]
+                for _r in 0..2u64 {
+                    let c = rng.uniform(900.0, 2900.0)
+                    for ratio in ratios.clone() {
+                        let hz = c * ratio.0 * rng.uniform(0.97, 1.03)
+                        if hz < 15000.0 {
+                            ps.push((round1(hz), round3(ratio.1 * rng.uniform(0.6, 1.0)), round4(ratio.2 * rng.uniform(0.8, 1.25))))
+                        }
+                    }
+                }
+                let eg_raw = rng.normal(-1.0, 0.6).exp()
+                let eg = if eg_raw < 1.0 { eg_raw } else { 1.0 }
+                layers.push(layer(round4(at), json_float(round4(0.17 * hit.1 * eg * mm)), round4(rng.uniform(-0.15, 0.15)), partials(ps, 0.002), LayerExtra { dur: .Some(0.08), raw: true }))
+            }
+        }
+    }
+    // Kind C extra wet tail and spray after the dirt.
+    if kind == "C" {
+        layers.push(layer(round4(kk + 0.12), json_float(round4(0.2 * cfg_num(cfg.clone(), "cwet_mul", 1.0))), 0.0, squelch(0.5, 90.0, 250.0 + cfg_num(cfg.clone(), "cwet_lo_add", 0.0), 900.0 + cfg_num(cfg.clone(), "cwet_hi_add", 0.0), cfg_num(cfg.clone(), "cwet_bright", 0.5), 0.5), LayerExtra { dur: .Some(0.55) }))
+        layers.push(layer(round4(kk + 0.02), json_float(round4(0.14 * cfg_num(cfg.clone(), "cspray_mul", 1.0))), 0.0, spray(30, 0.4, 1400.0, 4000.0, 0.05, 0.11), LayerExtra { dur: .Some(0.4), raw: true }))
+    }
+    let lowpass = cfg_num(cfg.clone(), "lowpass", 0.0)
+    let extra = PatchExtra {
+        dirt: .Some(round4(cfg_num(cfg.clone(), "dirt", 0.0))),
+        dirt_clean: .Some(round4(cfg_num(cfg.clone(), "clean", 0.0))),
+        lowpass: if lowpass != 0.0 { .Some(round4(lowpass)) } else { .None },
+    }
+    let space = space_json(.Some(round4(cfg_num(cfg.clone(), "room", 0.0))), .Some(round4(cfg_num(cfg.clone(), "decay", 0.0))), .Some(round4(cfg_num(cfg.clone(), "width", 1.05))))
+    let p = make_patch("body_fall", round4(cfg_num(cfg.clone(), "seconds", 0.0)), seed, -17.0, "fight", true, layers, space, extra)
+    patch_file(name, p)
+}
+
+/// The blood-splat canonical and four variants, then the body-fall canonical and four variants.
+pub fn gore_patches() -> Vec<PatchFile> {
+    let out: Vec<PatchFile> = []
+    let splat_plan: Vec<(str, i64, str)> = [("C", 73, "canon"), ("A", 201, "v1"), ("B", 102, "v2"), ("B", 103, "v3"), ("C", 104, "v4")]
+    for i in 0..splat_plan.len() {
+        let entry = splat_plan[i]
+        let file_name = if i == 0u64 { "blood_splat".clone() } else { "blood_splat_v${i}".clone() }
+        let over_key = "splat_${entry.2}".clone()
+        out.push(make_splat(file_name, entry.0.clone(), entry.1, over_key))
+    }
+    let fall_plan: Vec<(str, i64, str)> = [("C", 79, "canon"), ("A", 201, "v1"), ("B", 202, "v2"), ("B", 303, "v3"), ("C", 204, "v4")]
+    for i in 0..fall_plan.len() {
+        let entry = fall_plan[i]
+        let file_name = if i == 0u64 { "body_fall".clone() } else { "body_fall_v${i}".clone() }
+        let over_key = "fall_${entry.2}".clone()
+        out.push(make_fall(file_name, entry.0.clone(), entry.1, over_key))
+    }
+    out
+}

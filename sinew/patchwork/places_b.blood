@@ -1,0 +1,454 @@
+/// The second half of the place beds: forests, swamp and the city and horde beds. Helpers and
+/// the shared place layer and thump builders live in `places.blood`.
+namespace patchwork
+
+fn gen_forest_day() -> PatchFile {
+    let rng = numbers.Rng.from_seed(307)
+    let seconds = 28.0
+    let layers: Vec<Json> = []
+    let leaf_pans: Vec<f64> = [-0.6, 0.55]
+    for pan in leaf_pans {
+        layers.push(place_layer(noise(220.0, 1300.0, 0.0, 0.4, 1), 0.0, json_curve(wave_gain(mut rng, seconds, 80, 0.030, 0.7)), pan, PlaceLayerExtra { distance: 8.0, send: .Some(1.2) }))
+    }
+    let air_pans: Vec<f64> = [-0.35, 0.4]
+    for pan in air_pans {
+        layers.push(place_layer(noise(1800.0, 5200.0, 0.0, 0.3, 1), 0.0, json_curve(wave_gain(mut rng, seconds, 80, 0.016, 0.7)), pan, PlaceLayerExtra { distance: 9.0, send: .Some(1.3) }))
+    }
+    let high_pans: Vec<f64> = [-0.65, 0.1, 0.7]
+    for pan in high_pans {
+        layers.push(place_layer(noise(2900.0, 6500.0, 0.0, 0.3, 1), 0.0, json_curve(wave_gain(mut rng, seconds, 80, 0.022, 0.65)), pan, PlaceLayerExtra { distance: 10.0, send: .Some(1.3) }))
+    }
+    let top_pans: Vec<f64> = [-0.5, 0.5]
+    for pan in top_pans {
+        layers.push(place_layer(noise(4600.0, 9200.0, 0.0, 0.3, 1), 0.0, json_curve(wave_gain(mut rng, seconds, 80, 0.24, 0.65)), pan, PlaceLayerExtra { distance: 11.0, send: .Some(1.3) }))
+    }
+    for t0 in jitter_times(mut rng, seconds - 0.9, 1.0, 0.25, 3.5) {
+        let d = dist_spread(mut rng, 2.0, 32.0)
+        let pan = rng.uniform(-0.9, 0.9)
+        let lvl = near_gain(rng.uniform(0.08, 0.24), d)
+        layers.push(place_layer(noise(rng.uniform(2400.0, 3300.0), rng.uniform(4200.0, 6000.0), rng.uniform(0.05, 0.13), rng.uniform(0.012, 0.03), 1), t0, json_float(lvl * 2.6), pan, PlaceLayerExtra { distance: d, dur: 0.7 }))
+    }
+    let singers: Vec<(f64, f64, f64, f64)> = [(-0.55, 16.0, 1250.0, 1850.0), (0.4, 20.0, 1650.0, 2350.0), (-0.15, 27.0, 1000.0, 1550.0), (0.68, 14.0, 2050.0, 2800.0)]
+    for si in 0..singers.len() {
+        let singer = singers[si]
+        for phrase in jitter_times(mut rng, seconds - 1.5, 0.24 + 0.03 * si.to_f64(), 2.2, 8.0) {
+            let nn = rng.integers(2, 5).to_u64()
+            let tn = phrase
+            let base_g = near_gain(rng.uniform(0.42, 0.75), singer.1)
+            for _n in 0..nn {
+                let ln = rng.uniform(0.06, 0.15)
+                let f0 = rng.uniform(singer.2, singer.3)
+                let f1 = numbers.clip_value(f0 * rng.uniform(0.82, 1.22), 1600.0, 4400.0)
+                let fm = (f0 + f1) * 0.5 + rng.uniform(-200.0, 200.0)
+                let ng = base_g * rng.uniform(0.75, 1.0)
+                let pan = singer.0 + rng.uniform(-0.08, 0.08)
+                let dist = singer.1 + rng.uniform(-2.0, 3.0)
+                let exciter = pthump(json_curve([(0.0, f0), (ln * 0.5, fm), (ln, f1)]), 0.0, 8.0, 0.004, 0.0, 0.0, 0.0)
+                let gain_curve = json_curve([(0.0, 0.0), (0.012, 1.0 * ng), (max2(0.02, ln * 0.65), 0.85 * ng), (max2(0.03, ln), 0.0)])
+                layers.push(place_layer(exciter, tn, gain_curve, pan, PlaceLayerExtra { distance: dist, dur: ln + 0.02 }))
+                tn += ln + rng.uniform(0.035, 0.11)
+                if tn > seconds - 0.5 { break }
+            }
+        }
+    }
+    let tb = 11.55
+    layers.push(place_layer(rub(0.55, 420.0, 760.0, RubExtra { slip: 16.0, slip_depth: 0.85, q: 0.25, attack: 0.05 }), tb, json_float(0.16), 0.30, PlaceLayerExtra { distance: 13.0, send: .Some(2.2), dur: 0.8 }))
+    layers.push(place_layer(place_partials([(310.0, 1.0, 0.07), (540.0, 0.7, 0.05), (880.0, 0.5, 0.04)], 0.002, .Some(0.04), true), tb + 0.42, json_float(0.32), 0.32, PlaceLayerExtra { distance: 12.0, send: .Some(2.0), dur: 0.3 }))
+    layers.push(place_layer(noise_full(900.0, 3200.0, 0.025, 0.001, 1, NoiseExtra { tau2: .Some(0.08), mix2: .Some(0.3) }), tb + 0.42, json_float(0.30), 0.34, PlaceLayerExtra { distance: 11.0, send: .Some(2.0), dur: 0.3 }))
+    for k in 0..4u64 {
+        let tt = tb + 0.62 + k.to_f64() * rng.uniform(0.07, 0.16) + rng.uniform(0.0, 0.03)
+        layers.push(place_layer(noise(rng.uniform(2200.0, 3000.0), rng.uniform(4500.0, 6000.0), rng.uniform(0.05, 0.1), 0.012, 1), tt, json_float(0.25 * (0.75f64).pow(k.to_f64())), 0.22 + 0.05 * k.to_f64(), PlaceLayerExtra { distance: 13.0 + k.to_f64(), send: .Some(2.2), dur: 0.5 }))
+    }
+    for t0 in jitter_times(mut rng, seconds - 0.9, 0.85, 0.3, 3.6) {
+        let d = dist_spread(mut rng, 2.5, 28.0)
+        let pan = rng.uniform(-0.85, 0.85)
+        let lvl = near_gain(rng.uniform(0.12, 0.3), d)
+        let lo = rng.uniform(350.0, 560.0)
+        layers.push(place_layer(noise(lo, lo * rng.uniform(1.6, 2.3), rng.uniform(0.07, 0.16), rng.uniform(0.02, 0.05), 1), t0, json_float(lvl * 1.3), pan, PlaceLayerExtra { distance: d, dur: 0.7 }))
+    }
+    for t0 in jitter_times(mut rng, seconds - 1.6, 0.42, 0.7, 5.0) {
+        let d = dist_spread(mut rng, 3.0, 34.0)
+        let pan = rng.uniform(-0.8, 0.8)
+        let lvl = near_gain(rng.uniform(0.16, 0.36), d)
+        let w = rng.uniform(0.25, 0.5)
+        layers.push(place_layer(whoosh(w + rng.uniform(0.1, 0.4), w, rng.uniform(130.0, 240.0), rng.uniform(340.0, 620.0), WhooshExtra { q: .Some(rng.uniform(0.35, 0.6)) }), t0, json_float(lvl), pan, PlaceLayerExtra { distance: d, dur: min2(3.2, 5.5 * w + 0.4) }))
+    }
+    place_patch("forest_day", "nature", layers, seconds, 307, 2.6, 0.26, 1.1, 0.04, 4000.0, false)
+}
+
+fn gen_forest_night() -> PatchFile {
+    let rng = numbers.Rng.from_seed(311)
+    let seconds = 28.0
+    let layers: Vec<Json> = []
+    let low_pans: Vec<f64> = [-0.55, 0.5]
+    for pan in low_pans {
+        layers.push(place_layer(noise(170.0, 950.0, 0.0, 0.4, 1), 0.0, json_curve(wave_gain(mut rng, seconds, 80, 0.011, 0.7)), pan, PlaceLayerExtra { distance: 8.0, send: .Some(1.2) }))
+    }
+    let mid_pans: Vec<f64> = [-0.3, 0.35]
+    for pan in mid_pans {
+        layers.push(place_layer(noise(900.0, 2400.0, 0.0, 0.35, 1), 0.0, json_curve(wave_gain(mut rng, seconds, 80, 0.022, 0.7)), pan, PlaceLayerExtra { distance: 8.0, send: .Some(1.2) }))
+    }
+    let high_pans: Vec<f64> = [-0.65, 0.1, 0.7]
+    for pan in high_pans {
+        layers.push(place_layer(noise(2700.0, 5600.0, 0.0, 0.3, 1), 0.0, json_curve(wave_gain(mut rng, seconds, 80, 0.055, 0.65)), pan, PlaceLayerExtra { distance: 9.0, send: .Some(1.3) }))
+    }
+    let top_pans: Vec<f64> = [-0.5, 0.5]
+    for pan in top_pans {
+        layers.push(place_layer(noise(4600.0, 9200.0, 0.0, 0.3, 1), 0.0, json_curve(wave_gain(mut rng, seconds, 80, 0.40, 0.65)), pan, PlaceLayerExtra { distance: 10.0, send: .Some(1.3) }))
+    }
+    let spots: Vec<(f64, f64, f64)> = [(-0.62, 7.0, 3500.0), (-0.25, 13.0, 3900.0), (0.1, 9.0, 3250.0), (0.42, 16.0, 4150.0), (0.7, 11.0, 3700.0), (-0.45, 20.0, 4400.0)]
+    for spot in spots {
+        for bt in jitter_times(mut rng, seconds - 0.8, 0.34, 0.7, 5.0) {
+            let nch = rng.integers(3, 6).to_u64()
+            let gc = near_gain(rng.uniform(0.21, 0.44), spot.1)
+            let tt = bt
+            for _c in 0..nch {
+                if tt >= seconds - 0.1 { break }
+                let f = spot.2 * rng.uniform(0.94, 1.06)
+                layers.push(place_layer(pthump(json_curve([(0.0, f * 0.96), (0.016, f)]), 0.0, 0.014, 0.0025, 0.0, 0.0, 0.0), tt, json_float(gc * rng.uniform(0.7, 1.0)), spot.0, PlaceLayerExtra { distance: spot.1, send: .Some(0.5 + spot.1 / 12.0), dur: 0.045 }))
+                tt += rng.uniform(0.030, 0.042)
+            }
+        }
+    }
+    for t0 in jitter_times(mut rng, seconds - 0.9, 0.62, 0.4, 4.5) {
+        let d = dist_spread(mut rng, 2.0, 26.0)
+        let pan = rng.uniform(-0.85, 0.85)
+        let lvl = near_gain(rng.uniform(0.07, 0.2), d)
+        layers.push(place_layer(noise(rng.uniform(2600.0, 3400.0), rng.uniform(4300.0, 5800.0), rng.uniform(0.05, 0.11), rng.uniform(0.015, 0.035), 1), t0, json_float(lvl * 2.2), pan, PlaceLayerExtra { distance: d, dur: 0.6 }))
+    }
+    let owl_calls: Vec<(f64, f64, f64, f64)> = [(4.1, -0.42, 19.0, 372.0), (17.7, 0.36, 24.0, 344.0)]
+    let hoots: Vec<(f64, f64)> = [(0.34, 1.0), (0.14, 0.92), (0.42, 0.86)]
+    for call in owl_calls {
+        let t0 = call.0
+        for n in 0..hoots.len() {
+            let hoot = hoots[n]
+            if n == 1u64 && rng.random() < 0.4 {
+                t0 += 0.08
+                continue
+            }
+            let g = 1.0 * (12.0 / (8.0 + call.2)) * (if n != 1u64 { 0.85 } else { 0.6 })
+            let ln = hoot.0
+            let fl = hoot.1
+            let exciter = pthump(json_curve([(0.0, call.3 * fl * 0.96), (ln * 0.3, call.3 * fl), (ln, call.3 * fl * 0.90)]), 0.0, 8.0, 0.012, 0.0, 0.0, 0.0)
+            let gain_curve = json_curve([(0.0, 0.0), (0.06, g), (ln * 0.65, g * 0.85), (ln, 0.0)])
+            layers.push(place_layer(exciter, t0, gain_curve, call.1, PlaceLayerExtra { distance: call.2, send: .Some(0.5 + call.2 / 10.0), dur: ln + 0.03 }))
+            t0 += ln + (if n == 0u64 { 0.16 } else { 0.11 })
+        }
+    }
+    let tw: f64 = 21.4
+    let dw: f64 = 38.0
+    let ln: f64 = 2.5
+    let hz_w: Vec<(f64, f64)> = [(0.0, 349.23), (0.5, 360.0), (0.95, 415.0), (1.25, 440.0), (1.7, 446.0), (2.0, 438.0), (2.3, 392.0), (ln, 370.0)]
+    let gw: Vec<(f64, f64)> = [(0.0, 0.0), (0.25, 0.12), (0.55, 0.6), (0.85, 1.0), (1.5, 0.95), (1.9, 0.72), (2.2, 0.4), (2.42, 0.12), (ln, 0.0)]
+    let wolf_gain: Vec<(f64, f64)> = []
+    for point in gw.clone() {
+        wolf_gain.push((point.0, point.1 * 0.95 * (12.0 / (8.0 + dw))))
+    }
+    layers.push(place_layer(pthump(json_curve(hz_w.clone()), 0.0, 8.0, 0.01, 3.6, 0.12, 0.0), tw, json_curve(wolf_gain), -0.55, PlaceLayerExtra { distance: dw, send: .Some(4.2), dur: ln + 0.03 }))
+    let hz_w2: Vec<(f64, f64)> = []
+    for point in hz_w.clone() {
+        hz_w2.push((point.0, point.1 * 1.07))
+    }
+    let wolf_gain2: Vec<(f64, f64)> = []
+    for point in gw.clone() {
+        wolf_gain2.push((point.0, point.1 * 0.34 * (12.0 / (8.0 + dw))))
+    }
+    layers.push(place_layer(pthump(json_curve(hz_w2), 0.0, 8.0, 0.01, 4.1, 0.1, 0.0), tw + 0.05, json_curve(wolf_gain2), -0.5, PlaceLayerExtra { distance: dw + 2.0, send: .Some(4.4), dur: ln + 0.03 }))
+    place_patch("forest_night", "nature", layers, seconds, 311, 2.6, 0.3, 1.1, 0.04, 4000.0, false)
+}
+
+fn gen_swamp() -> PatchFile {
+    let rng = numbers.Rng.from_seed(347)
+    let seconds = 28.0
+    let layers: Vec<Json> = []
+    let low_pans: Vec<f64> = [-0.55, 0.5]
+    for pan in low_pans {
+        layers.push(place_layer(noise(85.0, 420.0, 0.0, 0.4, 1), 0.0, json_curve(wave_gain(mut rng, seconds, 80, 0.026, 0.7)), pan, PlaceLayerExtra { distance: 8.0, send: .Some(1.2) }))
+    }
+    let mid_pans: Vec<f64> = [-0.3, 0.35]
+    for pan in mid_pans {
+        layers.push(place_layer(noise(350.0, 1400.0, 0.0, 0.35, 1), 0.0, json_curve(wave_gain(mut rng, seconds, 80, 0.008, 0.7)), pan, PlaceLayerExtra { distance: 8.0, send: .Some(1.2) }))
+    }
+    let high_pans: Vec<f64> = [-0.65, 0.1, 0.7]
+    for pan in high_pans {
+        layers.push(place_layer(noise(2500.0, 5500.0, 0.0, 0.3, 1), 0.0, json_curve(wave_gain(mut rng, seconds, 80, 0.075, 0.65)), pan, PlaceLayerExtra { distance: 9.0, send: .Some(1.3) }))
+    }
+    let top_pans: Vec<f64> = [-0.5, 0.5]
+    for pan in top_pans {
+        layers.push(place_layer(noise(4600.0, 9200.0, 0.0, 0.3, 1), 0.0, json_curve(wave_gain(mut rng, seconds, 80, 0.34, 0.65)), pan, PlaceLayerExtra { distance: 10.0, send: .Some(1.3) }))
+    }
+    for t0 in jitter_times(mut rng, seconds - 0.7, 0.70, 0.3, 4.0) {
+        let d = dist_spread(mut rng, 1.5, 26.0)
+        let pan = rng.uniform(-0.85, 0.85)
+        let lvl = near_gain(rng.uniform(0.18, 0.42), d)
+        let hz = rng.uniform(140.0, 300.0)
+        let am = rng.uniform(6.0, 10.0)
+        let tau = rng.uniform(0.14, 0.28)
+        layers.push(place_layer(pthump(json_float(hz), rng.uniform(0.05, 0.25), tau, 0.01, am, 0.9, 0.04), t0, json_float(lvl), pan, PlaceLayerExtra { distance: d, dur: tau * 2.4 + 0.05 }))
+        layers.push(place_layer(noise_full(hz * 1.2, hz * 3.0, tau * 0.7, 0.015, 1, NoiseExtra { gate_hz: .Some(am), gate: .Some(0.9) }), t0, json_float(lvl * 0.28), pan, PlaceLayerExtra { distance: d, dur: tau * 2.4 + 0.05 }))
+    }
+    for t0 in jitter_times(mut rng, seconds - 0.6, 0.85, 0.25, 3.8) {
+        let d = dist_spread(mut rng, 1.5, 24.0)
+        let pan = rng.uniform(-0.85, 0.85)
+        let lvl = near_gain(rng.uniform(0.10, 0.24), d)
+        let hz = rng.uniform(380.0, 720.0)
+        let am = rng.uniform(7.0, 11.0)
+        let tau = rng.uniform(0.08, 0.18)
+        layers.push(place_layer(pthump(json_float(hz), rng.uniform(0.05, 0.2), tau, 0.006, am, 0.9, 0.04), t0, json_float(lvl), pan, PlaceLayerExtra { distance: d, dur: tau * 2.4 + 0.05 }))
+        layers.push(place_layer(noise_full(hz * 1.2, hz * 2.6, tau * 0.7, 0.01, 1, NoiseExtra { gate_hz: .Some(am), gate: .Some(0.9) }), t0, json_float(lvl * 0.24), pan, PlaceLayerExtra { distance: d, dur: tau * 2.4 + 0.05 }))
+    }
+    for t0 in jitter_times(mut rng, seconds - 0.5, 1.85, 0.15, 2.8) {
+        let d = dist_spread(mut rng, 1.0, 24.0)
+        let pan = rng.uniform(-0.9, 0.9)
+        let lvl = near_gain(rng.uniform(0.35, 0.8), d)
+        let size = rng.uniform(0.0015, 0.0034)
+        layers.push(place_layer(place_bubbles(size, rng.uniform(55.0, 95.0), rng.uniform(0.014, 0.028), rng.uniform(0.25, 0.6), rng.uniform(0.15, 0.3)), t0, json_float(lvl), pan, PlaceLayerExtra { distance: d, dur: 0.22 }))
+    }
+    for t0 in jitter_times(mut rng, seconds - 1.0, 0.9, 0.3, 3.6) {
+        let d = dist_spread(mut rng, 1.5, 16.0)
+        let pan = rng.uniform(-0.9, 0.9)
+        let lvl = near_gain(rng.uniform(0.25, 0.55), d)
+        let w = rng.uniform(0.12, 0.24)
+        layers.push(place_layer(whoosh(w * 1.7, w, rng.uniform(2400.0, 2900.0), rng.uniform(3400.0, 4100.0), WhooshExtra { q: .Some(rng.uniform(0.15, 0.3)), am_hz: .Some(rng.uniform(36.0, 58.0)), am_depth: .Some(0.5) }), t0, json_float(lvl), pan, PlaceLayerExtra { distance: d, dur: 6.0 * w + 0.25 }))
+    }
+    place_patch("swamp", "nature", layers, seconds, 347, 2.6, 0.24, 1.0, 0.05, 4000.0, false)
+}
+
+fn gen_city_day() -> PatchFile {
+    let rng = numbers.Rng.from_seed(211)
+    let seconds = 28.0
+    let layers: Vec<Json> = []
+    let low_pans: Vec<f64> = [-0.55, 0.5]
+    for pan in low_pans {
+        layers.push(place_layer(noise(170.0, 800.0, 0.0, 0.4, 1), 0.0, json_curve(wave_gain(mut rng, seconds, 80, 0.010, 0.7)), pan, PlaceLayerExtra { distance: 8.0, send: .Some(1.2) }))
+    }
+    let mid_pans: Vec<f64> = [-0.3, 0.35]
+    for pan in mid_pans {
+        layers.push(place_layer(noise(700.0, 2200.0, 0.0, 0.35, 1), 0.0, json_curve(wave_gain(mut rng, seconds, 80, 0.007, 0.7)), pan, PlaceLayerExtra { distance: 8.0, send: .Some(1.2) }))
+    }
+    let high_pans: Vec<f64> = [-0.65, 0.1, 0.7]
+    for pan in high_pans {
+        layers.push(place_layer(noise(2500.0, 5500.0, 0.0, 0.3, 1), 0.0, json_curve(wave_gain(mut rng, seconds, 80, 0.042, 0.65)), pan, PlaceLayerExtra { distance: 9.0, send: .Some(1.3) }))
+    }
+    let top_pans: Vec<f64> = [-0.5, 0.5]
+    for pan in top_pans {
+        layers.push(place_layer(noise(4600.0, 9200.0, 0.0, 0.3, 1), 0.0, json_curve(wave_gain(mut rng, seconds, 80, 0.22, 0.65)), pan, PlaceLayerExtra { distance: 10.0, send: .Some(1.3) }))
+    }
+    for bt in jitter_times(mut rng, seconds - 2.0, 0.20, 1.6, 6.0) {
+        let d = dist_spread(mut rng, 5.0, 20.0)
+        let pan = rng.uniform(0.15, 0.55)
+        let tt = bt
+        let nst = rng.integers(4, 8).to_u64()
+        let base = near_gain(rng.uniform(0.20, 0.40), d)
+        for k in 0..nst {
+            if tt > seconds - 0.6 { break }
+            let f0 = rng.uniform(560.0, 720.0)
+            let ps: Vec<(f64, f64, f64)> = [(f0, 1.0, 0.15), (f0 * 1.58, 0.62, 0.10), (f0 * 2.42, 0.48, 0.07), (f0 * 3.65, 0.30, 0.045)]
+            let g = base * rng.uniform(0.7, 1.0) * (if k % 2u64 == 1u64 { 1.0 } else { 0.85 })
+            layers.push(place_layer(place_partials(ps, 0.001, .Some(0.015), true), tt, json_float(g), pan, PlaceLayerExtra { distance: d, dur: 0.6 }))
+            layers.push(place_layer(noise(f0 * 2.2, f0 * 5.5, 0.012, 0.0004, 1), tt, json_float(g * 0.42), pan, PlaceLayerExtra { distance: d, dur: 0.08 }))
+            tt += rng.uniform(0.21, 0.34)
+        }
+    }
+    for t0 in jitter_times(mut rng, seconds - 1.2, 0.58, 0.4, 3.8) {
+        let d = dist_spread(mut rng, 5.0, 26.0)
+        let pan = rng.uniform(-0.85, 0.85)
+        let lvl = near_gain(rng.uniform(0.15, 0.32), d)
+        let dur_v = rng.uniform(0.45, 0.9)
+        let p0 = rng.uniform(135.0, 230.0)
+        let p1 = p0 * rng.uniform(0.85, 1.4)
+        let pr = json_curve([(0.0, 0.0), (0.06, 0.5), (dur_v * 0.5, 0.66), (dur_v * 0.85, 0.5), (dur_v, 0.0)])
+        let pit = json_curve([(0.0, p0), (dur_v * 0.4, (p0 + p1) * 0.5), (dur_v * 0.8, p1), (dur_v, p0 * 0.92)])
+        let th = throat(pr, pit, json_float(rng.uniform(0.15, 0.35)))
+        let tb = tube_body(rng.uniform(0.15, 0.2), rng.uniform(0.4, 0.62), rng.uniform(0.4, 0.6), 0.5, rng.uniform(0.2, 0.35), 0.85, 0.82, .Some(0.0), .Some(3.2))
+        layers.push(place_layer(th, t0, json_float(lvl), pan, PlaceLayerExtra { distance: d, body: .Some(tb), dur: dur_v + 0.15 }))
+    }
+    for gt in jitter_times(mut rng, seconds - 2.0, 0.36, 0.9, 5.0) {
+        let d = dist_spread(mut rng, 5.0, 16.0)
+        let dirn = if rng.choice_index(2) == 0u64 { -1.0 } else { 1.0 }
+        let pan0 = -0.65 * dirn
+        let nh = rng.integers(5, 10).to_u64()
+        let tt = gt
+        for k in 0..nh {
+            if tt > seconds - 0.5 { break }
+            let pan = pan0 + dirn * 1.25 * (k.to_f64() / max2(1.0, (nh - 1u64).to_f64())) + rng.uniform(-0.05, 0.05)
+            let lvl = near_gain(rng.uniform(0.14, 0.28), d)
+            let hz = rng.uniform(185.0, 270.0)
+            layers.push(place_layer(pthump_num(hz, rng.uniform(0.4, 0.8), rng.uniform(0.026, 0.042), 0.0015), tt, json_float(lvl * 0.72), pan, PlaceLayerExtra { distance: d, dur: 0.3 }))
+            layers.push(place_layer(noise(hz * 2.8, hz * 6.0, rng.uniform(0.006, 0.013), 0.0005, 1), tt, json_float(lvl * 0.62), pan, PlaceLayerExtra { distance: d, dur: 0.08 }))
+            tt += rng.uniform(0.125, 0.165)
+        }
+    }
+    for ct in jitter_times(mut rng, seconds - 2.5, 0.145, 2.6, 7.5) {
+        let d = dist_spread(mut rng, 8.0, 20.0)
+        let pan0 = rng.uniform(-0.7, 0.4)
+        let w = rng.uniform(0.28, 0.45)
+        layers.push(place_layer(whoosh(w + 0.25, w, rng.uniform(240.0, 330.0), rng.uniform(520.0, 760.0), WhooshExtra { q: .Some(rng.uniform(0.4, 0.6)) }), ct, json_float(0.16 * (12.0 / (8.0 + d))), pan0, PlaceLayerExtra { distance: d, dur: min2(3.4, 5.8 * w + 0.5) }))
+        layers.push(place_layer(noise(55.0, 230.0, w * 1.3, 0.12, 1), ct + 0.1, json_float(0.11 * (12.0 / (8.0 + d))), pan0 + 0.15, PlaceLayerExtra { distance: d, send: .Some(0.0), dur: min2(3.2, 5.8 * w + 0.5) }))
+        for _k in 0..4u64 {
+            let tq = ct + rng.uniform(0.15, 0.85)
+            let fq = rng.uniform(420.0, 680.0)
+            let gq = 0.06 * (12.0 / (8.0 + d)) * rng.uniform(0.7, 1.0)
+            layers.push(place_layer(rub(rng.uniform(0.18, 0.34), fq, fq * rng.uniform(1.25, 1.7), RubExtra { slip: rng.uniform(22.0, 38.0), slip_depth: 0.8, q: 0.22, attack: 0.03 }), tq, json_float(gq * 2.2), pan0 + 0.2, PlaceLayerExtra { distance: d, dur: 0.6 }))
+        }
+    }
+    let bells: Vec<(f64, f64, f64)> = [(7.8, 0.38, 30.0), (19.7, 0.3, 32.0)]
+    for bell in bells {
+        let ps: Vec<(f64, f64, f64)> = [(293.66, 1.0, 1.7), (587.33, 0.58, 1.25), (881.0, 0.38, 0.85), (1174.7, 0.28, 0.62), (1468.3, 0.2, 0.48), (1760.0, 0.12, 0.38)]
+        layers.push(place_layer(place_partials(ps, 0.004, .Some(0.008), true), bell.0, json_float(0.95 * (12.0 / (8.0 + bell.2))), bell.1, PlaceLayerExtra { distance: bell.2, send: .Some(2.6), dur: 4.2 }))
+    }
+    place_patch("city_day", "city", layers, seconds, 211, 2.6, 0.3, 1.0, 0.06, 4000.0, false)
+}
+
+fn gen_city_night() -> PatchFile {
+    let rng = numbers.Rng.from_seed(223)
+    let seconds = 28.0
+    let layers: Vec<Json> = []
+    let low_pans: Vec<f64> = [-0.55, 0.5]
+    for pan in low_pans {
+        layers.push(place_layer(noise(65.0, 430.0, 0.0, 0.4, 1), 0.0, json_curve(wave_gain(mut rng, seconds, 90, 0.030, 0.7)), pan, PlaceLayerExtra { distance: 8.0, send: .Some(1.3) }))
+    }
+    let mid_pans: Vec<f64> = [-0.3, 0.35]
+    for pan in mid_pans {
+        layers.push(place_layer(noise(340.0, 1200.0, 0.0, 0.35, 1), 0.0, json_curve(wave_gain(mut rng, seconds, 80, 0.008, 0.7)), pan, PlaceLayerExtra { distance: 8.0, send: .Some(1.3) }))
+    }
+    let high_pans: Vec<f64> = [-0.65, 0.1, 0.7]
+    for pan in high_pans {
+        layers.push(place_layer(noise(2500.0, 5500.0, 0.0, 0.3, 1), 0.0, json_curve(wave_gain(mut rng, seconds, 80, 0.035, 0.65)), pan, PlaceLayerExtra { distance: 9.0, send: .Some(1.3) }))
+    }
+    let top_pans: Vec<f64> = [-0.5, 0.5]
+    for pan in top_pans {
+        layers.push(place_layer(noise(4600.0, 9200.0, 0.0, 0.3, 1), 0.0, json_curve(wave_gain(mut rng, seconds, 80, 0.20, 0.65)), pan, PlaceLayerExtra { distance: 10.0, send: .Some(1.3) }))
+    }
+    for t0 in jitter_times(mut rng, seconds - 2.0, 0.44, 0.7, 5.5) {
+        let d = dist_spread(mut rng, 3.0, 32.0)
+        let pan = rng.uniform(-0.85, 0.85)
+        let lvl = near_gain(rng.uniform(0.20, 0.44), d)
+        let w = rng.uniform(0.3, 0.62)
+        layers.push(place_layer(whoosh(w + rng.uniform(0.12, 0.4), w, rng.uniform(70.0, 130.0), rng.uniform(230.0, 400.0), WhooshExtra { q: .Some(rng.uniform(0.4, 0.62)) }), t0, json_float(lvl), pan, PlaceLayerExtra { distance: d, dur: min2(4.0, 5.6 * w + 0.4) }))
+    }
+    for t0 in jitter_times(mut rng, seconds - 0.8, 0.48, 0.5, 5.0) {
+        let d = dist_spread(mut rng, 2.0, 24.0)
+        let pan = rng.uniform(-0.85, 0.85)
+        let lvl = near_gain(rng.uniform(0.26, 0.55), d)
+        let w = rng.uniform(0.055, 0.10)
+        layers.push(place_layer(whoosh(w * 1.6, w, rng.uniform(80.0, 140.0), rng.uniform(240.0, 420.0), WhooshExtra { q: .Some(rng.uniform(0.3, 0.5)) }), t0, json_float(lvl), pan, PlaceLayerExtra { distance: d, dur: 6.0 * w + 0.16 }))
+    }
+    let walkers: Vec<(f64, f64, f64, f64, u64)> = [(2.0, -0.6, 1.0, 7.0, 8), (8.2, 0.65, -1.0, 9.0, 6), (12.9, -0.5, 1.0, 11.0, 8), (21.0, 0.6, -1.0, 6.0, 7)]
+    for walker in walkers {
+        let tt = walker.0
+        for k in 0..walker.4 {
+            if tt > seconds - 0.5 { break }
+            let pan = walker.1 + walker.2 * 0.16 * k.to_f64() + rng.uniform(-0.04, 0.04)
+            let lvl = rng.uniform(0.20, 0.34) * (12.0 / (8.0 + walker.3)) * rng.uniform(0.85, 1.0)
+            let hz = rng.uniform(150.0, 220.0)
+            layers.push(place_layer(pthump_num(hz, rng.uniform(0.4, 0.7), rng.uniform(0.028, 0.045), 0.002), tt, json_float(lvl * 0.9), pan, PlaceLayerExtra { distance: walker.3, dur: 0.3 }))
+            layers.push(place_layer(noise(hz * 2.3, hz * 6.0, rng.uniform(0.009, 0.02), 0.0006, 1), tt, json_float(lvl * 0.72), pan, PlaceLayerExtra { distance: walker.3, dur: 0.1 }))
+            tt += rng.uniform(0.46, 0.63)
+        }
+    }
+    let dogs: Vec<(f64, f64, f64, u64)> = [(5.2, -0.42, 19.0, 3), (17.5, 0.38, 23.0, 2)]
+    for dog in dogs {
+        let tt = dog.0
+        for _k in 0..dog.3 {
+            let ln = rng.uniform(0.15, 0.22)
+            let p0 = rng.uniform(380.0, 470.0)
+            let g = rng.uniform(0.75, 1.0) * (12.0 / (8.0 + dog.2))
+            let pr = json_curve([(0.0, 0.0), (0.015, 0.85), (ln * 0.4, 1.0), (ln * 0.8, 0.5), (ln, 0.0)])
+            let pit = json_curve([(0.0, p0 * 1.1), (ln * 0.3, p0), (ln, p0 * 0.74)])
+            let th = throat(pr, pit, json_float(rng.uniform(0.45, 0.65)))
+            let tb = tube_body(rng.uniform(0.10, 0.135), rng.uniform(0.35, 0.55), rng.uniform(0.45, 0.65), 0.45, rng.uniform(0.25, 0.4), 0.85, 0.82, .Some(0.0), .Some(3.2))
+            layers.push(place_layer(th, tt, json_float(g), dog.1, PlaceLayerExtra { distance: dog.2, body: .Some(tb), laws: .Some(dirt_laws(0.15)), dur: ln + 0.12 }))
+            layers.push(place_layer(noise(rng.uniform(500.0, 750.0), rng.uniform(1500.0, 2400.0), rng.uniform(0.025, 0.045), 0.003, 1), tt + 0.008, json_float(g * 0.45), dog.1, PlaceLayerExtra { distance: dog.2, dur: 0.15 }))
+            tt += ln + rng.uniform(0.22, 0.34)
+        }
+    }
+    let td = 10.55
+    let dd = 7.0
+    layers.push(place_layer(pthump_num(94.0, 0.5, 0.12, 0.003), td, json_float(0.32 * (12.0 / (8.0 + dd))), -0.35, PlaceLayerExtra { distance: dd, dur: 0.6 }))
+    layers.push(place_layer(place_partials([(185.0, 1.0, 0.16), (332.0, 0.7, 0.11), (540.0, 0.5, 0.075), (890.0, 0.3, 0.05)], 0.002, .Some(0.025), true), td, json_float(0.36 * (12.0 / (8.0 + dd))), -0.35, PlaceLayerExtra { distance: dd, dur: 0.6 }))
+    layers.push(place_layer(rub(0.55, 260.0, 520.0, RubExtra { slip: 9.0, slip_depth: 0.85, q: 0.3, attack: 0.08 }), td + 0.12, json_float(0.22 * (12.0 / (8.0 + dd))), -0.32, PlaceLayerExtra { distance: dd, dur: 0.8 }))
+    layers.push(place_layer(pthump_num(210.0, 0.4, 0.05, 0.0015), td + 0.78, json_float(0.20 * (12.0 / (8.0 + dd))), -0.3, PlaceLayerExtra { distance: dd, dur: 0.3 }))
+    layers.push(place_layer(place_partials([(1880.0, 1.0, 0.035), (2760.0, 0.6, 0.025)], 0.0006, .Some(0.01), true), td + 0.80, json_float(0.10 * (12.0 / (8.0 + dd))), -0.3, PlaceLayerExtra { distance: dd, dur: 0.2 }))
+    let tg = 23.2
+    let dg = 15.0
+    layers.push(place_layer(rub(0.95, 300.0, 640.0, RubExtra { slip: 11.0, slip_depth: 0.88, q: 0.26, attack: 0.1 }), tg, json_float(0.30 * (12.0 / (8.0 + dg))), 0.4, PlaceLayerExtra { distance: dg, dur: 1.5 }))
+    layers.push(place_layer(rub(0.45, 520.0, 360.0, RubExtra { slip: 14.0, slip_depth: 0.8, q: 0.3, attack: 0.06 }), tg + 1.15, json_float(0.20 * (12.0 / (8.0 + dg))), 0.38, PlaceLayerExtra { distance: dg, dur: 0.8 }))
+    layers.push(place_layer(pthump_num(86.0, 0.4, 0.42, 0.02), tg + 0.25, json_float(0.26 * (12.0 / (8.0 + dg))), 0.42, PlaceLayerExtra { distance: dg, dur: 1.4 }))
+    layers.push(place_layer(place_partials([(142.0, 0.8, 0.35), (236.0, 1.0, 0.28), (390.0, 0.55, 0.2)], 0.01, .Some(0.03), true), tg + 1.62, json_float(0.24 * (12.0 / (8.0 + dg))), 0.42, PlaceLayerExtra { distance: dg, dur: 1.1 }))
+    place_patch("city_night", "city", layers, seconds, 223, 2.4, 0.34, 1.2, 0.05, 4000.0, false)
+}
+
+fn gen_horde() -> PatchFile {
+    let rng = numbers.Rng.from_seed(137)
+    let seconds = 28.0
+    let layers: Vec<Json> = []
+    let rum_pans: Vec<f64> = [-0.5, 0.5]
+    for pan in rum_pans {
+        layers.push(place_layer(noise(32.0, 150.0, 0.0, 0.5, 1), 0.0, json_curve(wave_gain(mut rng, seconds, 70, 0.042, 0.55)), pan, PlaceLayerExtra { distance: 10.0, send: .Some(1.3) }))
+    }
+    let low_pans: Vec<f64> = [-0.35, 0.4]
+    for pan in low_pans {
+        layers.push(place_layer(noise(95.0, 420.0, 0.0, 0.4, 1), 0.0, json_curve(wave_gain(mut rng, seconds, 80, 0.012, 0.6)), pan, PlaceLayerExtra { distance: 9.0, send: .Some(1.3) }))
+    }
+    let mid_pans: Vec<f64> = [-0.6, 0.6]
+    for pan in mid_pans {
+        layers.push(place_layer(noise(350.0, 1000.0, 0.0, 0.35, 1), 0.0, json_curve(wave_gain(mut rng, seconds, 80, 0.014, 0.6)), pan, PlaceLayerExtra { distance: 9.0, send: .Some(1.3) }))
+    }
+    let high_pans: Vec<f64> = [-0.4, 0.45]
+    for pan in high_pans {
+        layers.push(place_layer(noise(2500.0, 5500.0, 0.0, 0.3, 1), 0.0, json_curve(wave_gain(mut rng, seconds, 80, 0.018, 0.6)), pan, PlaceLayerExtra { distance: 10.0, send: .Some(1.3) }))
+    }
+    layers.push(place_layer(noise(4600.0, 9200.0, 0.0, 0.3, 1), 0.0, json_curve(wave_gain(mut rng, seconds, 80, 0.075, 0.6)), 0.0, PlaceLayerExtra { distance: 11.0, send: .Some(1.3) }))
+    let waves: Vec<(f64, f64, f64)> = [(3.1, 1.85, 1.0), (9.7, 1.55, 0.82), (16.3, 2.05, 1.08), (23.0, 1.7, 0.92)]
+    for wave in waves {
+        let c = wave.0
+        let w = wave.1
+        let amp = wave.2
+        let tt = c - 2.6
+        while tt < c + 2.6 {
+            let e = horde_env(tt, c, w) * amp
+            if e > 0.10 {
+                let d = dist_spread(mut rng, 4.0, 28.0)
+                let pan = rng.uniform(-0.85, 0.85)
+                let lvl = rng.uniform(0.28, 0.5) * e * (12.0 / (8.0 + d))
+                let hz = rng.uniform(86.0, 188.0)
+                layers.push(place_layer(pthump_num(hz, rng.uniform(0.4, 0.9), rng.uniform(0.04, 0.075), 0.0025), tt, json_float(lvl * 0.84), pan, PlaceLayerExtra { distance: d, dur: 0.4 }))
+                layers.push(place_layer(noise(hz * 2.2, hz * 4.4, rng.uniform(0.02, 0.04), 0.0015, 1), tt, json_float(lvl * 0.95), pan, PlaceLayerExtra { distance: d, dur: 0.2 }))
+            }
+            let gap = 0.095 + 0.22 * rng.random().pow(1.7) + (if rng.random() < 0.35 { 0.0 } else { 0.05 })
+            tt += gap
+        }
+        let sorted = numbers.sorted_values(rng.uniform_n(0.0, 3.4, 6))
+        let jitter = rng.uniform_n(-0.1, 0.1, 6)
+        let gtimes: Vec<f64> = []
+        for i in 0..6u64 {
+            gtimes.push(c - 1.7 + sorted[i] + jitter[i])
+        }
+        for gt in gtimes {
+            let e = horde_env(gt + 0.35, c, w) * amp
+            if e < 0.12 { continue }
+            let d = dist_spread(mut rng, 8.0, 30.0)
+            let pan = rng.uniform(-0.8, 0.8)
+            let ln = rng.uniform(0.85, 1.6)
+            let p0 = rng.uniform(68.0, 150.0)
+            let g = rng.uniform(0.24, 0.40) * e * (12.0 / (8.0 + d))
+            let pr = json_curve([(0.0, 0.0), (0.12, 0.55), (ln * 0.45, 0.86), (ln * 0.8, 0.62), (ln, 0.0)])
+            let pit = json_curve([(0.0, p0 * 0.92), (ln * 0.4, p0 * 1.06), (ln * 0.75, p0), (ln, p0 * 0.84)])
+            let th = throat(pr, pit, json_float(rng.uniform(0.68, 0.95)))
+            let tb = tube_body(rng.uniform(0.32, 0.52), rng.uniform(0.36, 0.58), rng.uniform(0.45, 0.62), 0.5, rng.uniform(0.2, 0.38), rng.uniform(0.68, 0.9), rng.uniform(0.6, 0.82), .Some(0.0), .Some(3.2))
+            layers.push(place_layer(th, gt, json_float(g), pan, PlaceLayerExtra { distance: d, body: .Some(tb), laws: .Some(dirt_laws(0.14)), dur: ln + 0.2 }))
+        }
+    }
+    place_patch("horde", "creatures", layers, seconds, 137, 2.2, 0.36, 1.2, 0.08, 4000.0, true)
+}
+
+fn horde_env(t: f64, c: f64, w: f64) -> f64 {
+    let u = (t - c) / w
+    (-0.5 * u * u).exp()
+}
+
+/// The eleven place beds, in the Python generator's order.
+pub fn places_patches() -> Vec<PatchFile> {
+    [gen_fire(), gen_rain(), gen_river(), gen_wind_hill(), gen_storm(), gen_forest_day(), gen_forest_night(), gen_swamp(), gen_city_day(), gen_city_night(), gen_horde()]
+}

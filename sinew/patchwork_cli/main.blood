@@ -1,0 +1,361 @@
+/// patchwork: write the Foundry's patches, in Blood.
+///
+///   patchwork new-sounds --out FOLDER
+///   patchwork fight --out FOLDER [--in FOLDER]
+///   patchwork calm --out FOLDER
+///   ... one command per Python generator in progress/foundry/tools; --out is the only
+///   folder written to (update-pack writes the pack file named by --pack).
+namespace patchwork_cli
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc } {
+        run()
+    }
+}
+
+priv fn usage() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("usage: patchwork COMMAND --out FOLDER [--in FOLDER] [--pack FILE] [--table NAME]")
+    std.sys.Stdio.eprintln("commands: new-sounds fight gore wolf wolf-variants siege-sounds siege-variants")
+    std.sys.Stdio.eprintln("          hit-variants squelch-flesh calm last5 places rebalance-places anchor-places update-pack")
+}
+
+priv fn opt_value(args: Vec<str>, flag: str) -> Option<str> {
+    for i in 0..args.len() {
+        if args[i] == flag && i + 1u64 < args.len() {
+            return .Some(args[i + 1u64].clone())
+        }
+    }
+    .None
+}
+
+priv fn say(text: str) needs { std.sys.Stdio } {
+    let line = text.clone()
+    line.push("\n")
+    std.sys.Stdio.write_out(line) catch { _ => () }
+}
+
+/// Writes the patch files into `dir` (creating it), compact or one-space indented like the Python writers.
+priv fn write_patches(dir: str, files: Vec<patchwork.PatchFile>, indented: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    std.sys.Fs.make_dir_all(dir.clone()) catch {
+        _ => {
+            std.sys.Stdio.eprintln("patchwork: cannot create ${dir}")
+            return 1
+        }
+    }
+    let code: u8 = 0
+    for file in files {
+        let text = if indented { patchwork.dumps_indent1(file.value.clone()) } else { patchwork.dumps(file.value.clone()) }
+        let with_newline = "${text}\n".clone()
+        let path = std.path.join(dir.clone(), "${file.name}.json".clone())
+        std.sys.Fs.write(path.clone(), std.bytes.of_str(with_newline)) catch {
+            _ => {
+                std.sys.Stdio.eprintln("patchwork: cannot write ${path}")
+                code = 1
+            }
+        }
+        if code == 0 { say("wrote ${path}") }
+    }
+    code
+}
+
+priv fn file_exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path.clone()) catch { _ => false }
+}
+
+priv fn remove_file(path: str) needs { std.os.Libc } {
+    std.os.unlink_quiet(path.clone())
+}
+
+/// Reads and parses a JSON patch file, or nothing when it cannot be read.
+priv fn read_json(path: str) -> Option<patchwork.Json> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path.clone()) catch { _ => return .None }
+    let parsed = try patchwork.json_parse(bytes)
+    match parsed {
+        .Ok(v) => .Some(v),
+        .Err(_) => .None,
+    }
+}
+
+priv fn run() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.os.Libc } {
+    let args = std.os.args()
+    if args.len() == 0 {
+        usage()
+        return 2
+    }
+    let cmd = args[0].clone()
+    let out_dir = opt_value(args.clone(), "--out")
+    let in_dir = opt_value(args.clone(), "--in")
+    // The input folder defaults to the output folder: generators that read canonical
+    // patches (variants, squelch, anchor) then work on what earlier commands wrote there.
+    let inputs = match in_dir {
+        .Some(dir) => dir,
+        .None => match out_dir.clone() {
+            .Some(dir) => dir,
+            .None => "".clone(),
+        },
+    }
+    if cmd == "new-sounds" || cmd == "wolf" || cmd == "wolf-variants" || cmd == "siege-sounds" || cmd == "gore" || cmd == "calm" || cmd == "last5" || cmd == "places" || cmd == "rebalance-places" {
+        let dir = match out_dir.clone() { .Some(d) => d, .None => "" }
+        if dir == "" {
+            usage()
+            return 2
+        }
+        if cmd == "new-sounds" { return write_patches(dir, patchwork.new_sounds_patches(), false) }
+        if cmd == "siege-sounds" { return write_patches(dir, patchwork.siege_sounds_patches(), false) }
+        if cmd == "gore" { return write_patches(dir, patchwork.gore_patches(), false) }
+        if cmd == "calm" { return write_patches(dir, patchwork.calm_patches(), false) }
+        if cmd == "last5" { return write_patches(dir, patchwork.last5_patches(), false) }
+        if cmd == "places" { return write_patches(dir, patchwork.places_patches(), false) }
+        if cmd == "rebalance-places" { return write_patches(dir, patchwork.rebalance_places_patches(), false) }
+        if cmd == "wolf" { return write_patches(dir, patchwork.wolf_patches(), true) }
+        return write_patches(dir, patchwork.wolf_variant_patches(), true)
+    }
+    if cmd == "hit-variants" {
+        let dir = match out_dir.clone() { .Some(d) => d, .None => "" }
+        if dir == "" {
+            usage()
+            return 2
+        }
+        let files: Vec<patchwork.PatchFile> = []
+        let code: u8 = 0
+        for name in patchwork.hit_variant_names() {
+            let path = std.path.join(inputs.clone(), "${name}.json".clone())
+            let canonical = match read_json(path.clone()) {
+                .Some(v) => v,
+                .None => {
+                    std.sys.Stdio.eprintln("patchwork: cannot read ${path}")
+                    code = 1
+                    continue
+                }
+            }
+            for variant in patchwork.hit_variant_patches(name.clone(), canonical.clone()) {
+                files.push(variant.clone())
+            }
+        }
+        let written = write_patches(dir, files, false)
+        if code != 0u8 { return code }
+        return written
+    }
+    if cmd == "squelch-flesh" {
+        let dir = match out_dir.clone() { .Some(d) => d, .None => "" }
+        if dir == "" {
+            usage()
+            return 2
+        }
+        let files: Vec<patchwork.PatchFile> = []
+        let code: u8 = 0
+        let sword_path = std.path.join(inputs.clone(), "sword_flesh_heavy.json".clone())
+        match read_json(sword_path.clone()) {
+            .Some(v) => files.push(patchwork.patch_file("sword_flesh_heavy", patchwork.squelch_flesh_patch(v, patchwork.sword_flesh_cfg()))),
+            .None => {
+                std.sys.Stdio.eprintln("patchwork: cannot read ${sword_path}")
+                code = 1
+            }
+        }
+        let gains = patchwork.arrow_variant_gains()
+        let mut_index: Vec<u64> = [0, 1, 2, 3, 4, 5, 6, 7, 8]
+        for slot in mut_index {
+            let file_name = if slot == 0u64 { "arrow_flesh".clone() } else { "arrow_flesh_v${slot}".clone() }
+            let path = std.path.join(inputs.clone(), "${file_name}.json".clone())
+            let cfg = patchwork.arrow_flesh_cfg()
+            if slot >= 1u64 { cfg.gain = cfg.gain * gains[slot - 1u64] }
+            match read_json(path.clone()) {
+                .Some(v) => files.push(patchwork.patch_file(file_name.clone(), patchwork.squelch_flesh_patch(v, cfg))),
+                .None => {
+                    std.sys.Stdio.eprintln("patchwork: cannot read ${path}")
+                    code = 1
+                }
+            }
+        }
+        let written = write_patches(dir, files, false)
+        if code != 0u8 { return code }
+        return written
+    }
+    if cmd == "siege-variants" {
+        let dir = match out_dir.clone() { .Some(d) => d, .None => "" }
+        if dir == "" {
+            usage()
+            return 2
+        }
+        let files: Vec<patchwork.PatchFile> = []
+        let code: u8 = 0
+        for name in patchwork.siege_variant_names() {
+            let path = std.path.join(inputs.clone(), "${name}.json".clone())
+            let canonical = match read_json(path.clone()) {
+                .Some(v) => v,
+                .None => {
+                    std.sys.Stdio.eprintln("patchwork: cannot read ${path}")
+                    code = 1
+                    continue
+                }
+            }
+            for variant in patchwork.siege_variant_patches(name.clone(), canonical.clone()) {
+                files.push(variant.clone())
+            }
+        }
+        let written = write_patches(dir, files, false)
+        if code != 0u8 { return code }
+        return written
+    }
+    if cmd == "update-pack" {
+        let table_opt = opt_value(args.clone(), "--table")
+        let tables: Vec<str> = []
+        match table_opt.clone() {
+            .Some(t) => {
+                if t == "all" {
+                    for name in patchwork.update_pack_tables() { tables.push(name.clone()) }
+                } else if t == "base" || t == "calm" || t == "found" || t == "last5" || t == "turn" {
+                    tables.push(t.clone())
+                } else {
+                    usage()
+                    return 2
+                }
+            }
+            .None => {
+                for name in patchwork.update_pack_tables() { tables.push(name.clone()) }
+            }
+        }
+        let pack_opt = opt_value(args.clone(), "--pack")
+        let pack_path = match pack_opt.clone() {
+            .Some(p) => p,
+            .None => match out_dir.clone() {
+                .Some(d) => std.path.join(d, "pack.json".clone()),
+                .None => "pack.json".clone(),
+            },
+        }
+        let pack_dir = std.path.parent(pack_path.clone()) catch { _ => "".clone() }
+        let in_given = opt_value(args.clone(), "--in")
+        let patches_dir = match in_given {
+            .Some(_) => inputs.clone(),
+            .None => {
+                let beside = std.path.join(pack_dir.clone(), "patches".clone())
+                if pack_dir != "" && file_exists(beside.clone()) {
+                    beside
+                } else {
+                    match out_dir.clone() {
+                        .Some(d) => d,
+                        .None => pack_dir.clone(),
+                    }
+                }
+            }
+        }
+        let pack = match read_json(pack_path.clone()) {
+            .Some(v) => v,
+            .None => {
+                std.sys.Stdio.eprintln("patchwork: cannot read ${pack_path}")
+                return 1
+            }
+        }
+        // Seeds are gathered before the found table removes any patch files, as the Python
+        // tables read them (last5 and turn) before update_pack_found runs.
+        let seeds: Map<str, i64> = Map.new()
+        for table in tables.clone() {
+            for file in patchwork.update_pack_seed_files(table.clone()) {
+                if seeds.lookup(file.clone()) is .Some(_) { continue }
+                let path = std.path.join(patches_dir.clone(), file.clone())
+                let seed_value = match read_json(path.clone()) {
+                    .Some(v) => patchwork.json_get(v, "seed"),
+                    .None => patchwork.json_null(),
+                }
+                if seed_value.kind == 0u8 {
+                    std.sys.Stdio.eprintln("patchwork: cannot read a seed from ${path}")
+                    return 1
+                }
+                seeds.insert(move file.clone(), patchwork.json_as_int(seed_value.clone()))
+            }
+        }
+        let updated = pack.clone()
+        for table in tables.clone() {
+            if patchwork.update_pack_required_missing(updated.clone(), table.clone()) is .Some(missing) {
+                std.sys.Stdio.eprintln("patchwork: pack has no sound named ${missing} for the ${table} table")
+                return 1
+            }
+            if table == "found" {
+                let found_opt = opt_value(args.clone(), "--found")
+                let found_dir = match found_opt {
+                    .Some(d) => d,
+                    .None => {
+                        let beside = std.path.join(pack_dir.clone(), "found".clone())
+                        if pack_dir != "" && file_exists(beside.clone()) {
+                            beside
+                        } else {
+                            let parent = std.path.parent(patches_dir.clone()) catch { _ => "".clone() }
+                            std.path.join(parent, "found".clone())
+                        }
+                    }
+                }
+                for name in patchwork.found_names() {
+                    for file in patchwork.found_files_for(name.clone()) {
+                        let base = file[6u64..file.len()].clone()
+                        let path = std.path.join(found_dir.clone(), base.clone())
+                        if !file_exists(path.clone()) {
+                            std.sys.Stdio.eprintln("patchwork: missing found file: ${path}")
+                            return 1
+                        }
+                    }
+                }
+                for base in patchwork.found_patch_files() {
+                    let path = std.path.join(patches_dir.clone(), base.clone())
+                    if file_exists(path.clone()) {
+                        remove_file(path.clone())
+                    }
+                }
+            }
+            updated = patchwork.update_pack_table(updated.clone(), seeds.clone(), table.clone())
+        }
+        if pack_dir != "" {
+            std.sys.Fs.make_dir_all(pack_dir.clone()) catch { _ => () }
+        }
+        let text = "${patchwork.dumps_indent1(updated.clone())}\n".clone()
+        std.sys.Fs.write(pack_path.clone(), std.bytes.of_str(text)) catch {
+            _ => {
+                std.sys.Stdio.eprintln("patchwork: cannot write ${pack_path}")
+                return 1
+            }
+        }
+        say("wrote ${pack_path}")
+        return 0
+    }
+    if cmd == "anchor-places" {
+        let dir = match out_dir.clone() { .Some(d) => d, .None => "" }
+        if dir == "" {
+            usage()
+            return 2
+        }
+        let files: Vec<patchwork.PatchFile> = []
+        let code: u8 = 0
+        for name in patchwork.anchor_names() {
+            let path = std.path.join(inputs.clone(), "${name}.json".clone())
+            match read_json(path.clone()) {
+                .Some(v) => files.push(patchwork.patch_file(name.clone(), patchwork.anchor_patch(v))),
+                .None => {
+                    std.sys.Stdio.eprintln("patchwork: cannot read ${path}")
+                    code = 1
+                }
+            }
+        }
+        let written = write_patches(dir, files, false)
+        if code != 0u8 { return code }
+        return written
+    }
+    if cmd == "fight" {
+        let dir = match out_dir.clone() { .Some(d) => d, .None => "" }
+        if dir == "" {
+            usage()
+            return 2
+        }
+        let slide_path = std.path.join(inputs.clone(), "sword_slide.json".clone())
+        let slide = match read_json(slide_path) {
+            .Some(v) => v,
+            .None => patchwork.embedded_slide_patch(),
+        }
+        return write_patches(dir, patchwork.fight_patches(slide), true)
+    }
+    if cmd == "help" || cmd == "--help" || cmd == "-h" {
+        usage()
+        return 0
+    }
+    std.sys.Stdio.eprintln("patchwork: unknown command \"${cmd}\"")
+    usage()
+    2
+}

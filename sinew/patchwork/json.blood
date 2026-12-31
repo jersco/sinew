@@ -1,0 +1,223 @@
+/// JSON values as the patch-writing tools hold them: ordered object members, and integers
+/// kept apart from floats, so a patch read from disk and one built here write back the same
+/// digits. Kinds: 0 null, 1 bool, 2 int, 3 float, 4 text, 5 array, 6 object.
+namespace patchwork
+
+pub struct JsonMember {
+    pub key: str
+    pub value: Json
+}
+
+/// A JSON value of any kind.
+pub struct Json {
+    pub kind: u8
+    pub int_value: i64
+    pub float_value: f64
+    pub text: str
+    pub items: Vec<Json>
+    pub members: Vec<JsonMember>
+}
+
+/// One finished patch file: its name without `.json`, and its JSON object.
+pub struct PatchFile {
+    pub name: str
+    pub value: Json
+}
+
+fn blank(kind: u8) -> Json {
+    Json { kind, int_value: 0, float_value: 0.0, text: "", items: [], members: [] }
+}
+
+/// The JSON `null` value.
+pub fn json_null() -> Json { blank(0u8) }
+
+/// A JSON boolean.
+pub fn json_bool(value: bool) -> Json {
+    let out = blank(1u8)
+    out.int_value = if value { 1 } else { 0 }
+    out
+}
+
+/// A JSON integer.
+pub fn json_int(value: i64) -> Json {
+    let out = blank(2u8)
+    out.int_value = value
+    out
+}
+
+/// A JSON float. Written with Python's float spelling (see `dumps`).
+pub fn json_float(value: f64) -> Json {
+    let out = blank(3u8)
+    out.float_value = value
+    out
+}
+
+/// A JSON float, for fields whose Python values were written as floats either way.
+pub fn json_num(value: f64) -> Json { json_float(value) }
+
+/// A JSON string.
+pub fn json_text(value: str) -> Json {
+    let out = blank(4u8)
+    out.text = value.clone()
+    out
+}
+
+/// A JSON array of the given values.
+pub fn json_array(items: Vec<Json>) -> Json {
+    let out = blank(5u8)
+    out.items = items.clone()
+    out
+}
+
+/// A JSON object with the given members, in order.
+pub fn json_object(members: Vec<JsonMember>) -> Json {
+    let out = blank(6u8)
+    out.members = members.clone()
+    out
+}
+
+/// An empty JSON object, ready for `json_put`.
+pub fn json_empty_object() -> Json { blank(6u8) }
+
+/// A curve of `[second, value]` points, as the patches' CVs are written.
+pub fn json_curve(points: Vec<(f64, f64)>) -> Json {
+    let items: Vec<Json> = Vec.with_capacity(points.len())
+    for point in points {
+        items.push(json_array([json_float(point.0), json_float(point.1)]))
+    }
+    json_array(items)
+}
+
+/// Whether the value is an object.
+pub fn json_is_object(value: Json) -> bool { value.kind == 6u8 }
+
+/// Whether the value is an array.
+pub fn json_is_array(value: Json) -> bool { value.kind == 5u8 }
+
+/// The value as a float: ints count at their face value, anything else is 0.
+pub fn json_as_float(value: Json) -> f64 {
+    if value.kind == 3u8 {
+        value.float_value
+    } else if value.kind == 2u8 {
+        value.int_value.to_f64()
+    } else {
+        0.0
+    }
+}
+
+/// The value as an int: floats count truncated towards zero, anything else is 0.
+pub fn json_as_int(value: Json) -> i64 {
+    if value.kind == 2u8 {
+        value.int_value
+    } else if value.kind == 3u8 {
+        value.float_value.to_i64()
+    } else {
+        0
+    }
+}
+
+/// The value's number when it is an int or a float, else `fallback` (for `dict.get(key, fallback)`).
+pub fn json_number_or(value: Json, fallback: f64) -> f64 {
+    if value.kind == 2u8 || value.kind == 3u8 { json_as_float(value) } else { fallback }
+}
+
+/// The value as text, or "" when it is not text.
+pub fn json_as_text(value: Json) -> str {
+    if value.kind == 4u8 { value.text.clone() } else { "".clone() }
+}
+
+/// Whether the object has the member.
+pub fn json_has(value: Json, key: str) -> bool {
+    if value.kind != 6u8 { return false }
+    for i in 0..value.members.len() {
+        if value.members[i].key == key { return true }
+    }
+    false
+}
+
+/// The object's member, or JSON null when absent (a copy; the object is unchanged).
+pub fn json_get(value: Json, key: str) -> Json {
+    if value.kind == 6u8 {
+        for i in 0..value.members.len() {
+            if value.members[i].key == key { return value.members[i].value.clone() }
+        }
+    }
+    json_null()
+}
+
+/// Sets a member, as Python dict assignment does: an existing key keeps its place, a new one goes last.
+pub fn json_put(mut value: Json, key: str, new_value: Json) {
+    for i in 0..value.members.len() {
+        if value.members[i].key == key {
+            value.members[i].value = new_value.clone()
+            return
+        }
+    }
+    value.members.push(JsonMember { key: key.clone(), value: new_value.clone() })
+}
+
+/// Removes a member when present; the rest keep their order.
+pub fn json_remove(mut value: Json, key: str) {
+    let kept: Vec<JsonMember> = Vec.with_capacity(value.members.len())
+    for i in 0..value.members.len() {
+        if value.members[i].key != key {
+            kept.push(value.members[i].clone())
+        }
+    }
+    value.members = kept
+}
+
+/// The array's element at `index` (a copy), or null when out of range.
+pub fn json_at(value: Json, index: u64) -> Json {
+    if value.kind == 5u8 && index < value.items.len() {
+        value.items[index].clone()
+    } else {
+        json_null()
+    }
+}
+
+/// Replaces the array's element at `index` when it is in range.
+pub fn json_set_at(mut value: Json, index: u64, new_value: Json) {
+    if value.kind == 5u8 && index < value.items.len() {
+        value.items[index] = new_value.clone()
+    }
+}
+
+/// Python's `round(x, places)` (half to even on the exact binary value), as the tools round their numbers.
+pub fn rounded(value: f64, places: i64) -> f64 {
+    numbers.python_round(value, places)
+}
+
+/// A float rounded to 4 places, the tools' `r(x)` and `round(x, 4)`.
+pub fn round4(value: f64) -> f64 { rounded(value, 4) }
+
+/// A float rounded to 5 places.
+pub fn round5(value: f64) -> f64 { rounded(value, 5) }
+
+/// A float rounded to 3 places.
+pub fn round3(value: f64) -> f64 { rounded(value, 3) }
+
+/// A float rounded to 2 places.
+pub fn round2(value: f64) -> f64 { rounded(value, 2) }
+
+/// A float rounded to 1 place.
+pub fn round1(value: f64) -> f64 { rounded(value, 1) }
+
+/// A float rounded to 0 places (a whole-number float).
+pub fn round0(value: f64) -> f64 { rounded(value, 0) }
+
+test "json: put keeps an existing key in place and appends new ones" {
+    let obj = json_empty_object()
+    json_put(mut obj, "a", json_int(1))
+    json_put(mut obj, "b", json_int(2))
+    json_put(mut obj, "a", json_int(3))
+    assert obj.members.len() == 2 && obj.members[0].key == "a" && obj.members[0].value.int_value == 3
+    assert obj.members[1].key == "b"
+    json_remove(mut obj, "a")
+    assert obj.members.len() == 1 && obj.members[0].key == "b"
+    assert json_get(obj, "b").int_value == 2 && json_get(obj, "missing").kind == 0u8
+    assert json_as_float(json_int(4)) == 4.0 && json_as_int(json_float(-2.9)) == -2
+    let curve = json_curve([(0.0, 1.5), (2.0, 0.5)])
+    assert curve.kind == 5u8 && curve.items.len() == 2 && curve.items[1].items[0].float_value == 2.0
+    assert round4(0.123456) == 0.1235 && round0(2.5) == 2.0 && round0(3.5) == 4.0
+}

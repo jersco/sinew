@@ -1,0 +1,145 @@
+/// Writing JSON values back to text the way Python's `json.dump` wrote them: compact with
+/// `separators=(',',':')`, or one-space indent. Floats take Python's spelling from `numbers`.
+namespace patchwork
+
+fn hex_char(nibble: u32) -> u8 {
+    if nibble < 10u32 { (48u32 + nibble).to_u8() } else { (87u32 + nibble).to_u8() }
+}
+
+fn push_unicode_escape(mut out: std.bytes.Bytes, cp: u32) {
+    out.push_str("\\u")
+    out.push_byte(hex_char((cp >> 12) & 15u32))
+    out.push_byte(hex_char((cp >> 8) & 15u32))
+    out.push_byte(hex_char((cp >> 4) & 15u32))
+    out.push_byte(hex_char(cp & 15u32))
+}
+
+/// Appends the quoted, escaped form of `text`, as Python's `json.dumps` with `ensure_ascii`.
+fn push_escaped(mut out: std.bytes.Bytes, text: str) {
+    out.push_byte('"')
+    for ch in text.chars() {
+        let cp: u32 = ch
+        if cp == 34u32 {
+            out.push_str("\\\"")
+        } else if cp == 92u32 {
+            out.push_str("\\\\")
+        } else if cp == 10u32 {
+            out.push_str("\\n")
+        } else if cp == 13u32 {
+            out.push_str("\\r")
+        } else if cp == 9u32 {
+            out.push_str("\\t")
+        } else if cp == 8u32 {
+            out.push_str("\\b")
+        } else if cp == 12u32 {
+            out.push_str("\\f")
+        } else if cp < 0x20 {
+            push_unicode_escape(mut out, cp)
+        } else if cp < 0x80 {
+            out.push_byte(cp.to_u8())
+        } else if cp <= 0xffff {
+            push_unicode_escape(mut out, cp)
+        } else {
+            let rest = cp - 0x10000
+            push_unicode_escape(mut out, 0xd800 + (rest >> 10))
+            push_unicode_escape(mut out, 0xdc00 + (rest & 0x3ff))
+        }
+    }
+    out.push_byte('"')
+}
+
+fn push_compact(mut out: std.bytes.Bytes, value: Json) {
+    if value.kind == 0u8 {
+        out.push_str("null")
+    } else if value.kind == 1u8 {
+        out.push_str(if value.int_value != 0 { "true" } else { "false" })
+    } else if value.kind == 2u8 {
+        out.push_i64(value.int_value)
+    } else if value.kind == 3u8 {
+        out.push_str(numbers.json_number(value.float_value))
+    } else if value.kind == 4u8 {
+        push_escaped(mut out, value.text.clone())
+    } else if value.kind == 5u8 {
+        out.push_byte('[')
+        for i in 0..value.items.len() {
+            if i > 0 { out.push_byte(',') }
+            push_compact(mut out, value.items[i].clone())
+        }
+        out.push_byte(']')
+    } else {
+        out.push_byte('{')
+        for i in 0..value.members.len() {
+            if i > 0 { out.push_byte(',') }
+            push_escaped(mut out, value.members[i].key.clone())
+            out.push_byte(':')
+            push_compact(mut out, value.members[i].value.clone())
+        }
+        out.push_byte('}')
+    }
+}
+
+/// The compact JSON text, as `json.dump(value, separators=(',', ':'))`.
+pub fn dumps(value: Json) -> str {
+    let out = std.bytes.Bytes.with_capacity(128u64)
+    push_compact(mut out, value.clone())
+    out.to_str() ?? ""
+}
+
+fn push_indent(mut out: std.bytes.Bytes, depth: u64) {
+    for _ in 0..depth { out.push_byte(' ') }
+}
+
+fn push_indented(mut out: std.bytes.Bytes, value: Json, depth: u64) {
+    if value.kind == 5u8 {
+        if value.items.len() == 0 {
+            out.push_str("[]")
+            return
+        }
+        out.push_str("[\n")
+        for i in 0..value.items.len() {
+            if i > 0 { out.push_str(",\n") }
+            push_indent(mut out, depth + 1u64)
+            push_indented(mut out, value.items[i].clone(), depth + 1u64)
+        }
+        out.push_byte('\n')
+        push_indent(mut out, depth)
+        out.push_byte(']')
+    } else if value.kind == 6u8 {
+        if value.members.len() == 0 {
+            out.push_str("{}")
+            return
+        }
+        out.push_str("{\n")
+        for i in 0..value.members.len() {
+            if i > 0 { out.push_str(",\n") }
+            push_indent(mut out, depth + 1u64)
+            push_escaped(mut out, value.members[i].key.clone())
+            out.push_str(": ")
+            push_indented(mut out, value.members[i].value.clone(), depth + 1u64)
+        }
+        out.push_byte('\n')
+        push_indent(mut out, depth)
+        out.push_byte('}')
+    } else {
+        push_compact(mut out, value.clone())
+    }
+}
+
+/// The one-space indented JSON text, as `json.dump(value, indent=1)` (without the trailing newline).
+pub fn dumps_indent1(value: Json) -> str {
+    let out = std.bytes.Bytes.with_capacity(128u64)
+    push_indented(mut out, value.clone(), 0u64)
+    out.to_str() ?? ""
+}
+
+test "json write: compact and indented spellings match Python" {
+    let obj = json_empty_object()
+    json_put(mut obj, "a", json_array([json_int(1), json_float(2.5), json_float(1.0)]))
+    json_put(mut obj, "b", json_text("x\"y".clone()))
+    json_put(mut obj, "c", json_bool(true))
+    json_put(mut obj, "d", json_null())
+    assert dumps(obj.clone()) == "{\"a\":[1,2.5,1.0],\"b\":\"x\\\"y\",\"c\":true,\"d\":null}"
+    assert dumps_indent1(obj.clone()) == "{\n \"a\": [\n  1,\n  2.5,\n  1.0\n ],\n \"b\": \"x\\\"y\",\n \"c\": true,\n \"d\": null\n}"
+    assert dumps(json_array([])) == "[]" && dumps_indent1(json_array([])) == "[]"
+    assert dumps(json_empty_object()) == "{}"
+}

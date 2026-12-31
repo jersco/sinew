@@ -1,0 +1,22 @@
+/// `normalvariate` and `gammavariate` against numbers printed by Python's `random.Random`.
+namespace numbers
+
+test "pyrandom more: normalvariate matches Python" {
+    let rng31 = PyRandom.from_seed(31)
+    assert rng31.normalvariate(0.05, 0.05) == 0.020923804758496197
+    assert rng31.normalvariate(0.05, 0.05) == -0.04490227747618626
+    assert rng31.normalvariate(0.05, 0.05) == 0.06611040544715689
+    let rng17 = PyRandom.from_seed(17)
+    assert rng17.normalvariate(0.05, 0.05) == 0.059754839174533614
+}
+
+test "pyrandom more: gammavariate matches Python" {
+    let rng31 = PyRandom.from_seed(31)
+    assert rng31.gammavariate(2.2, 0.16) == 0.27796684028201873
+    assert rng31.gammavariate(2.2, 0.16) == 0.13074282376575902
+    assert rng31.gammavariate(2.2, 0.16) == 0.18379787083245103
+    let rng_small = PyRandom.from_seed(31)
+    assert rng_small.gammavariate(0.5, 2.0) == 0.0004226315725149544
+    assert rng_small.gammavariate(0.5, 2.0) == 0.4326281246286835
+    assert rng_small.gammavariate(1.0, 3.0) == 0.44790562914428345
+}

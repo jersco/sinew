@@ -1,0 +1,302 @@
+/// The calm set: the four touches (loudness-calibrated blows) and battle_calm, a distant fight
+/// as one soft mass on a 24-second ring.
+namespace patchwork
+
+fn touch_layers(kind: str) -> Vec<Json> {
+    if kind == "wood" {
+        return [
+            layer(0.0, json_float(0.55), 0.0, thump(json_float(205.0), 0.25, 0.018, 0.0016), LayerExtra {}),
+            layer(0.0, json_float(0.75), 0.0, thump(json_float(430.0), 0.12, 0.013, 0.0012), LayerExtra {}),
+            layer(0.0, json_float(0.35), 0.0, thump(json_float(690.0), 0.10, 0.008, 0.001), LayerExtra {}),
+            layer(0.0, json_float(0.90), 0.0, noise(350.0, 1700.0, 0.007, 0.002, 2), LayerExtra {}),
+        ]
+    }
+    if kind == "stone" {
+        return [
+            layer(0.0, json_float(0.16), 0.0, thump(json_float(170.0), 0.30, 0.012, 0.0015), LayerExtra {}),
+            layer(0.0, json_float(1.00), 0.0, noise(430.0, 1000.0, 0.009, 0.001, 2), LayerExtra {}),
+            layer(0.026, json_float(0.45), 0.0, noise(520.0, 1300.0, 0.022, 0.006, 2), LayerExtra { dur: .Some(0.19) }),
+        ]
+    }
+    if kind == "cloth" {
+        return [
+            layer(0.0, json_float(0.90), 0.0, noise(260.0, 1500.0, 0.030, 0.009, 2), LayerExtra {}),
+            layer(0.0, json_float(0.25), 0.0, thump(json_float(120.0), 0.30, 0.022, 0.004), LayerExtra {}),
+            layer(0.045, json_float(0.35), 0.0, noise(350.0, 1900.0, 0.022, 0.012, 2), LayerExtra { dur: .Some(0.17) }),
+        ]
+    }
+    [
+        layer(0.0, json_float(0.14), 0.0, thump(json_float(190.0), 0.25, 0.012, 0.0015), LayerExtra {}),
+        layer(0.0, json_float(0.45), 0.0, noise(600.0, 2200.0, 0.005, 0.001, 2), LayerExtra {}),
+        layer(0.0, json_float(1.10), 0.0, partials_full([(521.0, 0.7, 0.018), (733.0, 1.0, 0.022), (1127.0, 0.9, 0.017), (1741.0, 0.6, 0.012), (2390.0, 0.25, 0.008)], 0.0012, PartialsExtra { detune: .Some(0.015), random_phase: true }), LayerExtra {}),
+    ]
+}
+
+fn touch_index(kind: str) -> i64 {
+    if kind == "wood" { 0 } else if kind == "stone" { 1 } else if kind == "cloth" { 2 } else { 3 }
+}
+
+fn make_touch(kind: str, lufs: f64) -> Json {
+    make_patch("touch_${kind}".clone(), 0.22, 401 + touch_index(kind.clone()), round2(lufs), "city", false, touch_layers(kind.clone()), space_json(.Some(0.025), .Some(0.25), .Some(1.0)), PatchExtra { dirt: .Some(0.04), dirt_clean: .Some(0.4) })
+}
+
+/// One touch with its loudness target calibrated to -33 dBFS (loudest 0.4 s), as `calibrate_touches` did.
+fn calibrated_touch(kind: str) -> PatchFile {
+    let tuned = calibrate_loudness(make_touch(kind.clone(), -33.0), -33.0, 3, 0.05, false)
+    patch_file("touch_${kind}".clone(), tuned)
+}
+
+/// The slow wave of battle_calm: a sum of harmonics over the ring, normalised by its own peak,
+/// returned as the peak amplitude so values at any time can be taken from `wave_at`.
+fn wave_peak(per: u64, phase: f64) -> f64 {
+    let ts = numbers.linspace(0.0, 24.0, 481)
+    let peak: f64 = 0.0
+    for t in ts {
+        let y = wave_sum(per, phase, t)
+        if y.abs() > peak { peak = y.abs() }
+    }
+    peak
+}
+
+fn wave_sum(per: u64, phase: f64, t: f64) -> f64 {
+    let total: f64 = 0.0
+    for k in 1..(per + 1u64) {
+        total += (2.0 * 3.141592653589793 * (k.to_f64() * t / 24.0) + phase * k.to_f64()).sin() / k.to_f64().sqrt()
+    }
+    total
+}
+
+fn wave_at(per: u64, depth: f64, phase: f64, peak: f64, t: f64) -> f64 {
+    let ten: f64 = 10.0
+    ten.pow(depth * wave_sum(per, phase, t) / peak / 20.0)
+}
+
+fn wave_curve(per: u64, depth: f64, phase: f64, gain: f64) -> Json {
+    let peak = wave_peak(per, phase)
+    let ts = numbers.arange(0.0, 24.0 + 0.000001, 0.5)
+    let points: Vec<(f64, f64)> = Vec.with_capacity(ts.len())
+    for t in ts.clone() {
+        points.push((round3(t), round5(gain * wave_at(per, depth, phase, peak, t))))
+    }
+    if !points.is_empty() {
+        let last = points.len() - 1u64
+        points[last] = (points[last].0, points[0].1)
+    }
+    json_curve(points)
+}
+
+fn cloud_times_mut(mut rng: numbers.Rng, rate: f64) -> Vec<f64> {
+    let ts: Vec<f64> = []
+    let t = rng.uniform(0.0, 1.0 / rate)
+    while t < 24.0 - 0.01 {
+        ts.push(t)
+        t += rng.exponential(1.0 / rate) + 0.005
+    }
+    ts
+}
+
+/// The battle-calm patch at the generator's default settings.
+pub fn battle_calm_patch() -> PatchFile {
+    let rng = numbers.Rng.from_seed(501)
+    let layers: Vec<Json> = []
+    let slave = 0.8
+    let voice_peak = wave_peak(5, 0.4)
+    let voice_sides: Vec<f64> = [-0.85, 0.85]
+    for side in voice_sides {
+        let curve = {
+            let ts = numbers.arange(0.0, 24.0 + 0.000001, 0.5)
+            let points: Vec<(f64, f64)> = Vec.with_capacity(ts.len())
+            for t in ts.clone() {
+                points.push((round3(t), round5(1.0 * wave_at(5, 2.2 * slave, 0.4, voice_peak, t))))
+            }
+            if !points.is_empty() {
+                let last = points.len() - 1u64
+                points[last] = (points[last].0, points[0].1)
+            }
+            json_curve(points)
+        }
+        layers.push(layer(0.0, curve, side, crowd(620, 0.35, 1.1, 95.0, 215.0, 420.0, 640.0, 0.72, 1.5, 0.16, 0.02, 1300.0, 500.0, 0.35), LayerExtra {}))
+    }
+    // Iron cloud: dull low clanks, smooth attacks and tails so no single blow stands out.
+    let iron_peak = wave_peak(6, 1.7)
+    for t0 in cloud_times_mut(mut rng, 16.0) {
+        let g = rng.uniform(0.5, 1.0) * wave_at(6, 2.0 * slave, 1.7, iron_peak, t0)
+        let pan = rng.uniform(-0.9, 0.9)
+        let hz = rng.uniform(125.0, 185.0)
+        let dur = 0.45 * rng.uniform(0.85, 1.15)
+        let att = 1.0 * rng.uniform(0.008, 0.02)
+        layers.push(layer(round3(t0), json_float(round4(0.70 * g * 0.34)), round2(pan), thump(json_float(round1(hz)), round2(rng.uniform(0.35, 0.6)), round3(rng.uniform(0.05, 0.085)), round4(att)), LayerExtra { dur: .Some(round3(dur)) }))
+        layers.push(layer(round3(t0), json_float(round4(0.70 * g * 0.86)), round2(pan * 0.85), noise(round0(hz * 2.6), round0(rng.uniform(1300.0, 1750.0)), round3(rng.uniform(0.045, 0.085)), round4(att * 1.3), 1), LayerExtra { dur: .Some(round3(dur)) }))
+    }
+    // Wood and flesh cloud.
+    let wood_peak = wave_peak(4, 2.6)
+    for t0 in cloud_times_mut(mut rng, 13.0) {
+        let g = rng.uniform(0.5, 1.0) * wave_at(4, 2.0 * slave, 2.6, wood_peak, t0)
+        let pan = rng.uniform(-0.9, 0.9)
+        let hz = rng.uniform(112.0, 170.0)
+        let dur = 0.45 * rng.uniform(0.85, 1.15)
+        let att = 1.0 * rng.uniform(0.012, 0.028)
+        layers.push(layer(round3(t0), json_float(round4(0.51 * g * 0.50)), round2(pan), thump(json_float(round1(hz)), round2(rng.uniform(0.35, 0.6)), round3(rng.uniform(0.06, 0.10)), round4(att)), LayerExtra { dur: .Some(round3(dur)) }))
+        layers.push(layer(round3(t0), json_float(round4(0.51 * g * 0.64)), round2(pan * 0.85), noise(round0(hz * 1.5), round0(rng.uniform(380.0, 520.0)), round3(rng.uniform(0.045, 0.085)), round4(att * 1.3), 1), LayerExtra { dur: .Some(round3(dur)) }))
+    }
+    // Feet: low earth wave, breathing.
+    let feet_sides: Vec<f64> = [-0.55, 0.55]
+    for side in feet_sides {
+        layers.push(layer(0.0, wave_curve(9, 2.0 * slave, 0.8, 0.284), side, noise(55.0, 190.0, 0.0, 0.2, 1), LayerExtra { laws: .Some(dirt_laws(0.04)) }))
+    }
+    // Air: low murmur of distance.
+    let air_sides: Vec<f64> = [-0.6, 0.6]
+    for side in air_sides {
+        layers.push(layer(0.0, wave_curve(3, 2.0 * slave, 1.3, 0.238), side, noise(250.0, 1100.0, 0.0, 0.2, 1), LayerExtra { laws: .Some(dirt_laws(0.04)) }))
+    }
+    let p = make_patch("battle_calm", 24.0, 501, -30.0, "city", false, layers, space_json(.Some(0.55), .Some(1.7), .Some(2.0)), PatchExtra { looped: true, loop_xfade: true, dirt: .Some(0.05), dirt_clean: .Some(0.35), lowpass: .Some(2600.0) })
+    patch_file("battle_calm", p)
+}
+
+fn rumble_cloud_times(mut rng: numbers.Rng, rate: f64) -> Vec<f64> {
+    let ts: Vec<f64> = []
+    let t = rng.uniform(0.0, 0.8)
+    while t < 24.0 - 0.05 {
+        ts.push(t)
+        t += rng.exponential(1.0 / rate) + 0.02
+    }
+    ts
+}
+
+fn rumble_floor_curve(per: u64, depth: f64, phase: f64, half_gain: f64) -> Json {
+    let peak = wave_peak(per, phase)
+    let ts = numbers.arange(0.0, 24.0 + 0.000001, 0.5)
+    let points: Vec<(f64, f64)> = Vec.with_capacity(ts.len())
+    for t in ts.clone() {
+        let waved = round4(wave_at(per, depth, phase, peak, t))
+        points.push((round3(t), round4(waved * half_gain)))
+    }
+    if !points.is_empty() {
+        let last = points.len() - 1u64
+        points[last] = (points[last].0, points[0].1)
+    }
+    json_curve(points)
+}
+
+/// The alternate battle-calm bed (`build_battle_calm_rumble`): breathing floors, seventy-six far
+/// voices, and soft iron and wood clouds. The generator's main path writes `battle_calm_patch`
+/// instead; this builder is kept because the Python file carries it.
+pub fn battle_calm_rumble_patch() -> PatchFile {
+    let rng = numbers.Rng.from_seed(501)
+    let layers: Vec<Json> = []
+    let floors: Vec<(f64, f64, u64, f64, u64, f64, f64, f64, f64)> = [
+        (55.0, 190.0, 2, 0.9, 9, 2.0, 0.3, 0.65, 0.25),
+        (100.0, 360.0, 2, 0.32, 6, 1.6, 1.1, 0.5, 0.22),
+        (180.0, 760.0, 1, 0.30, 5, 2.2, 2.0, 0.3, 0.2),
+        (250.0, 1100.0, 1, 0.24, 3, 2.0, 0.7, 0.15, 0.2),
+    ]
+    for floor in floors {
+        let g = floor.3 * 0.85
+        let floor_sides: Vec<f64> = [-1.0, 1.0]
+        for side in floor_sides {
+            let curve = rumble_floor_curve(floor.4, floor.5, floor.6, g / 2.0)
+            layers.push(layer(0.0, curve, floor.7 * side, noise(floor.0, floor.1, 0.0, floor.8, floor.2), LayerExtra { laws: .Some(dirt_laws(0.05)), dur: .Some(24.0 - 0.05) }))
+        }
+    }
+    let voice_peak = wave_peak(5, 0.4)
+    for _voice in 0..76u64 {
+        let t0 = rng.uniform(0.0, 24.0)
+        let dur = rng.uniform(0.38, 1.05)
+        let p0 = rng.uniform(92.0, 215.0)
+        let bend = rng.uniform(-0.08, 0.10)
+        let g = rng.uniform(0.10, 0.24) * wave_at(5, 2.2, 0.4, voice_peak, t0) * 1.0
+        let pan = rng.uniform(-0.85, 0.85)
+        let pr = rng.uniform(0.52, 0.82)
+        let pitch = json_curve([(0.0, round2(p0 * (1.0 - bend))), (round3(dur * 0.45), round2(p0 * (1.0 + 0.5 * bend))), (round3(dur), round2(p0 * (1.0 - 0.3 * bend)))])
+        let gain_curve = json_curve([(0.0, 0.0), (round3(dur * 0.22), round4(0.55 * g)), (round3(dur * 0.55), round4(g)), (round3(dur * 0.85), round4(0.6 * g)), (round3(dur), 0.0)])
+        let exciter = throat(json_float(round2(pr)), pitch, json_float(round2(rng.uniform(0.28, 0.55))))
+        let body = tube_body(round3(rng.uniform(0.17, 0.25)), round2(rng.uniform(0.55, 0.8)), 0.5, 0.45, 0.25, 0.85, 0.8, .None, .None)
+        layers.push(layer(round3(t0), gain_curve, round2(pan), exciter, LayerExtra { body: .Some(body), dur: .Some(round3(dur - 0.0001)) }))
+    }
+    let iron_peak = wave_peak(6, 1.7)
+    for t0 in rumble_cloud_times(mut rng, 8.2) {
+        let g = rng.uniform(0.55, 1.0) * wave_at(6, 2.0, 1.7, iron_peak, t0) * 1.0
+        let pan = rng.uniform(-0.9, 0.9)
+        let hz = rng.uniform(135.0, 255.0)
+        let tau = rng.uniform(0.035, 0.075)
+        let dur = rng.uniform(0.14, 0.26)
+        layers.push(layer(round3(t0), json_float(round3(0.46 * g)), round2(pan), thump(json_float(round1(hz)), round2(rng.uniform(0.35, 0.7)), round3(tau), 0.003), LayerExtra { dur: .Some(round3(dur)) }))
+        layers.push(layer(round3(t0), json_float(round3(0.38 * g)), round2(pan * 0.8), noise(round0(hz * 1.6), round0(rng.uniform(850.0, 1500.0)), round3(rng.uniform(0.018, 0.034)), 0.0015, 1), LayerExtra { dur: .Some(round3(dur)) }))
+        if rng.random() < 0.22 {
+            layers.push(layer(round3(t0), json_float(round3(0.2 * g)), round2(pan * 0.6), strike(0.5, 1.7, 0.5), LayerExtra { body: .Some(modes_body("bar", "steel", json_float(round1(rng.uniform(160.0, 260.0))), 0.3, 8, 3.2)), dur: .Some(round3(min2(dur, 0.12))) }))
+        }
+    }
+    let wood_peak = wave_peak(4, 2.6)
+    for t0 in rumble_cloud_times(mut rng, 7.0) {
+        let g = rng.uniform(0.55, 1.0) * wave_at(4, 2.0, 2.6, wood_peak, t0) * 1.0
+        let pan = rng.uniform(-0.9, 0.9)
+        let hz = rng.uniform(68.0, 128.0)
+        let dur = rng.uniform(0.16, 0.3)
+        layers.push(layer(round3(t0), json_float(round3(0.42 * g)), round2(pan), thump(json_float(round1(hz)), round2(rng.uniform(0.35, 0.7)), round3(rng.uniform(0.05, 0.095)), 0.004), LayerExtra { dur: .Some(round3(dur)) }))
+        layers.push(layer(round3(t0), json_float(round3(0.36 * g)), round2(pan * 0.8), noise(round0(hz * 1.4), round0(rng.uniform(420.0, 700.0)), round3(rng.uniform(0.025, 0.05)), 0.003, 1), LayerExtra { dur: .Some(round3(dur)) }))
+    }
+    let g0: f64 = 1.6
+    if g0 > 0.0 {
+        layers.push(layer(0.012, json_float(round3(g0)), -0.1, thump(json_float(96.0), 0.42, 0.075, 0.004), LayerExtra { dur: .Some(0.32) }))
+        layers.push(layer(0.012, json_float(round3(g0 * 0.7)), 0.12, noise(150.0, 700.0, 0.045, 0.003, 1), LayerExtra { dur: .Some(0.3) }))
+    }
+    let p = make_patch("battle_calm", 24.0, 501, -30.0, "city", false, layers, space_json(.Some(0.55), .Some(1.7), .Some(2.0)), PatchExtra { looped: true, loop_xfade: true, dirt: .Some(0.05), dirt_clean: .Some(0.35), lowpass: .Some(1750.0) })
+    patch_file("battle_calm", p)
+}
+
+fn numeric_sum(value: Json, total: f64, count: u64) -> (f64, u64) {
+    if value.kind == 2u8 || value.kind == 3u8 {
+        return (total + json_as_float(value), count + 1u64)
+    }
+    if value.kind == 5u8 {
+        let running = (total, count)
+        for item in value.items.clone() {
+            let next = numeric_sum(item, running.0, running.1)
+            running = next
+        }
+        return running
+    }
+    if value.kind == 6u8 {
+        let running2 = (total, count)
+        for i in 0..value.members.len() {
+            let next2 = numeric_sum(value.members[i].value.clone(), running2.0, running2.1)
+            running2 = next2
+        }
+        return running2
+    }
+    (total, count)
+}
+
+test "calm rumble: matches the Python builder at sampled layers" {
+    let file = battle_calm_rumble_patch()
+    let layers = json_get(file.value.clone(), "layers")
+    assert layers.items.len() == 766u64
+    let first_gain = json_get(layers.items[0].clone(), "gain")
+    assert json_as_float(json_at(json_at(first_gain.clone(), 0u64), 1u64)) == 0.4802
+    assert json_as_float(json_at(json_at(first_gain, 1u64), 1u64)) == 0.4516
+    let voice = layers.items[8].clone()
+    assert json_as_float(json_get(voice.clone(), "at")) == 23.914
+    assert json_as_float(json_get(voice.clone(), "pan")) == 0.84
+    let last = layers.items[765].clone()
+    assert json_as_float(json_get(last.clone(), "gain")) == 1.12
+    assert json_as_float(json_get(last, "dur")) == 0.3
+    let chunk_starts: Vec<u64> = [0, 100, 200, 300, 400, 500, 600, 700]
+    let chunk_sums: Vec<f64> = [58850.70529999982, 79664.90299999985, 77722.26499999985, 81425.93799999965, 66985.0075, 40872.34800000007, 41688.50900000006, 28619.47300000003]
+    let chunk_counts: Vec<u64> = [3132, 952, 944, 932, 920, 900, 900, 594]
+    for ci in 0..chunk_starts.len() {
+        let start = chunk_starts[ci]
+        let end = if start + 100u64 < layers.items.len() { start + 100u64 } else { layers.items.len() }
+        let chunk = json_array(layers.items.slice(start, end))
+        let (chunk_sum, chunk_count) = numeric_sum(chunk, 0.0, 0)
+        assert chunk_count == chunk_counts[ci]
+        assert (chunk_sum - chunk_sums[ci]).abs() < 0.001
+    }
+    let (sum, count) = numeric_sum(file.value.clone(), 0.0, 0)
+    assert count == 9283u64
+    assert (sum - 478078.7988000038).abs() < 0.001
+}
+
+/// The calm set: four calibrated touches and the battle bed.
+pub fn calm_patches() -> Vec<PatchFile> {
+    [calibrated_touch("wood"), calibrated_touch("stone"), calibrated_touch("cloth"), calibrated_touch("iron"), battle_calm_patch()]
+}

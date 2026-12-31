@@ -1,0 +1,525 @@
+/// The layer and exciter builders the generators say their sounds with, written once and typed.
+/// Conditional keys follow the Python helpers: a field the Python left out stays out (`None` here),
+/// a field it always wrote is always written. Two layer constructors keep the two `L` helpers of the
+/// Python tools apart: `layer` rounds the start time to 4 places, `raw_layer` writes times as given.
+namespace patchwork
+
+/// One finished patch file under construction, as a name and its JSON object come together.
+pub fn patch_file(name: str, value: Json) -> PatchFile {
+    PatchFile { name: name.clone(), value: value.clone() }
+}
+
+/// The optional parts of a layer beyond its start, gain, pan and exciter.
+pub struct LayerExtra {
+    pub body: Option<Json> = .None
+    pub laws: Option<Json> = .None
+    pub dur: Option<f64> = .None
+    pub distance: Option<f64> = .None
+    pub send: Option<f64> = .None
+    pub skip_dirt: bool = false
+    pub raw: bool = false
+}
+
+fn layer_tail(mut out: Json, extra: LayerExtra) {
+    if extra.body is .Some(body) { json_put(mut out, "body", body.clone()) }
+    if extra.laws is .Some(laws) { json_put(mut out, "laws", laws.clone()) }
+    if extra.distance is .Some(distance) { json_put(mut out, "distance", json_float(distance)) }
+    if extra.send is .Some(send) { json_put(mut out, "send", json_float(send)) }
+    if extra.dur is .Some(dur) { json_put(mut out, "dur", json_float(dur)) }
+    if extra.skip_dirt { json_put(mut out, "skip_dirt", json_bool(true)) }
+    if extra.raw { json_put(mut out, "raw", json_bool(true)) }
+}
+
+/// A layer whose start time is rounded to 4 places, as `gen_new_sounds.L` wrote it.
+pub fn layer(at: f64, gain: Json, pan: f64, exciter: Json, extra: LayerExtra) -> Json {
+    let out = json_empty_object()
+    json_put(mut out, "at", json_float(round4(at)))
+    json_put(mut out, "gain", gain.clone())
+    json_put(mut out, "pan", json_float(pan))
+    json_put(mut out, "exciter", exciter.clone())
+    layer_tail(mut out, extra)
+    out
+}
+
+/// A layer written exactly as given, as `gen_fight.L` (and the wolf's hand-written layers) wrote it.
+pub fn raw_layer(at: f64, gain: Json, pan: f64, exciter: Json, extra: LayerExtra) -> Json {
+    let out = json_empty_object()
+    json_put(mut out, "at", json_float(at))
+    json_put(mut out, "gain", gain.clone())
+    json_put(mut out, "pan", json_float(pan))
+    json_put(mut out, "exciter", exciter.clone())
+    layer_tail(mut out, extra)
+    out
+}
+
+/// The optional parts of a place-bed layer (`place_lib.L`).
+pub struct PlaceLayerExtra {
+    pub distance: f64 = 0.0
+    pub send: Option<f64> = .None
+    pub dur: f64 = 0.0
+    pub body: Option<Json> = .None
+    pub laws: Option<Json> = .None
+    pub skip_dirt: bool = false
+    pub raw: bool = false
+}
+
+fn rounded_gain(gain: Json, places: i64) -> Json {
+    if gain.kind == 5u8 {
+        let items: Vec<Json> = Vec.with_capacity(gain.items.len())
+        for point in gain.items.clone() {
+            items.push(json_array([json_float(round4(json_as_float(json_at(point, 0u64)))), json_float(rounded(json_as_float(json_at(point, 1u64)), places))]))
+        }
+        json_array(items)
+    } else {
+        json_float(rounded(json_as_float(gain), places))
+    }
+}
+
+/// A place-bed layer, exactly as `place_lib.L` wrote it: gain rounded, distance defaults the send,
+/// and the exciter comes last.
+pub fn place_layer(exciter: Json, at: f64, gain: Json, pan: f64, extra: PlaceLayerExtra) -> Json {
+    let out = json_empty_object()
+    json_put(mut out, "at", json_float(round4(at)))
+    json_put(mut out, "gain", rounded_gain(gain.clone(), 5))
+    json_put(mut out, "pan", json_float(round3(pan)))
+    if extra.distance != 0.0 {
+        json_put(mut out, "distance", json_float(round2(extra.distance)))
+    }
+    let send = match extra.send {
+        .Some(value) => value,
+        .None => 0.5 + extra.distance / 12.0,
+    }
+    if (send - 1.0).abs() > 0.0001 {
+        json_put(mut out, "send", json_float(round3(send)))
+    }
+    if extra.dur != 0.0 { json_put(mut out, "dur", json_float(round4(extra.dur))) }
+    if extra.body is .Some(body) { json_put(mut out, "body", body.clone()) }
+    if extra.laws is .Some(laws) { json_put(mut out, "laws", laws.clone()) }
+    if extra.skip_dirt { json_put(mut out, "skip_dirt", json_bool(true)) }
+    if extra.raw { json_put(mut out, "raw", json_bool(true)) }
+    json_put(mut out, "exciter", exciter.clone())
+    out
+}
+
+/// The layer laws the tools use: a single dirt amount.
+pub fn dirt_laws(amount: f64) -> Json {
+    let out = json_empty_object()
+    json_put(mut out, "dirt", json_float(amount))
+    out
+}
+
+/// A space object with whichever of room, room decay and width the patch carries.
+pub fn space_json(room: Option<f64>, decay: Option<f64>, width: Option<f64>) -> Json {
+    let out = json_empty_object()
+    if room is .Some(value) { json_put(mut out, "room", json_float(value)) }
+    if decay is .Some(value) { json_put(mut out, "room_decay", json_float(value)) }
+    if width is .Some(value) { json_put(mut out, "width", json_float(value)) }
+    out
+}
+
+/// The optional top-level fields of a patch.
+@derive(Copy)
+pub struct PatchExtra {
+    pub looped: bool = false
+    pub loop_xfade: bool = false
+    pub dirt: Option<f64> = .None
+    pub dirt_clean: Option<f64> = .None
+    pub lowpass: Option<f64> = .None
+}
+
+/// A whole patch object from its name, length, seed, loudness target, set, weight, layers and space.
+pub fn make_patch(name: str, seconds: f64, seed: i64, lufs: f64, set: str, heavy: bool, layers: Vec<Json>, space: Json, extra: PatchExtra) -> Json {
+    let out = json_empty_object()
+    json_put(mut out, "name", json_text(name))
+    json_put(mut out, "seconds", json_float(seconds))
+    json_put(mut out, "seed", json_int(seed))
+    json_put(mut out, "lufs", json_float(lufs))
+    json_put(mut out, "set", json_text(set))
+    json_put(mut out, "heavy", json_bool(heavy))
+    if extra.looped { json_put(mut out, "loop", json_bool(true)) }
+    if extra.loop_xfade { json_put(mut out, "loop_xfade", json_bool(true)) }
+    if extra.dirt is .Some(value) { json_put(mut out, "dirt", json_float(value)) }
+    if extra.dirt_clean is .Some(value) { json_put(mut out, "dirt_clean", json_float(value)) }
+    if extra.lowpass is .Some(value) { json_put(mut out, "lowpass", json_float(value)) }
+    let layer_values: Vec<Json> = Vec.with_capacity(layers.len())
+    for item in layers { layer_values.push(item.clone()) }
+    json_put(mut out, "layers", json_array(layer_values))
+    json_put(mut out, "space", space.clone())
+    out
+}
+
+fn typed(kind: str) -> Json {
+    let out = json_empty_object()
+    json_put(mut out, "type", json_text(kind))
+    out
+}
+
+fn put_opt(mut out: Json, key: str, value: Option<f64>) {
+    if value is .Some(v) { json_put(mut out, key, json_float(v)) }
+}
+
+/// A strike exciter. Restitution and bounces take the Python defaults when not given.
+pub fn strike(hardness: f64, velocity: f64, mass: f64, restitution: f64 = 0.25, bounces: u64 = 0) -> Json {
+    let out = typed("strike")
+    json_put(mut out, "hardness", json_float(hardness))
+    json_put(mut out, "velocity", json_float(velocity))
+    json_put(mut out, "mass", json_float(mass))
+    json_put(mut out, "restitution", json_float(restitution))
+    json_put(mut out, "bounces", json_int(bounces.to_i64()))
+    out
+}
+
+/// A modes body. A bend, when given, comes with its fall time (0.06 unless said otherwise).
+pub fn modes_body(shape: str, material: str, hz: Json, size: f64, count: u64, damp: f64, bend: Option<f64> = .None, bend_fall: f64 = 0.06) -> Json {
+    let out = typed("modes")
+    json_put(mut out, "shape", json_text(shape))
+    json_put(mut out, "material", json_text(material))
+    json_put(mut out, "size", json_float(size))
+    json_put(mut out, "hz", hz.clone())
+    json_put(mut out, "modes", json_int(count.to_i64()))
+    json_put(mut out, "damp", json_float(damp))
+    if bend is .Some(value) {
+        json_put(mut out, "bend", json_float(value))
+        json_put(mut out, "bend_fall", json_float(bend_fall))
+    }
+    out
+}
+
+/// A crack body.
+pub fn crack_body(material: str, shape: str, hz: Json, size: f64, count: u64, damp: f64, breaks: u64, every: f64, force: f64) -> Json {
+    let out = typed("crack")
+    json_put(mut out, "material", json_text(material))
+    json_put(mut out, "shape", json_text(shape))
+    json_put(mut out, "size", json_float(size))
+    json_put(mut out, "hz", hz.clone())
+    json_put(mut out, "modes", json_int(count.to_i64()))
+    json_put(mut out, "damp", json_float(damp))
+    json_put(mut out, "breaks", json_int(breaks.to_i64()))
+    json_put(mut out, "every", json_float(every))
+    json_put(mut out, "force", json_float(force))
+    out
+}
+
+/// A blade body (the fight clash's second body), with the Python defaults.
+pub fn blade_body(f1: f64, damp: f64, peak: f64, second: f64 = 0.8, lo: f64 = 420.0, hi: f64 = 9500.0, modes: u64 = 60, second_lo: f64 = 1.12, second_hi: f64 = 1.24, second_damp: f64 = 0.8) -> Json {
+    let out = typed("blade")
+    json_put(mut out, "f1", json_float(f1))
+    json_put(mut out, "damp", json_float(damp))
+    json_put(mut out, "modes", json_int(modes.to_i64()))
+    json_put(mut out, "lo", json_float(lo))
+    json_put(mut out, "hi", json_float(hi))
+    json_put(mut out, "peak", json_float(peak))
+    json_put(mut out, "second", json_float(second))
+    json_put(mut out, "second_lo", json_float(second_lo))
+    json_put(mut out, "second_hi", json_float(second_hi))
+    json_put(mut out, "second_damp", json_float(second_damp))
+    out
+}
+
+/// A tube body. The wah fields are written unless the caller passes `None` for them (the hand-written
+/// throat bodies of the horse and battle sketches leave them out).
+pub fn tube_body(length: f64 = 0.17, opening: f64 = 0.5, throat: f64 = 0.5, at: f64 = 0.5, narrow: f64 = 0.25, glottis: f64 = 0.85, lip: f64 = 0.82, wah: Option<f64> = .Some(0.0), wah_hz: Option<f64> = .Some(3.2)) -> Json {
+    let out = typed("tube")
+    json_put(mut out, "length", json_float(length))
+    json_put(mut out, "open", json_float(opening))
+    json_put(mut out, "throat", json_float(throat))
+    json_put(mut out, "at", json_float(at))
+    json_put(mut out, "narrow", json_float(narrow))
+    json_put(mut out, "glottis", json_float(glottis))
+    json_put(mut out, "lip", json_float(lip))
+    put_opt(mut out, "wah", wah)
+    put_opt(mut out, "wah_hz", wah_hz)
+    out
+}
+
+/// The optional fields of a thump: pitch wobble is written by most helpers (0.04) and left out by the
+/// fight sketches unless they ask for it.
+pub struct ThumpExtra {
+    pub drop_tau: Option<f64> = .None
+    pub am_hz: Option<f64> = .None
+    pub am_depth: Option<f64> = .None
+    pub buzz_hz: Option<Json> = .None
+    pub buzz_depth: Option<f64> = .None
+    pub vary_pitch: Option<f64> = .Some(0.04)
+    pub norm: Option<bool> = .None
+}
+
+/// A thump exciter from the core fields and its optional fields.
+pub fn thump_full(hz: Json, drop: f64, tau: f64, rise: f64, extra: ThumpExtra) -> Json {
+    let out = typed("thump")
+    json_put(mut out, "hz", hz.clone())
+    json_put(mut out, "drop", json_float(drop))
+    json_put(mut out, "tau", json_float(tau))
+    json_put(mut out, "rise", json_float(rise))
+    put_opt(mut out, "drop_tau", extra.drop_tau)
+    put_opt(mut out, "am_hz", extra.am_hz)
+    put_opt(mut out, "am_depth", extra.am_depth)
+    if extra.buzz_hz is .Some(value) { json_put(mut out, "buzz_hz", value.clone()) }
+    put_opt(mut out, "buzz_depth", extra.buzz_depth)
+    put_opt(mut out, "vary_pitch", extra.vary_pitch)
+    if extra.norm is .Some(value) { json_put(mut out, "norm", json_bool(value)) }
+    out
+}
+
+/// A thump in the common form: pitch wobble 0.04, nothing else optional.
+pub fn thump(hz: Json, drop: f64, tau: f64, rise: f64) -> Json {
+    thump_full(hz, drop, tau, rise, ThumpExtra {})
+}
+
+/// The optional fields of a noise exciter.
+@derive(Copy)
+pub struct NoiseExtra {
+    pub tau2: Option<f64> = .None
+    pub mix2: Option<f64> = .None
+    pub gate_hz: Option<f64> = .None
+    pub gate: Option<f64> = .None
+    pub norm: Option<bool> = .None
+}
+
+/// A noise exciter from the core fields and its optional fields.
+pub fn noise_full(lo: f64, hi: f64, tau: f64, attack: f64, order: u64, extra: NoiseExtra) -> Json {
+    let out = typed("noise")
+    json_put(mut out, "lo", json_float(lo))
+    json_put(mut out, "hi", json_float(hi))
+    json_put(mut out, "order", json_int(order.to_i64()))
+    json_put(mut out, "attack", json_float(attack))
+    json_put(mut out, "tau", json_float(tau))
+    put_opt(mut out, "tau2", extra.tau2)
+    put_opt(mut out, "mix2", extra.mix2)
+    put_opt(mut out, "gate_hz", extra.gate_hz)
+    put_opt(mut out, "gate", extra.gate)
+    if extra.norm is .Some(value) { json_put(mut out, "norm", json_bool(value)) }
+    out
+}
+
+/// A plain noise exciter with no optional fields.
+pub fn noise(lo: f64, hi: f64, tau: f64, attack: f64, order: u64) -> Json {
+    noise_full(lo, hi, tau, attack, order, NoiseExtra {})
+}
+
+/// The optional fields of a partials exciter.
+@derive(Copy)
+pub struct PartialsExtra {
+    pub detune: Option<f64> = .None
+    pub random_phase: bool = false
+    pub norm: Option<bool> = .None
+}
+
+fn partial_rows(specs: Vec<(f64, f64, f64)>) -> Json {
+    let rows: Vec<Json> = Vec.with_capacity(specs.len())
+    for spec in specs {
+        rows.push(json_array([json_float(spec.0), json_float(spec.1), json_float(spec.2)]))
+    }
+    json_array(rows)
+}
+
+/// A partials exciter from its rows and optional fields.
+pub fn partials_full(specs: Vec<(f64, f64, f64)>, attack: f64, extra: PartialsExtra) -> Json {
+    let out = typed("partials")
+    json_put(mut out, "partials", partial_rows(specs))
+    json_put(mut out, "attack", json_float(attack))
+    put_opt(mut out, "detune", extra.detune)
+    if extra.random_phase { json_put(mut out, "random_phase", json_bool(true)) }
+    if extra.norm is .Some(value) { json_put(mut out, "norm", json_bool(value)) }
+    out
+}
+
+/// A partials exciter in the common form: detune 0.015 and random phase, as `gen_new_sounds.partials` wrote.
+pub fn partials(specs: Vec<(f64, f64, f64)>, attack: f64) -> Json {
+    partials_full(specs, attack, PartialsExtra { detune: .Some(0.015), random_phase: true })
+}
+
+/// A place-bed partials exciter: rows rounded as `place_lib.partials` rounded them, norm always written.
+pub fn place_partials(specs: Vec<(f64, f64, f64)>, attack: f64, detune: Option<f64>, random_phase: bool) -> Json {
+    let rounded_specs: Vec<(f64, f64, f64)> = Vec.with_capacity(specs.len())
+    for spec in specs {
+        rounded_specs.push((round2(spec.0), round4(spec.1), round4(spec.2)))
+    }
+    partials_full(rounded_specs, attack, PartialsExtra { detune, random_phase, norm: .Some(true) })
+}
+
+/// The optional fields of a whoosh exciter.
+@derive(Copy)
+pub struct WhooshExtra {
+    pub q: Option<f64> = .None
+    pub am_hz: Option<f64> = .None
+    pub am_depth: Option<f64> = .None
+}
+
+/// A whoosh exciter from its sweep and optional fields.
+pub fn whoosh(center: f64, width: f64, f0: f64, f1: f64, extra: WhooshExtra) -> Json {
+    let out = typed("whoosh")
+    json_put(mut out, "center", json_float(center))
+    json_put(mut out, "width", json_float(width))
+    json_put(mut out, "f0", json_float(f0))
+    json_put(mut out, "f1", json_float(f1))
+    put_opt(mut out, "q", extra.q)
+    put_opt(mut out, "am_hz", extra.am_hz)
+    put_opt(mut out, "am_depth", extra.am_depth)
+    out
+}
+
+/// The slip settings of a rub exciter, defaulting to the fight and place sketches' values.
+@derive(Copy)
+pub struct RubExtra {
+    pub slip: f64 = 170.0
+    pub slip_depth: f64 = 0.55
+    pub q: f64 = 0.16
+    pub attack: f64 = 0.012
+}
+
+/// A rub exciter.
+pub fn rub(dur: f64, f0: f64, f1: f64, extra: RubExtra) -> Json {
+    let out = typed("rub")
+    json_put(mut out, "dur", json_float(dur))
+    json_put(mut out, "f0", json_float(f0))
+    json_put(mut out, "f1", json_float(f1))
+    json_put(mut out, "slip", json_float(extra.slip))
+    json_put(mut out, "slip_depth", json_float(extra.slip_depth))
+    json_put(mut out, "q", json_float(extra.q))
+    json_put(mut out, "attack", json_float(extra.attack))
+    out
+}
+
+/// The optional fields of a pops exciter, defaulting to `gen_new_sounds.pops` values (amp_tau written).
+@derive(Copy)
+pub struct PopsExtra {
+    pub len_lo: f64 = 0.006
+    pub len_hi: f64 = 0.028
+    pub fall_lo: f64 = 0.4
+    pub fall_hi: f64 = 1.6
+    pub fall_tau: f64 = 0.006
+    pub decay: f64 = 0.01
+    pub amp_tau: Option<f64> = .Some(0.12)
+}
+
+/// A pops exciter.
+pub fn pops(count: u64, dur: f64, lo: f64, hi: f64, extra: PopsExtra) -> Json {
+    let out = typed("pops")
+    json_put(mut out, "count", json_int(count.to_i64()))
+    json_put(mut out, "dur", json_float(dur))
+    json_put(mut out, "lo", json_float(lo))
+    json_put(mut out, "hi", json_float(hi))
+    json_put(mut out, "len_lo", json_float(extra.len_lo))
+    json_put(mut out, "len_hi", json_float(extra.len_hi))
+    json_put(mut out, "fall_lo", json_float(extra.fall_lo))
+    json_put(mut out, "fall_hi", json_float(extra.fall_hi))
+    json_put(mut out, "fall_tau", json_float(extra.fall_tau))
+    json_put(mut out, "decay", json_float(extra.decay))
+    put_opt(mut out, "amp_tau", extra.amp_tau)
+    out
+}
+
+/// A bubbles exciter.
+pub fn bubbles(size: f64, density: f64, decay: f64, rise: f64, spread: f64) -> Json {
+    let out = typed("bubbles")
+    json_put(mut out, "size", json_float(size))
+    json_put(mut out, "density", json_float(density))
+    json_put(mut out, "decay", json_float(decay))
+    json_put(mut out, "rise", json_float(rise))
+    json_put(mut out, "spread", json_float(spread))
+    out
+}
+
+/// A place-bed bubbles exciter: the bubble size rounded to 6 places, as `place_lib.bubbles` wrote it.
+pub fn place_bubbles(size: f64, density: f64, decay: f64, rise: f64, spread: f64) -> Json {
+    bubbles(rounded(size, 6), density, decay, rise, spread)
+}
+
+/// A grit exciter.
+pub fn grit(density: f64, size: f64, spread: f64, decay: f64, tone: f64) -> Json {
+    let out = typed("grit")
+    json_put(mut out, "density", json_float(density))
+    json_put(mut out, "size", json_float(size))
+    json_put(mut out, "spread", json_float(spread))
+    json_put(mut out, "decay", json_float(decay))
+    json_put(mut out, "tone", json_float(tone))
+    out
+}
+
+/// A chatter exciter.
+pub fn chatter(count: u64, spread: f64, width: f64) -> Json {
+    let out = typed("chatter")
+    json_put(mut out, "count", json_int(count.to_i64()))
+    json_put(mut out, "spread", json_float(spread))
+    json_put(mut out, "width", json_float(width))
+    out
+}
+
+/// A squelch exciter, with the rounding both Python builders applied.
+pub fn squelch(dur: f64, rate: f64, lo: f64, hi: f64, bright: f64, tail: f64, drive: f64 = 3.2, bias: f64 = 0.1) -> Json {
+    let out = typed("squelch")
+    json_put(mut out, "dur", json_float(round4(dur)))
+    json_put(mut out, "rate", json_float(round2(rate)))
+    json_put(mut out, "lo", json_float(round1(lo)))
+    json_put(mut out, "hi", json_float(round1(hi)))
+    json_put(mut out, "bright", json_float(round3(bright)))
+    json_put(mut out, "tail", json_float(round3(tail)))
+    json_put(mut out, "drive", json_float(round3(drive)))
+    json_put(mut out, "bias", json_float(round3(bias)))
+    out
+}
+
+/// A spray exciter (the gore spray), duration rounded to 4 places.
+pub fn spray(count: u64, dur: f64, lo: f64, hi: f64, peak: f64, spread: f64) -> Json {
+    let out = typed("spray")
+    json_put(mut out, "count", json_int(count.to_i64()))
+    json_put(mut out, "dur", json_float(round4(dur)))
+    json_put(mut out, "lo", json_float(lo))
+    json_put(mut out, "hi", json_float(hi))
+    json_put(mut out, "peak", json_float(peak))
+    json_put(mut out, "spread", json_float(spread))
+    out
+}
+
+/// A flow exciter.
+pub fn flow(speed: f64, size: f64, turbulence: f64, tone: f64) -> Json {
+    let out = typed("flow")
+    json_put(mut out, "speed", json_float(speed))
+    json_put(mut out, "size", json_float(size))
+    json_put(mut out, "turbulence", json_float(turbulence))
+    json_put(mut out, "tone", json_float(tone))
+    out
+}
+
+/// A throat exciter; pressure, pitch and growl may each be a number or a curve.
+pub fn throat(pressure: Json, pitch: Json, growl: Json) -> Json {
+    let out = typed("throat")
+    json_put(mut out, "pressure", pressure.clone())
+    json_put(mut out, "pitch", pitch.clone())
+    json_put(mut out, "growl", growl.clone())
+    out
+}
+
+/// A crowd exciter (the battle-calm voices).
+pub fn crowd(count: u64, dur_lo: f64, dur_hi: f64, pitch_lo: f64, pitch_hi: f64, form_lo: f64, form_hi: f64, bw_lo: f64, bw_hi: f64, bend: f64, walk: f64, cut: f64, shelf_hz: f64, shelf: f64) -> Json {
+    let out = typed("crowd")
+    json_put(mut out, "count", json_int(count.to_i64()))
+    json_put(mut out, "dur_lo", json_float(dur_lo))
+    json_put(mut out, "dur_hi", json_float(dur_hi))
+    json_put(mut out, "pitch_lo", json_float(pitch_lo))
+    json_put(mut out, "pitch_hi", json_float(pitch_hi))
+    json_put(mut out, "form_lo", json_float(form_lo))
+    json_put(mut out, "form_hi", json_float(form_hi))
+    json_put(mut out, "bw_lo", json_float(bw_lo))
+    json_put(mut out, "bw_hi", json_float(bw_hi))
+    json_put(mut out, "bend", json_float(bend))
+    json_put(mut out, "walk", json_float(walk))
+    json_put(mut out, "cut", json_float(cut))
+    json_put(mut out, "shelf_hz", json_float(shelf_hz))
+    json_put(mut out, "shelf", json_float(shelf))
+    out
+}
+
+test "layers: builders write the keys the Python helpers wrote" {
+    let layer1 = layer(0.006, json_float(1.5), 0.05, strike(0.86, 2.0, 0.5), LayerExtra {})
+    assert dumps(layer1) == "{\"at\":0.006,\"gain\":1.5,\"pan\":0.05,\"exciter\":{\"type\":\"strike\",\"hardness\":0.86,\"velocity\":2.0,\"mass\":0.5,\"restitution\":0.25,\"bounces\":0}}"
+    let th = thump(json_float(205.0), 0.25, 0.018, 0.0016)
+    assert dumps(th) == "{\"type\":\"thump\",\"hz\":205.0,\"drop\":0.25,\"tau\":0.018,\"rise\":0.0016,\"vary_pitch\":0.04}"
+    let th2 = thump_full(json_float(96.0), 0.5, 0.1, 0.003, ThumpExtra { vary_pitch: .None })
+    assert dumps(th2) == "{\"type\":\"thump\",\"hz\":96.0,\"drop\":0.5,\"tau\":0.1,\"rise\":0.003}"
+    let nz = noise(350.0, 1700.0, 0.007, 0.002, 2)
+    assert dumps(nz) == "{\"type\":\"noise\",\"lo\":350.0,\"hi\":1700.0,\"order\":2,\"attack\":0.002,\"tau\":0.007}"
+    let pl = place_layer(th.clone(), 1.234567, json_float(0.123456), 0.5, PlaceLayerExtra { distance: 12.0 })
+    assert dumps(pl) == "{\"at\":1.2346,\"gain\":0.12346,\"pan\":0.5,\"distance\":12.0,\"send\":1.5,\"exciter\":{\"type\":\"thump\",\"hz\":205.0,\"drop\":0.25,\"tau\":0.018,\"rise\":0.0016,\"vary_pitch\":0.04}}"
+}

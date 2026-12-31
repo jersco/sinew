@@ -1,0 +1,446 @@
+/// Rebalancing the place beds so they can loop for minutes without single events sticking out:
+/// a full steady floor per measure band, the original event schedule softened under it, and
+/// extra short popper events per band, with a feedback pass that keeps the loudest 50 ms level
+/// and the band shares inside their limits.
+namespace patchwork
+
+struct PlaceConfig {
+    target: Vec<f64>
+    q: f64
+    family: str
+    lim_ev: f64
+    lim_move: f64
+    rate_mask: Vec<f64>
+    pop_rate_mul: f64
+}
+
+fn place_config(name: str) -> PlaceConfig {
+    let ones: Vec<f64> = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+    if name == "fire" {
+        return PlaceConfig { target: [28.0, 8.0, 14.0, 38.0, 11.0, 0.0], q: 0.50, family: "drop", lim_ev: 10.0, lim_move: 20.0, rate_mask: ones, pop_rate_mul: 2.8 }
+    }
+    if name == "river" {
+        return PlaceConfig { target: [2.0, 7.0, 19.0, 40.0, 26.0, 5.0], q: 0.42, family: "drop", lim_ev: 10.0, lim_move: 20.0, rate_mask: ones, pop_rate_mul: 2.8 }
+    }
+    if name == "rain" {
+        return PlaceConfig { target: [0.0, 14.0, 37.0, 21.0, 23.0, 6.0], q: 0.42, family: "drop", lim_ev: 10.0, lim_move: 20.0, rate_mask: ones, pop_rate_mul: 2.8 }
+    }
+    if name == "wind_hill" {
+        return PlaceConfig { target: [1.0, 27.0, 33.0, 25.0, 13.0, 1.0], q: 0.50, family: "air", lim_ev: 10.0, lim_move: 20.0, rate_mask: ones, pop_rate_mul: 2.8 }
+    }
+    if name == "storm" {
+        return PlaceConfig { target: [33.0, 34.0, 32.0, 1.0, 0.0, 0.0], q: 0.52, family: "air", lim_ev: 16.0, lim_move: 26.0, rate_mask: [1.2, 1.0, 1.0, 0.3, 0.15, 0.1], pop_rate_mul: 2.4 }
+    }
+    if name == "forest_day" {
+        return PlaceConfig { target: [0.0, 12.0, 54.0, 23.0, 10.0, 1.0], q: 0.48, family: "drop", lim_ev: 10.0, lim_move: 20.0, rate_mask: ones, pop_rate_mul: 2.8 }
+    }
+    if name == "forest_night" {
+        return PlaceConfig { target: [0.0, 25.0, 33.0, 8.0, 28.0, 5.0], q: 0.46, family: "drop", lim_ev: 10.0, lim_move: 20.0, rate_mask: ones, pop_rate_mul: 2.8 }
+    }
+    if name == "swamp" {
+        return PlaceConfig { target: [0.0, 43.0, 31.0, 7.0, 16.0, 2.0], q: 0.46, family: "drop", lim_ev: 10.0, lim_move: 20.0, rate_mask: ones, pop_rate_mul: 2.8 }
+    }
+    if name == "city_day" {
+        return PlaceConfig { target: [1.0, 34.0, 50.0, 9.0, 5.0, 1.0], q: 0.48, family: "thud", lim_ev: 10.0, lim_move: 20.0, rate_mask: ones, pop_rate_mul: 2.8 }
+    }
+    if name == "city_night" {
+        return PlaceConfig { target: [6.0, 53.0, 33.0, 4.0, 2.0, 1.0], q: 0.46, family: "thud", lim_ev: 10.0, lim_move: 20.0, rate_mask: ones, pop_rate_mul: 2.8 }
+    }
+    PlaceConfig { target: [23.0, 62.0, 13.0, 2.0, 0.0, 0.0], q: 0.48, family: "thud", lim_ev: 10.0, lim_move: 20.0, rate_mask: [1.2, 1.1, 1.0, 0.9, 0.3, 0.0], pop_rate_mul: 2.8 }
+}
+
+fn baseline_events(name: str) -> Vec<f64> {
+    if name == "fire" { return [1.4, 1.0, 2.6, 3.6, 3.3, 2.5].clone() }
+    if name == "river" { return [1.1, 0.0, 0.6, 1.6, 0.9, 0.0].clone() }
+    if name == "rain" { return [2.4, 1.8, 1.6, 2.1, 0.1, 0.0].clone() }
+    if name == "wind_hill" { return [1.8, 0.9, 0.9, 0.2, 0.0, 0.0].clone() }
+    if name == "storm" { return [1.2, 0.9, 1.1, 1.3, 0.7, 0.3].clone() }
+    if name == "forest_day" { return [1.2, 0.8, 0.8, 2.1, 0.8, 0.3].clone() }
+    if name == "forest_night" { return [0.9, 0.5, 0.2, 0.1, 1.1, 0.0].clone() }
+    if name == "swamp" { return [1.0, 1.7, 2.1, 0.6, 0.1, 0.0].clone() }
+    if name == "city_day" { return [1.9, 2.0, 2.1, 2.0, 0.0, 0.0].clone() }
+    if name == "city_night" { return [2.3, 2.0, 1.1, 1.1, 0.0, 0.0].clone() }
+    [1.5, 2.9, 2.8, 2.1, 0.3, 0.0].clone()
+}
+
+/// The rebalance order of the beds.
+pub fn rebalance_order() -> Vec<str> {
+    ["fire".clone(), "river".clone(), "rain".clone(), "wind_hill".clone(), "storm".clone(), "forest_day".clone(), "forest_night".clone(), "swamp".clone(), "city_day".clone(), "city_night".clone(), "horde".clone()]
+}
+
+fn rebalance_wave_gain(mut rng: numbers.Rng, seconds: f64, count: u64, base: f64, depth: f64) -> Vec<(f64, f64)> {
+    let ts = numbers.linspace(0.0, seconds, count)
+    let points: Vec<(f64, f64)> = Vec.with_capacity(count)
+    let v: f64 = 0.0
+    for t in ts {
+        v = v * 0.55 + rng.normal(0.0, 1.0) * 0.65
+        let value = if base * (1.0 + depth * v) > 0.02 { base * (1.0 + depth * v) } else { 0.02 }
+        points.push((round3(t), rounded(value, 6)))
+    }
+    if !points.is_empty() {
+        let last = points.len() - 1u64
+        points[last] = (points[last].0, points[0].1)
+    }
+    points
+}
+
+fn floor_layers(mut rng: numbers.Rng, seconds: f64, gains: Vec<f64>, depth: f64) -> Vec<Json> {
+    let layers: Vec<Json> = []
+    let bands = measure_bands()
+    for b in 0..6u64 {
+        let g = gains[b]
+        if g <= 0.0 { continue }
+        let lo = bands[b].0
+        let hi = bands[b].1
+        let rows: Vec<(f64, f64, u64, f64)> = [(-0.42, 0.74, 17, depth), (0.38, 0.58, 23, depth * 0.9)]
+        for row in rows {
+            let base = if g * row.1 > 0.00001 { g * row.1 } else { 0.00001 }
+            let curve = json_curve(rebalance_wave_gain(mut rng, seconds, row.2, base, row.3))
+            let exc_lo = if lo > 22.0 { lo } else { 22.0 }
+            let exc_hi = if hi < 9500.0 { hi } else { 9500.0 }
+            layers.push(raw_layer(0.0, curve, row.0, noise(exc_lo, exc_hi, 0.0, 0.4, 4), LayerExtra {}))
+        }
+    }
+    layers
+}
+
+fn make_poppers(mut rng: numbers.Rng, seconds: f64, family: str, rates: Vec<f64>, gains: Vec<f64>) -> Vec<Json> {
+    let layers: Vec<Json> = []
+    let bands = measure_bands()
+    for b in 0..6u64 {
+        let rate = rates[b]
+        if rate <= 0.0 || gains[b] <= 0.0 { continue }
+        let rounded_count = rounded(rate * seconds, 0).to_i64()
+        let n_ev: u64 = if rounded_count < 1 { 1 } else { rounded_count.to_u64() }
+        let ts = numbers.sorted_values(rng.uniform_n(0.08, seconds - 0.25, n_ev))
+        let lo = bands[b].0
+        let hi = bands[b].1
+        for t0 in ts {
+            let pan = rng.uniform(-0.85, 0.85)
+            let d = 0.5 + 6.0 * rng.random().pow(2.0)
+            let g = gains[b] * (0.4 + 0.6 * rng.random().pow(0.75))
+            let f_lo = lo * 1.06
+            let f_hi = if hi * 0.94 > lo * 1.3 { hi * 0.94 } else { lo * 1.3 }
+            let exciter: Json = json_null()
+            let dur: f64 = 0.0
+            if family == "air" {
+                let width = rng.uniform(0.007, 0.011)
+                exciter = whoosh(round4(width * 2.0), round4(width), round1(f_lo), round1(f_hi), WhooshExtra { q: .Some(0.42) })
+                dur = round3(width * 7.0 + 0.03)
+            } else if family == "thud" && b <= 2u64 {
+                let fc = (f_lo * f_hi).sqrt()
+                let tau = if b <= 1u64 { 0.016 } else { 0.012 }
+                exciter = thump_full(json_float(round1(fc)), 0.35, tau, 0.0016, ThumpExtra { drop_tau: .Some(0.012), vary_pitch: .Some(0.0) })
+                dur = if b <= 1u64 { 0.075 } else { 0.06 }
+            } else {
+                let tau = if b >= 2u64 { round4(rng.uniform(0.004, 0.007)) } else { round4(rng.uniform(0.007, 0.011)) }
+                exciter = noise(round1(f_lo), round1(f_hi), tau, 0.0006, 2)
+                dur = if b >= 2u64 { 0.04 } else { 0.065 }
+            }
+            let layer_obj = json_empty_object()
+            json_put(mut layer_obj, "at", json_float(round4(t0)))
+            json_put(mut layer_obj, "gain", json_float(rounded(g, 7)))
+            json_put(mut layer_obj, "pan", json_float(round3(pan)))
+            json_put(mut layer_obj, "distance", json_float(round2(d)))
+            json_put(mut layer_obj, "send", json_float(round3(0.18 + d / 25.0)))
+            json_put(mut layer_obj, "dur", json_float(dur))
+            json_put(mut layer_obj, "exciter", exciter.clone())
+            layers.push(layer_obj)
+        }
+    }
+    layers
+}
+
+struct RenderEval {
+    raw_rms: f64
+    wav_rms: f64
+    shares: Vec<f64>
+    frame_bands: Vec<Vec<f64>>
+}
+
+fn render_eval(patch: Json) -> RenderEval {
+    let empty = RenderEval { raw_rms: 0.0, wav_rms: 0.0, shares: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0].clone(), frame_bands: [] }
+    let p = foundry.read_patch(std.bytes.of_str(dumps(patch.clone()))) catch { _ => return empty }
+    let (stereo, stats) = foundry.render_patch_stats(p, .None, 0.0)
+    let raw_sq: f64 = 0.0
+    for stat in stats.clone() {
+        raw_sq += stat.out_rms.to_f64() * stat.out_rms.to_f64()
+    }
+    let frames_n = stereo.left.len()
+    let energy: f64 = 0.0
+    let mono: Vec<f64> = Vec.with_capacity(frames_n)
+    for i in 0..frames_n {
+        let l = stereo.left[i].to_f64()
+        let r = stereo.right[i].to_f64()
+        energy += l * l + r * r
+        mono.push(0.5 * (l + r))
+    }
+    let wav_rms = if frames_n > 0u64 { (energy / (2u64 * frames_n).to_f64()).sqrt() } else { 0.0 }
+    let frame_bands = sliding_band_powers(mono)
+    let means: Vec<f64> = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0].clone()
+    for frame in frame_bands.clone() {
+        for b in 0..6u64 {
+            means[b] += frame[b]
+        }
+    }
+    if !frame_bands.is_empty() {
+        for b in 0..6u64 {
+            means[b] /= frame_bands.len().to_f64()
+        }
+    }
+    let total: f64 = 0.0
+    for value in means.clone() {
+        total += value
+    }
+    let denom = if total > 0.000000000000000001 { total } else { 0.000000000000000001 }
+    let shares: Vec<f64> = Vec.with_capacity(6)
+    for value in means.clone() {
+        shares.push(value / denom)
+    }
+    RenderEval { raw_rms: raw_sq.sqrt(), wav_rms, shares, frame_bands }
+}
+
+fn band_means(frame_bands: Vec<Vec<f64>>) -> Vec<f64> {
+    let means: Vec<f64> = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0].clone()
+    for frame in frame_bands.clone() {
+        for b in 0..6u64 {
+            means[b] += frame[b]
+        }
+    }
+    if !frame_bands.is_empty() {
+        for b in 0..6u64 {
+            means[b] /= frame_bands.len().to_f64()
+        }
+    }
+    means
+}
+
+fn percentile_of(frame_bands: Vec<Vec<f64>>, band: u64, q: f64) -> f64 {
+    let column: Vec<f64> = Vec.with_capacity(frame_bands.len())
+    for frame in frame_bands {
+        column.push(frame[band])
+    }
+    numbers.percentile(column.clone(), q)
+}
+
+fn with_layers(base: Json, layers: Vec<Json>) -> Json {
+    let out = base.clone()
+    json_put(mut out, "layers", json_array(layers.clone()))
+    out
+}
+
+/// Rebalances one place bed from its generated form, as `rebalance_places.build` did.
+pub fn rebalance_patch(base_patch: Json, name: str) -> Json {
+    let cfg = place_config(name.clone())
+    let seconds = json_as_float(json_get(base_patch.clone(), "seconds"))
+    let order_index: u64 = 0
+    for i in 0..rebalance_order().len() {
+        if rebalance_order()[i] == name { order_index = i }
+    }
+    let seed = 5000u64 + order_index
+    let base_layers = json_get(base_patch.clone(), "layers")
+    let ev_layers: Vec<Json> = []
+    for i in 0..base_layers.items.len() {
+        let lay = base_layers.items[i].clone()
+        if json_has(lay.clone(), "dur") {
+            ev_layers.push(lay)
+        }
+    }
+    let target_raw = cfg.target.clone()
+    let target_sum: f64 = 0.0
+    for value in target_raw.clone() {
+        target_sum += value
+    }
+    let t: Vec<f64> = Vec.with_capacity(6)
+    for value in target_raw.clone() {
+        t.push(value / target_sum)
+    }
+    let q = cfg.q
+    let ev_eval = render_eval(with_layers(base_patch.clone(), ev_layers.clone()))
+    let rms_e = ev_eval.raw_rms
+    let sc_e = (rms_e / (if ev_eval.wav_rms > 0.000000000001 { ev_eval.wav_rms } else { 0.000000000001 })).pow(2.0)
+    let e_means = band_means(ev_eval.frame_bands.clone())
+    let e_abs: Vec<f64> = Vec.with_capacity(6)
+    for b in 0..6u64 {
+        e_abs.push(e_means[b] * sc_e)
+    }
+    let e_total: f64 = 0.0
+    for value in e_abs.clone() {
+        e_total += value
+    }
+    let bands_e: Vec<f64> = Vec.with_capacity(6)
+    for b in 0..6u64 {
+        bands_e.push(e_abs[b] / (if e_total > 0.000000000000000001 { e_total } else { 0.000000000000000001 }))
+    }
+    let e_tot = rms_e * rms_e
+    let k_total = e_tot / q
+    let floor_target: Vec<f64> = Vec.with_capacity(6)
+    for b in 0..6u64 {
+        let want = k_total * t[b] - e_tot * bands_e[b]
+        let floor_min = 0.006 * k_total
+        floor_target.push(if want > floor_min { want } else { floor_min })
+    }
+    let f_total: f64 = 0.0
+    for value in floor_target.clone() {
+        f_total += value
+    }
+    let f_shares: Vec<f64> = Vec.with_capacity(6)
+    for value in floor_target.clone() {
+        f_shares.push(value / f_total)
+    }
+    let bands_edges = measure_bands()
+    let gains: Vec<f64> = Vec.with_capacity(6)
+    for b in 0..6u64 {
+        let fb = if f_shares[b] > 0.000001 { f_shares[b] } else { 0.000001 }
+        let g = 0.06 * (fb * 24000.0 / (bands_edges[b].1 - bands_edges[b].0)).sqrt()
+        if g < 0.0001 { g = 0.0 }
+        gains.push(g)
+    }
+    let depth = 0.2
+    let rms_f: f64 = 0.0
+    for _it in 0..14u64 {
+        let floor_rng = numbers.Rng.from_seed(seed)
+        let floor = floor_layers(mut floor_rng, seconds, gains.clone(), depth)
+        let floored_eval = render_eval(with_layers(base_patch.clone(), floor))
+        rms_f = floored_eval.raw_rms
+        let shares_f = floored_eval.shares.clone()
+        let worst: f64 = 0.0
+        for b in 0..6u64 {
+            let drift = (shares_f[b] - f_shares[b]).abs()
+            if drift > worst { worst = drift }
+        }
+        if worst < 0.0025 { break }
+        for b in 0..6u64 {
+            if gains[b] > 0.0 && f_shares[b] > 0.0 {
+                let rr = (f_shares[b] / (if shares_f[b] > 0.000000001 { shares_f[b] } else { 0.000000001 })).sqrt()
+                gains[b] *= numbers.clip_value(rr, 0.6, 1.7)
+            }
+        }
+    }
+    let scale_f = f_total.sqrt() / (if rms_f > 0.000000000001 { rms_f } else { 0.000000000001 })
+    let floor_gains: Vec<f64> = Vec.with_capacity(6)
+    for b in 0..6u64 {
+        floor_gains.push(gains[b] * scale_f)
+    }
+    let baseline = baseline_events(name.clone())
+    let pop_rates_input: Vec<f64> = Vec.with_capacity(6)
+    for b in 0..6u64 {
+        pop_rates_input.push(baseline[b] * cfg.pop_rate_mul * cfg.rate_mask[b])
+    }
+    let unit_rng = numbers.Rng.from_seed(seed + 17u64)
+    let unit = make_poppers(mut unit_rng, seconds, cfg.family.clone(), pop_rates_input.clone(), [1.0, 1.0, 1.0, 1.0, 1.0, 1.0].clone())
+    let unit_eval = render_eval(with_layers(base_patch.clone(), unit))
+    let sc_p = (unit_eval.raw_rms / (if unit_eval.wav_rms > 0.000000000001 { unit_eval.wav_rms } else { 0.000000000001 })).pow(2.0)
+    let p99: Vec<f64> = Vec.with_capacity(6)
+    for b in 0..6u64 {
+        p99.push(percentile_of(unit_eval.frame_bands.clone(), b, 99.5) * sc_p)
+    }
+    let floor_rng2 = numbers.Rng.from_seed(seed)
+    let floor_eval = render_eval(with_layers(base_patch.clone(), floor_layers(mut floor_rng2, seconds, floor_gains.clone(), depth)))
+    let sc_f = (floor_eval.raw_rms / (if floor_eval.wav_rms > 0.000000000001 { floor_eval.wav_rms } else { 0.000000000001 })).pow(2.0)
+    let f_means = band_means(floor_eval.frame_bands.clone())
+    let f_abs: Vec<f64> = Vec.with_capacity(6)
+    for b in 0..6u64 {
+        f_abs.push(f_means[b] * sc_f)
+    }
+    let ten: f64 = 10.0
+    let snr_factor = ten.pow(12.0 / 10.0)
+    let pop_gains: Vec<f64> = Vec.with_capacity(6)
+    for b in 0..6u64 {
+        let pg = ((f_abs[b] + e_abs[b]) * snr_factor / (if p99[b] > 0.000000000001 { p99[b] } else { 0.000000000001 })).sqrt()
+        if pop_rates_input[b] <= 0.0 { pg = 0.0 }
+        pop_gains.push(pg)
+    }
+    let lim_ev = cfg.lim_ev
+    let lim_move = cfg.lim_move
+    let best_patch = with_layers(base_patch.clone(), [])
+    let best_first: i64 = 100
+    let best_second: f64 = 0.0
+    let have_best = false
+    for it in 0..9u64 {
+        let pop_rng = numbers.Rng.from_seed(seed + 17u64)
+        let pops = make_poppers(mut pop_rng, seconds, cfg.family.clone(), pop_rates_input.clone(), pop_gains.clone())
+        let floor_rng3 = numbers.Rng.from_seed(seed)
+        let floors = floor_layers(mut floor_rng3, seconds, floor_gains.clone(), depth)
+        let combined: Vec<Json> = []
+        for lay in floors.clone() { combined.push(lay.clone()) }
+        for lay in ev_layers.clone() { combined.push(lay.clone()) }
+        for lay in pops.clone() { combined.push(lay.clone()) }
+        let at_values: Vec<f64> = Vec.with_capacity(combined.len())
+        for lay in combined.clone() {
+            at_values.push(json_as_float(json_get(lay, "at")))
+        }
+        let order = numbers.argsort(at_values.clone())
+        let sorted_layers: Vec<Json> = Vec.with_capacity(combined.len())
+        for index in order.clone() {
+            sorted_layers.push(combined[index].clone())
+        }
+        let candidate = with_layers(base_patch.clone(), sorted_layers)
+        let channels = patch_channels(candidate.clone())
+        let mono = mono_mix(channels)
+        let measured = place_look(mono.clone())
+        let e50 = ev50_db(mono.clone())
+        let mv = numbers.maximum(measured.move_db.clone())
+        let deficit: f64 = 0.0
+        for b in 0..6u64 {
+            let short = baseline[b] - measured.events[b]
+            if short > 0.0 { deficit += short }
+        }
+        let band_drift: f64 = 0.0
+        for b in 0..6u64 {
+            let drift = (measured.bands[b].to_f64() / 100.0 - t[b]).abs()
+            if drift > band_drift { band_drift = drift }
+        }
+        let ok = deficit <= 0.000001 && mv <= lim_move && e50 <= lim_ev && band_drift < 0.04
+        let score_first: i64 = if ok { 0 } else { 1 }
+        let score_second = deficit * 3.0
+        if mv > lim_move { score_second += (mv - lim_move) * 0.5 }
+        if e50 > lim_ev { score_second += (e50 - lim_ev) * 2.0 }
+        if !have_best || score_first < best_first || (score_first == best_first && score_second < best_second) {
+            best_patch = candidate.clone()
+            best_first = score_first
+            best_second = score_second
+            have_best = true
+        }
+        if ok && it >= 1u64 { break }
+        for b in 0..6u64 {
+            if pop_rates_input[b] <= 0.0 { continue }
+            let tgt = baseline[b] * 1.14 + 0.06
+            if measured.events[b] < tgt * 0.95 {
+                pop_gains[b] *= 1.22
+            } else if measured.events[b] > tgt * 1.7 || (measured.events[b] > tgt * 1.25 && e50 > lim_ev - 0.7) {
+                pop_gains[b] *= 0.88
+            }
+            if measured.events[b] == 0.0 && pop_rates_input[b] > 0.0 {
+                pop_gains[b] *= 1.3
+            }
+        }
+        if e50 > lim_ev - 0.3 {
+            for b in 0..6u64 {
+                pop_gains[b] *= 0.94
+            }
+        }
+        for b in 0..6u64 {
+            if floor_gains[b] > 0.0 {
+                let denom_pct = measured.bands[b].to_f64() / 100.0
+                let rr = (t[b] / (if denom_pct > 0.000000001 { denom_pct } else { 0.000000001 })).sqrt()
+                floor_gains[b] *= numbers.clip_value(rr.pow(0.5), 0.78, 1.28)
+            }
+        }
+    }
+    best_patch.clone()
+}
+
+/// The rebalanced beds, each built from its generated form.
+pub fn rebalance_places_patches() -> Vec<PatchFile> {
+    let bases = places_patches()
+    let out: Vec<PatchFile> = []
+    for name in rebalance_order() {
+        for base in bases.clone() {
+            if base.name == name.clone() {
+                out.push(patch_file(name.clone(), rebalance_patch(base.value.clone(), name.clone())))
+            }
+        }
+    }
+    out
+}

@@ -1,0 +1,228 @@
+/// Measuring a rendered bed the way `reference/place.py` measured WAV files: band shares of
+/// energy, how often events stand out of their band, how much each band breathes, and tonality.
+namespace patchwork
+
+/// The six measure bands in Hz.
+pub fn measure_bands() -> Vec<(f64, f64)> {
+    [(20.0, 120.0), (120.0, 350.0), (350.0, 1000.0), (1000.0, 2500.0), (2500.0, 5000.0), (5000.0, 10000.0)]
+}
+
+/// What a bed measures, in `place.look` terms.
+pub struct PlaceLook {
+    pub bands: Vec<i64>
+    pub loud: Vec<i64>
+    pub events: Vec<f64>
+    pub move_db: Vec<f64>
+    pub tone: f64
+}
+
+/// Per-frame band powers of the mono signal: 2048-sample Hann windows every 960 samples,
+/// as `sliding_window_view(mono, 2048)[::960] * hanning(2048)` with an rfft power spectrum.
+pub fn sliding_band_powers(mono: Vec<f64>) -> Vec<Vec<f64>> {
+    let plan = numbers.FftPlan.new(2048)
+    let window = numbers.hanning(2048)
+    let bands = measure_bands()
+    let frames: Vec<Vec<f64>> = []
+    let start: u64 = 0
+    while start + 2048u64 <= mono.len() {
+        let frame: Vec<f64> = Vec.with_capacity(2048)
+        for i in 0..2048u64 {
+            frame.push(mono[start + i] * window[i])
+        }
+        let spectrum = plan.rfft(frame.clone())
+        let powers: Vec<f64> = Vec.with_capacity(spectrum.len())
+        for bin in spectrum.clone() {
+            powers.push(bin.re * bin.re + bin.im * bin.im)
+        }
+        let band_powers: Vec<f64> = Vec.with_capacity(6)
+        for band in bands.clone() {
+            let total: f64 = 0.0
+            for k in 0..powers.len() {
+                let hz = k.to_f64() * 48000.0 / 2048.0
+                if hz >= band.0 && hz < band.1 { total += powers[k] }
+            }
+            band_powers.push(total)
+        }
+        frames.push(band_powers)
+        start += 960u64
+    }
+    frames
+}
+
+/// The full power spectra per frame (for the tonality measure), same windowing as above.
+fn sliding_powers(mono: Vec<f64>) -> Vec<Vec<f64>> {
+    let plan = numbers.FftPlan.new(2048)
+    let window = numbers.hanning(2048)
+    let frames: Vec<Vec<f64>> = []
+    let start: u64 = 0
+    while start + 2048u64 <= mono.len() {
+        let frame: Vec<f64> = Vec.with_capacity(2048)
+        for i in 0..2048u64 {
+            frame.push(mono[start + i] * window[i])
+        }
+        let spectrum = plan.rfft(frame.clone())
+        let powers: Vec<f64> = Vec.with_capacity(spectrum.len())
+        for bin in spectrum.clone() {
+            powers.push(bin.re * bin.re + bin.im * bin.im)
+        }
+        frames.push(powers)
+        start += 960u64
+    }
+    frames
+}
+
+fn median_of(values: Vec<f64>) -> f64 {
+    numbers.median(values.clone())
+}
+
+/// Measures a mono bed (at most the first 30 seconds), as `place.look` did.
+pub fn place_look(mono_in: Vec<f64>) -> PlaceLook {
+    let limit: u64 = 30u64 * 48000u64
+    let count = if mono_in.len() < limit { mono_in.len() } else { limit }
+    let mono: Vec<f64> = Vec.with_capacity(count)
+    for i in 0..count { mono.push(mono_in[i]) }
+    let frames = sliding_powers(mono.clone())
+    let bands = measure_bands()
+    let bins: u64 = if frames.is_empty() { 0 } else { frames[0].len() }
+    // Mean spectrum over frames, plain and A-weighted.
+    let mean_power: Vec<f64> = Vec.filled(bins, 0.0)
+    let loud_power: Vec<f64> = Vec.filled(bins, 0.0)
+    for frame in frames.clone() {
+        for k in 0..bins {
+            mean_power[k] += frame[k]
+            let hz = k.to_f64() * 48000.0 / 2048.0
+            let a2 = a_weight(hz)
+            loud_power[k] += frame[k] * a2
+        }
+    }
+    let band_pct: Vec<i64> = Vec.with_capacity(6)
+    let loud_pct: Vec<i64> = Vec.with_capacity(6)
+    for band in bands.clone() {
+        let band_total: f64 = 0.0
+        let loud_total: f64 = 0.0
+        let all_total: f64 = 0.0
+        let loud_all: f64 = 0.0
+        for k in 0..bins {
+            let hz = k.to_f64() * 48000.0 / 2048.0
+            if hz > 20.0 {
+                all_total += mean_power[k]
+                loud_all += loud_power[k]
+            }
+            if hz >= band.0 && hz < band.1 {
+                band_total += mean_power[k]
+                loud_total += loud_power[k]
+            }
+        }
+        band_pct.push(if all_total > 0.0 { rounded(100.0 * band_total / all_total, 0).to_i64() } else { 0 })
+        loud_pct.push(if loud_all > 0.0 { rounded(100.0 * loud_total / loud_all, 0).to_i64() } else { 0 })
+    }
+    // Events and breathing per band, from each frame's band powers.
+    let band_frames: Vec<Vec<f64>> = Vec.with_capacity(frames.len())
+    for frame in frames.clone() {
+        let sums: Vec<f64> = Vec.with_capacity(6)
+        for band in bands.clone() {
+            let total: f64 = 0.0
+            for k in 0..frame.len() {
+                let hz = k.to_f64() * 48000.0 / 2048.0
+                if hz >= band.0 && hz < band.1 { total += frame[k] }
+            }
+            sums.push(total)
+        }
+        band_frames.push(sums)
+    }
+    let events: Vec<f64> = Vec.with_capacity(6)
+    let move_db: Vec<f64> = Vec.with_capacity(6)
+    for bi in 0..6u64 {
+        let band_db: Vec<f64> = Vec.with_capacity(band_frames.len())
+        for frame in band_frames.clone() {
+            band_db.push(10.0 * (frame[bi] + 0.000000000001).log10())
+        }
+        let rising: u64 = 0
+        let previous = false
+        for f in 0..band_db.len() {
+            let lo = if f > 25u64 { f - 25u64 } else { 0u64 }
+            let hi = min2u(f + 26u64, band_db.len())
+            let window_vals: Vec<f64> = Vec.with_capacity(hi - lo)
+            for i in lo..hi { window_vals.push(band_db[i]) }
+            let med = median_of(window_vals)
+            let up = band_db[f] > med + 6.0
+            if up && !previous { rising += 1u64 }
+            previous = up
+        }
+        let seconds = count.to_f64() / 48000.0
+        events.push(round1(if seconds > 0.0 { rising.to_f64() / seconds } else { 0.0 }))
+        move_db.push(rounded(numbers.percentile(band_db.clone(), 95.0) - numbers.percentile(band_db.clone(), 5.0), 0))
+    }
+    // Tonality: median spectral flatness between 150 Hz and 6 kHz.
+    let tone = tone_measure(frames.clone())
+    PlaceLook { bands: band_pct, loud: loud_pct, events, move_db, tone }
+}
+
+fn min2u(a: u64, b: u64) -> u64 {
+    if a < b { a } else { b }
+}
+
+fn a_weight(hz: f64) -> f64 {
+    let num = 12194.0 * 12194.0 * hz.pow(4.0)
+    let den = (hz * hz + 20.6 * 20.6) * ((hz * hz + 107.7 * 107.7) * (hz * hz + 737.9 * 737.9)).sqrt() * (hz * hz + 12194.0 * 12194.0)
+    let a = num / den
+    a * a
+}
+
+fn tone_measure(frames: Vec<Vec<f64>>) -> f64 {
+    if frames.is_empty() { return 0.0 }
+    let ratios: Vec<f64> = Vec.with_capacity(frames.len())
+    for frame in frames {
+        let log_sum: f64 = 0.0
+        let lin_sum: f64 = 0.0
+        let n: u64 = 0
+        for k in 0..frame.len() {
+            let hz = k.to_f64() * 48000.0 / 2048.0
+            if hz > 150.0 && hz < 6000.0 {
+                log_sum += (frame[k] + 0.00000000000001).ln()
+                lin_sum += frame[k]
+                n += 1u64
+            }
+        }
+        if n > 0u64 {
+            let geo = (log_sum / n.to_f64()).exp()
+            let arith = lin_sum / n.to_f64()
+            ratios.push(geo / (arith + 0.00000000000001))
+        }
+    }
+    if ratios.is_empty() { return 0.0 }
+    rounded(1.0 - median_of(ratios) / 0.56, 2)
+}
+
+/// How far the loudest 50 ms level stands over the median level of a mono bed, in dB.
+pub fn ev50_db(mono: Vec<f64>) -> f64 {
+    let win: u64 = 2400
+    let hop: u64 = 1200
+    let levels: Vec<f64> = []
+    let start: u64 = 0
+    while start + win <= mono.len() {
+        let energy: f64 = 0.0
+        for i in start..(start + win) {
+            energy += mono[i] * mono[i]
+        }
+        let rms = (energy / win.to_f64() + 0.000000000000000001).sqrt()
+        levels.push(20.0 * (rms + 0.000000000001).log10())
+        start += hop
+    }
+    if levels.is_empty() { return 0.0 }
+    let peak = numbers.maximum(levels.clone())
+    peak - median_of(levels)
+}
+
+test "measures: a steady noise bed has no events standing out" {
+    let rng = numbers.Rng.from_seed(7)
+    let mono = rng.normal_n(0.0, 1.0, 48000 * 3)
+    let look = place_look(mono.clone())
+    assert look.bands.len() == 6 && look.events.len() == 6
+    let total: i64 = 0
+    for pct in look.bands.clone() { total += pct }
+    // White bands to 10 kHz carry roughly two fifths of the energy above 20 Hz (the rest runs to Nyquist).
+    assert total >= 30 && total <= 55
+    let spread = ev50_db(mono)
+    assert spread > 0.0 && spread < 20.0
+}
