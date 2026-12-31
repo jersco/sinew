@@ -198,11 +198,11 @@ can do too.
 
 ## How to work
 
-- `export PATH=/Users/jeremysco/Code/vein:/Users/jeremysco/.blood/bin:$PATH`. In `sinew/` use `vein check`, `vein test`,
+- `export PATH=~/Code/vein:~/.blood/bin:$PATH`. In `sinew/` use `vein check`, `vein test`,
   `vein build web`, and `vein blood ARGS` for the packages that are no app.
-- Blood is new: do not guess its syntax. Read `/Users/jeremysco/.blood/toolchains/v0.0.25/share/skill/SKILL.md` first,
-  then `blood guide TOPIC` and `blood show --sig NAME`. Vein's docs are `/Users/jeremysco/Code/vein/docs/` (`start.md`,
-  `agents.md`, `styling.md`, `components.md`, `plugins.md`, `testing.md`), its examples `/Users/jeremysco/Code/vein/gallery/`.
+- Blood is new: do not guess its syntax. Read `~/.blood/toolchains/v0.0.25/share/skill/SKILL.md` first,
+  then `blood guide TOPIC` and `blood show --sig NAME`. Vein's docs are `~/Code/vein/docs/` (`start.md`,
+  `agents.md`, `styling.md`, `components.md`, `plugins.md`, `testing.md`), its examples `~/Code/vein/gallery/`.
 - Nothing outside `sinew/` is changed: not Vein, not the other apps. No git commits, no publishing, no new downloads.
 - Run slow commands that do not depend on each other at the same time, and keep a script that measures under a minute. Do
   not leave out a test to save time. Leave no server running when you finish.

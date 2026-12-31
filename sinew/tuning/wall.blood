@@ -1,0 +1,145 @@
+/// `search_wall_times`: pick later block times for the wall-fall variants (after
+/// 0.6 s, so the first-0.6 s spectra stay fixed) so every pair of 100 ms level
+/// curves is as uncorrelated as the trials can make it, one variant greedily
+/// after the next.
+namespace tuning
+
+/// The layer indexes where a variant's timed stone-plate blocks start: from the
+/// fifth layer on, a strike into a stone plate, gained below 0.95.
+pub fn wall_block_starts(patch: patchwork.Json) -> Vec<u64> {
+    let layers = patchwork.json_get(patch, "layers")
+    let out: Vec<u64> = []
+    for i in 4..layers.items.len() {
+        let layer = patchwork.json_at(layers.clone(), i)
+        let exciter = patchwork.json_get(layer.clone(), "exciter")
+        let body = patchwork.json_get(layer.clone(), "body")
+        if patchwork.json_as_text(patchwork.json_get(exciter.clone(), "type")) == "strike"
+            && patchwork.json_as_text(patchwork.json_get(body.clone(), "shape")) == "plate"
+            && patchwork.json_as_text(patchwork.json_get(body.clone(), "material")) == "stone"
+            && patchwork.json_as_float(patchwork.json_get(layer.clone(), "gain")) < 0.95 {
+            out.push(i)
+        }
+    }
+    out
+}
+
+/// The patch with new block times written into the five layers of each block
+/// (times rounded to four places as the Python writer rounded them).
+fn with_block_times(patch: patchwork.Json, starts: Vec<u64>, times: Vec<f64>) -> patchwork.Json {
+    let updated = patch.clone()
+    let layers = patchwork.json_get(updated.clone(), "layers")
+    for b in 0..starts.len() {
+        if b >= times.len() { continue }
+        let rounded = patchwork.rounded(times[b], 4)
+        for j in starts[b]..starts[b] + 5u64 {
+            if j >= layers.items.len() { continue }
+            let layer = patchwork.json_at(layers.clone(), j)
+            patchwork.json_put(mut layer, "at", patchwork.json_float(rounded))
+            patchwork.json_set_at(mut layers, j, layer.clone())
+        }
+    }
+    patchwork.json_put(mut updated, "layers", layers.clone())
+    updated
+}
+
+/// One variant's candidate late times at `trial`, drawn in the Python order for
+/// its variant number (1 has one block, 2 has four spread late, 3 two, 4 two
+/// early ones plus a last one inside the patch).
+fn wall_candidates(mut rng: numbers.PyRandom, variant: u64, seconds: f64) -> Vec<f64> {
+    let cand: Vec<f64> = []
+    if variant == 1u64 {
+        cand.push(rng.uniform(0.70, 1.55))
+    } else if variant == 2u64 {
+        let drawn: Vec<f64> = []
+        for _ in 0..4u64 {
+            drawn.push(rng.uniform(0.68, 2.95))
+        }
+        drawn.sort()
+        cand.push(drawn[0])
+        for i in 1..4u64 {
+            cand.push(drawn[i] + 0.08 * i.to_f64())
+        }
+    } else if variant == 3u64 {
+        cand.push(rng.uniform(0.72, 1.55))
+        cand.push(rng.uniform(0.72, 1.55))
+    } else {
+        let first = rng.uniform(0.70, 1.60)
+        let second = rng.uniform(0.70, 1.60)
+        if second < first {
+            cand.push(second)
+            cand.push(first)
+        } else {
+            cand.push(first)
+            cand.push(second)
+        }
+        let ceiling = std.num.min<f64>(2.95, seconds - 0.42)
+        cand.push(rng.uniform(2.10, ceiling))
+    }
+    cand.sort()
+    cand
+}
+
+/// The worst level-curve correlation of one sound against every fixed sound,
+/// padded and unpadded: the score a trial is kept by.
+fn worst_curve_corr(sound: ears.Sound, fixed: Vec<ears.Sound>) -> f64 {
+    let worst: f64 = -1.0
+    for other in fixed.clone() {
+        let padded = ears.curve_corr(sound.clone(), other.clone(), true)
+        let plain = ears.curve_corr(sound.clone(), other.clone(), false)
+        let score = std.num.max<f64>(padded, plain)
+        if score > worst { worst = score }
+    }
+    worst
+}
+
+/// Run the wall-times search over the four variants against the canonical.
+/// Returns the retimed variant patches and the progress lines.
+pub fn search_wall_times(canon: patchwork.Json, variants: Vec<patchwork.Json>, trials: u64, seed: i64) -> (Vec<patchwork.Json>, Vec<str>) {
+    let rng = numbers.PyRandom.from_seed(seed)
+    let fixed: Vec<ears.Sound> = [sound_of_patch(canon.clone())]
+    let lines: Vec<str> = []
+    let updated_variants: Vec<patchwork.Json> = []
+    for index in 0..variants.len() {
+        let variant = index + 1u64
+        let patch = variants[index].clone()
+        let starts = wall_block_starts(patch.clone())
+        let early: Vec<f64> = []
+        for start in starts.clone() {
+            let layer = patchwork.json_at(patchwork.json_get(patch.clone(), "layers"), start)
+            let at = patchwork.json_as_float(patchwork.json_get(layer.clone(), "at"))
+            if at < 0.62 { early.push(at) }
+        }
+        let seconds = patchwork.json_as_float(patchwork.json_get(patch.clone(), "seconds"))
+        let best_score: f64 = 0.0
+        let best_times: Vec<f64> = []
+        let best_sound: ears.Sound = ears.Sound { left: [], right: [] }
+        let have_best = false
+        for trial in 0..trials {
+            let cand = wall_candidates(mut rng, variant, seconds)
+            let ok = true
+            for i in 1..cand.len() {
+                if cand[i] - cand[i - 1u64] <= 0.12 { ok = false }
+            }
+            if !ok { continue }
+            let times = early.clone()
+            for t in cand.clone() {
+                times.push(t)
+            }
+            let placed = with_block_times(patch.clone(), starts.clone(), times.clone())
+            let sound = sound_of_patch(placed.clone())
+            let score = worst_curve_corr(sound.clone(), fixed.clone())
+            if !have_best || score < best_score {
+                best_score = score
+                best_times = times.clone()
+                best_sound = sound
+                have_best = true
+                lines.push("v${variant} trial ${trial}: best max corr ${ears.fixed(score, 2)} (pad/min) times ${ears.py_list_float_rounded(times.clone(), 2)}")
+            }
+        }
+        let chosen = with_block_times(patch.clone(), starts.clone(), best_times.clone())
+        updated_variants.push(chosen)
+        fixed.push(best_sound.clone())
+        lines.push("== v${variant} chosen ${ears.py_list_float_rounded(best_times.clone(), 2)} maxcorr ${ears.fixed(best_score, 2)}")
+    }
+    (updated_variants.clone(), lines)
+}

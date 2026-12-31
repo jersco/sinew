@@ -21,6 +21,18 @@ fn merged_section(cfg: Json, family: str, base_key: str, over_key: str) -> Json 
     out
 }
 
+/// The per-kind base section with a caller's own knob object laid over it (the tuning searches
+/// hand in a candidate knob set instead of a recorded override section).
+fn merged_over(family: str, kind: str, over: Json) -> Json {
+    let out = json_get(json_get(gore_config(), family), kind)
+    if over.kind == 6u8 {
+        for i in 0..over.members.len() {
+            json_put(mut out, over.members[i].key.clone(), over.members[i].value.clone())
+        }
+    }
+    out
+}
+
 fn gore_thump(hz: f64, drop: f64, tau: f64, rise: f64) -> Json {
     thump_full(json_float(hz), drop, tau, rise, ThumpExtra { drop_tau: .Some(0.022) })
 }
@@ -36,8 +48,16 @@ fn splat_kind(kind: str) -> (f64, f64, f64, f64, u64, u64, u64) {
     }
 }
 
-fn make_splat(name: str, kind: str, seed: i64, over_key: str) -> PatchFile {
-    let cfg = merged_section(gore_config(), "splat", kind.clone(), over_key)
+fn make_splat(table: Json, name: str, kind: str, seed: i64, over_key: str) -> PatchFile {
+    make_splat_cfg(name, kind.clone(), seed, merged_section(table, "splat", kind.clone(), over_key))
+}
+
+/// A blood-splat patch under an explicit knob object laid over the kind's base section.
+pub fn gore_splat_patch(name: str, kind: str, seed: i64, over: Json) -> PatchFile {
+    make_splat_cfg(name, kind.clone(), seed, merged_over("splat", kind, over))
+}
+
+fn make_splat_cfg(name: str, kind: str, seed: i64, cfg: Json) -> PatchFile {
     let (d, low_base, base_f, wet_dur, wet_count, spray_count, lumps) = splat_kind(kind.clone())
     let rng = numbers.Rng.from_seeds([seed.to_u64(), 11, 2])
     let layers: Vec<Json> = []
@@ -102,8 +122,16 @@ fn fall_kind(kind: str) -> (f64, f64, u64) {
     }
 }
 
-fn make_fall(name: str, kind: str, seed: i64, over_key: str) -> PatchFile {
-    let cfg = merged_section(gore_config(), "fall", kind.clone(), over_key)
+fn make_fall(table: Json, name: str, kind: str, seed: i64, over_key: str) -> PatchFile {
+    make_fall_cfg(name, kind.clone(), seed, merged_section(table, "fall", kind.clone(), over_key))
+}
+
+/// A body-fall patch under an explicit knob object laid over the kind's base section.
+pub fn gore_fall_patch(name: str, kind: str, seed: i64, over: Json) -> PatchFile {
+    make_fall_cfg(name, kind.clone(), seed, merged_over("fall", kind, over))
+}
+
+fn make_fall_cfg(name: str, kind: str, seed: i64, cfg: Json) -> PatchFile {
     let (base_f, mud, mail_count) = fall_kind(kind.clone())
     let rng = numbers.Rng.from_seeds([seed.to_u64(), 13, 4])
     let layers: Vec<Json> = []
@@ -170,21 +198,22 @@ fn make_fall(name: str, kind: str, seed: i64, over_key: str) -> PatchFile {
 }
 
 /// The blood-splat canonical and four variants, then the body-fall canonical and four variants.
-pub fn gore_patches() -> Vec<PatchFile> {
+/// `table` is what the gore searches tuned, or `gore_config()`.
+pub fn gore_patches(table: Json) -> Vec<PatchFile> {
     let out: Vec<PatchFile> = []
     let splat_plan: Vec<(str, i64, str)> = [("C", 73, "canon"), ("A", 201, "v1"), ("B", 102, "v2"), ("B", 103, "v3"), ("C", 104, "v4")]
     for i in 0..splat_plan.len() {
         let entry = splat_plan[i]
         let file_name = if i == 0u64 { "blood_splat".clone() } else { "blood_splat_v${i}".clone() }
         let over_key = "splat_${entry.2}".clone()
-        out.push(make_splat(file_name, entry.0.clone(), entry.1, over_key))
+        out.push(make_splat(table.clone(), file_name, entry.0.clone(), entry.1, over_key))
     }
     let fall_plan: Vec<(str, i64, str)> = [("C", 79, "canon"), ("A", 201, "v1"), ("B", 202, "v2"), ("B", 303, "v3"), ("C", 204, "v4")]
     for i in 0..fall_plan.len() {
         let entry = fall_plan[i]
         let file_name = if i == 0u64 { "body_fall".clone() } else { "body_fall_v${i}".clone() }
         let over_key = "fall_${entry.2}".clone()
-        out.push(make_fall(file_name, entry.0.clone(), entry.1, over_key))
+        out.push(make_fall(table.clone(), file_name, entry.0.clone(), entry.1, over_key))
     }
     out
 }

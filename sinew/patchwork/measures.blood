@@ -1,4 +1,4 @@
-/// Measuring a rendered bed the way `ears place` measured WAV files: band shares of
+/// Measuring a rendered bed the way `reference/place.py` measured WAV files: band shares of
 /// energy, how often events stand out of their band, how much each band breathes, and tonality.
 namespace patchwork
 

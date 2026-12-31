@@ -69,6 +69,32 @@ fn scale_gain(mut layers: Vec<Json>, index: u64, factor: f64) {
     layers[index] = updated
 }
 
+/// `scale_gain` with numpy rounding, for gain factors built from the jitter
+/// array: in Python the jitter is a numpy array, so a factor containing it is
+/// a numpy float and its `round` is numpy's scaled ties-to-even rounding,
+/// which differs from Python's at exact half-boundaries.
+fn scale_gain_np(mut layers: Vec<Json>, index: u64, factor: f64) {
+    if index >= layers.len() { return }
+    let layer = layers[index].clone()
+    let gain = json_get(layer.clone(), "gain")
+    let updated = layer.clone()
+    if gain.kind == 5u8 {
+        let points: Vec<Json> = Vec.with_capacity(gain.items.len())
+        for point in gain.items.clone() {
+            points.push(json_array([json_at(point.clone(), 0u64), json_float(numbers.numpy_round(json_as_float(json_at(point, 1u64)) * factor, 6))]))
+        }
+        json_put(mut updated, "gain", json_array(points))
+    } else {
+        json_put(mut updated, "gain", json_float(numbers.numpy_round(json_as_float(gain) * factor, 6)))
+    }
+    layers[index] = updated
+}
+
+/// `clamped_count` with numpy rounding, for counts built from jitter terms.
+fn clamped_count_np(value: f64, low: i64, high: i64) -> i64 {
+    numbers.clip_value(numbers.numpy_round(value, 0), low.to_f64(), high.to_f64()).to_i64()
+}
+
 fn clamped_count(value: f64, low: i64, high: i64) -> i64 {
     numbers.clip_value(rounded(value, 0), low.to_f64(), high.to_f64()).to_i64()
 }
@@ -101,18 +127,18 @@ fn transform_sword_clash(mut layers: Vec<Json>, a: f64, b: f64, c: f64, j: Vec<f
     if chatters.is_empty() { return }
     let ch = chatters[0]
     let ch_layer = layers[ch].clone()
-    set_body(mut layers, ch, "peak", json_float(round1(body_num(ch_layer.clone(), "peak") * (1.0 + 0.30 * a + 0.04 * j[0]))))
-    set_body(mut layers, ch, "f1", json_float(round2(body_num(ch_layer.clone(), "f1") * (1.0 + 0.14 * a + 0.02 * j[1]))))
+    set_body(mut layers, ch, "peak", json_float(numbers.numpy_round(body_num(ch_layer.clone(), "peak") * (1.0 + 0.30 * a + 0.04 * j[0]), 1)))
+    set_body(mut layers, ch, "f1", json_float(numbers.numpy_round(body_num(ch_layer.clone(), "f1") * (1.0 + 0.14 * a + 0.02 * j[1]), 2)))
     set_body(mut layers, ch, "second", json_float(round3(numbers.clip_value(body_num(ch_layer.clone(), "second") * (1.0 + 0.30 * a), 0.35, 1.15))))
-    set_body(mut layers, ch, "damp", json_float(round3(body_num(ch_layer.clone(), "damp") * (1.0 + 0.15 * c + 0.03 * j[2]))))
-    set_exciter(mut layers, ch, "spread", json_float(round5(exciter_num(ch_layer.clone(), "spread") * (1.0 + 0.28 * b + 0.04 * j[3]))))
+    set_body(mut layers, ch, "damp", json_float(numbers.numpy_round(body_num(ch_layer.clone(), "damp") * (1.0 + 0.15 * c + 0.03 * j[2]), 3)))
+    set_exciter(mut layers, ch, "spread", json_float(numbers.numpy_round(exciter_num(ch_layer.clone(), "spread") * (1.0 + 0.28 * b + 0.04 * j[3]), 5)))
     let count = clamped_count(exciter_num(ch_layer.clone(), "count") * (1.0 + 0.25 * b), 5, 12)
     set_exciter(mut layers, ch, "count", json_int(count))
     let rubs = by_type(layers.clone(), "rub")
     if !rubs.is_empty() {
         let rub_i = rubs[0]
         let rub_layer = layers[rub_i].clone()
-        set_exciter(mut layers, rub_i, "dur", json_float(round4(numbers.clip_value(exciter_num(rub_layer.clone(), "dur") * (1.0 + 0.5 * b + 0.06 * j[4]), 0.09, 0.36))))
+        set_exciter(mut layers, rub_i, "dur", json_float(numbers.numpy_round(numbers.clip_value(exciter_num(rub_layer.clone(), "dur") * (1.0 + 0.5 * b + 0.06 * j[4]), 0.09, 0.36), 4)))
         set_exciter(mut layers, rub_i, "f0", json_float(round1(exciter_num(rub_layer.clone(), "f0") * (1.0 + 0.16 * a))))
         set_exciter(mut layers, rub_i, "f1", json_float(round1(exciter_num(rub_layer.clone(), "f1") * (1.0 + 0.16 * a))))
         scale_gain(mut layers, rub_i, 1.0 + 0.18 * b)
@@ -121,7 +147,7 @@ fn transform_sword_clash(mut layers: Vec<Json>, a: f64, b: f64, c: f64, j: Vec<f
     if !noises.is_empty() {
         let nz = noises[0]
         let nz_layer = layers[nz].clone()
-        set_exciter(mut layers, nz, "tau2", json_float(round4(exciter_num(nz_layer.clone(), "tau2") * (1.0 + 0.35 * b + 0.05 * j[5]))))
+        set_exciter(mut layers, nz, "tau2", json_float(numbers.numpy_round(exciter_num(nz_layer.clone(), "tau2") * (1.0 + 0.35 * b + 0.05 * j[5]), 4)))
         set_exciter(mut layers, nz, "hi", json_float(round0(exciter_num(nz_layer.clone(), "hi") * (1.0 + 0.12 * a))))
         scale_gain(mut layers, nz, 1.0 - 0.12 * b + 0.12 * a)
     }
@@ -131,7 +157,7 @@ fn transform_sword_clash(mut layers: Vec<Json>, a: f64, b: f64, c: f64, j: Vec<f
         let rows = json_get(exciter_of(layers[pa].clone()), "partials")
         for k in 0..rows.items.len() {
             let lay = layers[pa].clone()
-            set_partial_row(mut layers, pa, k, 0u64, json_float(round1(partial_num(lay.clone(), k, 0u64) * (1.0 + 0.09 * a + 0.01 * j[6u64 + k % 2u64]))))
+            set_partial_row(mut layers, pa, k, 0u64, json_float(numbers.numpy_round(partial_num(lay.clone(), k, 0u64) * (1.0 + 0.09 * a + 0.01 * j[6u64 + k % 2u64]), 1)))
             set_partial_row(mut layers, pa, k, 1u64, json_float(round3(partial_num(lay, k, 1u64) * (1.0 - 0.22 * c + 0.18 * a * (1.7 * k.to_f64() + 0.6).sin()))))
         }
         scale_gain(mut layers, pa, 1.0 - 0.18 * c)
@@ -142,8 +168,8 @@ fn transform_sword_clash(mut layers: Vec<Json>, a: f64, b: f64, c: f64, j: Vec<f
         let lay = layers[ti].clone()
         let factor = 1.0 + (if k == 0u64 { 0.32 } else { 0.34 }) * c + 0.05 * j[2u64 + k]
         set_exciter(mut layers, ti, "hz", json_float(round1(exciter_num(lay.clone(), "hz") * (1.0 + 0.08 * c))))
-        scale_gain(mut layers, ti, factor)
-        set_exciter(mut layers, ti, "tau", json_float(round4(exciter_num(lay, "tau") * (1.0 + 0.18 * c + 0.03 * j[0]))))
+        scale_gain_np(mut layers, ti, factor)
+        set_exciter(mut layers, ti, "tau", json_float(numbers.numpy_round(exciter_num(lay, "tau") * (1.0 + 0.18 * c + 0.03 * j[0]), 4)))
     }
 }
 
@@ -151,12 +177,12 @@ fn transform_sword_flesh(mut layers: Vec<Json>, a: f64, b: f64, c: f64, j: Vec<f
     let thumps = by_type(layers.clone(), "thump")
     if thumps.len() >= 2u64 {
         let t0 = layers[thumps[0]].clone()
-        set_exciter(mut layers, thumps[0], "hz", json_float(round2(exciter_num(t0.clone(), "hz") * (1.0 + 0.10 * c + 0.02 * j[0]))))
+        set_exciter(mut layers, thumps[0], "hz", json_float(numbers.numpy_round(exciter_num(t0.clone(), "hz") * (1.0 + 0.10 * c + 0.02 * j[0]), 2)))
         set_exciter(mut layers, thumps[0], "tau", json_float(round4(exciter_num(t0.clone(), "tau") * (1.0 + 0.18 * c))))
-        scale_gain(mut layers, thumps[0], 1.0 + 0.34 * c + 0.05 * j[1])
+        scale_gain_np(mut layers, thumps[0], 1.0 + 0.34 * c + 0.05 * j[1])
         let t1 = layers[thumps[1]].clone()
-        set_exciter(mut layers, thumps[1], "hz", json_float(round2(exciter_num(t1.clone(), "hz") * (1.0 + 0.13 * a + 0.02 * j[2]))))
-        scale_gain(mut layers, thumps[1], 1.0 + 0.28 * c - 0.08 * a + 0.05 * j[3])
+        set_exciter(mut layers, thumps[1], "hz", json_float(numbers.numpy_round(exciter_num(t1.clone(), "hz") * (1.0 + 0.13 * a + 0.02 * j[2]), 2)))
+        scale_gain_np(mut layers, thumps[1], 1.0 + 0.28 * c - 0.08 * a + 0.05 * j[3])
     }
     let noises = by_type(layers.clone(), "noise")
     if noises.len() >= 2u64 {
@@ -173,7 +199,7 @@ fn transform_sword_flesh(mut layers: Vec<Json>, a: f64, b: f64, c: f64, j: Vec<f
     if !pops_list.is_empty() {
         let pi = pops_list[0]
         let lay = layers[pi].clone()
-        let count = clamped_count(exciter_num(lay.clone(), "count") * (1.0 + 0.45 * b + 0.04 * j[4]), 20, 66)
+        let count = clamped_count_np(exciter_num(lay.clone(), "count") * (1.0 + 0.45 * b + 0.04 * j[4]), 20, 66)
         set_exciter(mut layers, pi, "count", json_int(count))
         set_exciter(mut layers, pi, "dur", json_float(round4(exciter_num(lay.clone(), "dur") * (1.0 + 0.35 * b))))
         set_exciter(mut layers, pi, "lo", json_float(round0(exciter_num(lay.clone(), "lo") * (1.0 + 0.16 * a))))
@@ -191,7 +217,7 @@ fn transform_sword_flesh(mut layers: Vec<Json>, a: f64, b: f64, c: f64, j: Vec<f
         }
     }
     for k in 0..clicks.len() {
-        scale_gain(mut layers, clicks[k], (1.0 + 0.75 * b) * (1.0 + 0.22 * c) + 0.15 * j[5u64 + k])
+        scale_gain_np(mut layers, clicks[k], (1.0 + 0.75 * b) * (1.0 + 0.22 * c) + 0.15 * j[5u64 + k])
     }
     let parts = by_type(layers.clone(), "partials")
     if !parts.is_empty() {
@@ -219,7 +245,7 @@ fn transform_arrow_hit(mut layers: Vec<Json>, a: f64, b: f64, c: f64, j: Vec<f64
         let rows = json_get(exciter_of(layers[pa].clone()), "partials")
         for k in 0..rows.items.len() {
             let lay = layers[pa].clone()
-            set_partial_row(mut layers, pa, k, 0u64, json_float(round1(partial_num(lay.clone(), k, 0u64) * (1.0 + 0.085 * a + 0.008 * j[k % 3u64]))))
+            set_partial_row(mut layers, pa, k, 0u64, json_float(numbers.numpy_round(partial_num(lay.clone(), k, 0u64) * (1.0 + 0.085 * a + 0.008 * j[k % 3u64]), 1)))
             set_partial_row(mut layers, pa, k, 2u64, json_float(round4(partial_num(lay.clone(), k, 2u64) * (1.0 + 0.42 * b))))
             let lo_w = if k < 3u64 { 1.0 + 0.60 * c } else { 1.0 }
             let hi_w = if k >= 3u64 { 1.0 + 0.35 * a } else { 1.0 }
@@ -229,7 +255,7 @@ fn transform_arrow_hit(mut layers: Vec<Json>, a: f64, b: f64, c: f64, j: Vec<f64
     let noises = by_type(layers.clone(), "noise")
     if noises.len() >= 2u64 {
         let n0 = layers[noises[0]].clone()
-        set_exciter(mut layers, noises[0], "tau2", json_float(round4(exciter_num(n0.clone(), "tau2") * (1.0 + 0.75 * b + 0.05 * j[3]))))
+        set_exciter(mut layers, noises[0], "tau2", json_float(numbers.numpy_round(exciter_num(n0.clone(), "tau2") * (1.0 + 0.75 * b + 0.05 * j[3]), 4)))
         set_exciter(mut layers, noises[0], "tau", json_float(round5(exciter_num(n0.clone(), "tau") * (1.0 + 0.35 * b))))
         set_exciter(mut layers, noises[0], "hi", json_float(round0(exciter_num(n0.clone(), "hi") * (1.0 + 0.15 * a))))
         scale_gain(mut layers, noises[0], 1.0 + 0.30 * c + 0.15 * a)
@@ -256,8 +282,8 @@ fn transform_arrow_flesh(mut layers: Vec<Json>, a: f64, b: f64, c: f64, j: Vec<f
     let thumps = by_type(layers.clone(), "thump")
     if thumps.len() >= 2u64 {
         let t0 = layers[thumps[0]].clone()
-        set_exciter(mut layers, thumps[0], "hz", json_float(round2(exciter_num(t0.clone(), "hz") * (1.0 + 0.11 * c + 0.02 * j[0]))))
-        scale_gain(mut layers, thumps[0], 1.0 + 0.38 * c + 0.05 * j[1])
+        set_exciter(mut layers, thumps[0], "hz", json_float(numbers.numpy_round(exciter_num(t0.clone(), "hz") * (1.0 + 0.11 * c + 0.02 * j[0]), 2)))
+        scale_gain_np(mut layers, thumps[0], 1.0 + 0.38 * c + 0.05 * j[1])
         let t1 = layers[thumps[1]].clone()
         set_exciter(mut layers, thumps[1], "hz", json_float(round2(exciter_num(t1.clone(), "hz") * (1.0 + 0.15 * a))))
         scale_gain(mut layers, thumps[1], 1.0 + 0.30 * c - 0.1 * a)
@@ -276,7 +302,7 @@ fn transform_arrow_flesh(mut layers: Vec<Json>, a: f64, b: f64, c: f64, j: Vec<f
     if !pops_list.is_empty() {
         let pi = pops_list[0]
         let lay = layers[pi].clone()
-        let count = clamped_count(exciter_num(lay.clone(), "count") * (1.0 + 0.5 * b + 0.05 * j[2]), 22, 70)
+        let count = clamped_count_np(exciter_num(lay.clone(), "count") * (1.0 + 0.5 * b + 0.05 * j[2]), 22, 70)
         set_exciter(mut layers, pi, "count", json_int(count))
         set_exciter(mut layers, pi, "dur", json_float(round4(exciter_num(lay.clone(), "dur") * (1.0 + 0.28 * b))))
         set_exciter(mut layers, pi, "lo", json_float(round0(exciter_num(lay.clone(), "lo") * (1.0 + 0.22 * a))))
@@ -294,9 +320,9 @@ fn transform_build_place_small(mut layers: Vec<Json>, a: f64, b: f64, c: f64, j:
         let factor = if k == 0u64 || k == 3u64 { 1.0 + 0.11 * a } else { 1.0 + 0.09 * a }
         let gain_factor = 1.0 + 0.36 * c * (if k == 0u64 || k == 3u64 { 1.0 } else { 0.85 }) + 0.04 * j[k]
         set_body(mut layers, k, "hz", json_float(round2(body_num(lay.clone(), "hz") * factor)))
-        scale_gain(mut layers, k, gain_factor)
+        scale_gain_np(mut layers, k, gain_factor)
     }
-    let gap = round4(numbers.clip_value(0.034 * (1.0 + 0.34 * b + 0.04 * j[4]), 0.018, 0.052))
+    let gap = numbers.numpy_round(numbers.clip_value(0.034 * (1.0 + 0.34 * b + 0.04 * j[4]), 0.018, 0.052), 4)
     for k in [3u64, 4, 5, 6, 7] {
         if k < layers.len() {
             let lay = layers[k].clone()
@@ -314,7 +340,7 @@ fn transform_build_place_small(mut layers: Vec<Json>, a: f64, b: f64, c: f64, j:
     for k in [6u64, 7, 8, 9] {
         if k < layers.len() {
             set_exciter(mut layers, k, "density", json_float(round0(exciter_num(layers[k].clone(), "density") * (1.0 + 0.25 * b))))
-            scale_gain(mut layers, k, 1.0 + 0.42 * b - 0.22 * c + 0.10 * j[k - 4u64])
+            scale_gain_np(mut layers, k, 1.0 + 0.42 * b - 0.22 * c + 0.10 * j[k - 4u64])
         }
     }
     for k in [8u64, 9] {
@@ -342,8 +368,8 @@ fn transform_layers(name: str, mut layers: Vec<Json>, a: f64, b: f64, c: f64, j:
 }
 
 /// The eight variants of one canonical hit patch, steered by its tuned preset points.
-pub fn hit_variant_patches(name: str, canonical: Json) -> Vec<PatchFile> {
-    let presets = hit_presets()
+/// `presets` are the points a search saved, or `hit_presets()`.
+pub fn hit_variant_patches(name: str, canonical: Json, presets: Json) -> Vec<PatchFile> {
     let points = json_get(presets, name.clone())
     let out: Vec<PatchFile> = []
     let jitter: Vec<f64> = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
@@ -360,6 +386,17 @@ pub fn hit_variant_patches(name: str, canonical: Json) -> Vec<PatchFile> {
         out.push(patch_file("${name}_v${k + 1u64}".clone(), p))
     }
     out
+}
+
+/// One canonical hit patch moved to a single variation point (`a`, `b`, `c`) with no jitter:
+/// the move the tuning searches render while they hunt for better points.
+pub fn apply_hit_variant(name: str, canonical: Json, a: f64, b: f64, c: f64) -> Json {
+    let jitter: Vec<f64> = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let layers = layers_of(canonical.clone())
+    transform_layers(name.clone(), mut layers, a, b, c, jitter.clone())
+    let p = canonical.clone()
+    json_put(mut p, "layers", json_array(layers));
+    p
 }
 
 /// The hit names that get variants.

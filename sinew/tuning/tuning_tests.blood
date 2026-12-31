@@ -1,0 +1,115 @@
+/// The tuning searches' constants, taken from the Python originals: the numpy
+/// stream the preset design draws from, the hit points the first integers pick
+/// in the fast hill-climb, the losses, and one full descent pass replayed
+/// against Python's `random.Random` with the same seed and knob tables.
+namespace tuning
+
+test "streams: preset uniforms and hit integers match numpy" {
+    let rng = numbers.Rng.from_seed(42)
+    let drawn = rng.uniform_n(-1.0, 1.0, 3)
+    assert (drawn[0] - 0.5479120971119267).abs() < 0.000000000001
+    assert (drawn[1] - -0.12224312049589536).abs() < 0.000000000001
+    assert (drawn[2] - 0.7171958398227649).abs() < 0.000000000001
+    // arrow_hit has 9 letters: opt_hit_fast seeds its climber with 900 + 9.
+    let climber = numbers.Rng.from_seed(909)
+    assert climber.integers(1, 9) == 1
+    assert climber.integers(1, 9) == 6
+    assert climber.integers(1, 9) == 5
+}
+
+test "losses: the hit pair windows score as the Python losses did" {
+    assert (hit_fast_loss([1.0, 2.12, 3.3, 4.82, 6.0]) - 8.184641999999998).abs() < 0.000000000001
+    assert (hit_actual_loss([2.0, 3.3, 5.0], 2) - 8.723).abs() < 0.000000000001
+    let dists = pair_mean_abs([[0.0, 0.0], [3.0, 4.0], [6.0, 8.0]])
+    assert dists.len() == 3u64
+    assert dists[0] == 3.5 && dists[1] == 7.0 && dists[2] == 3.5
+}
+
+test "descent: one pass replays Python's sampled order, draws and accepts" {
+    let start = patchwork.json_empty_object()
+    patchwork.json_put(mut start, "a", patchwork.json_float(1.0))
+    patchwork.json_put(mut start, "b", patchwork.json_float(10.0))
+    patchwork.json_put(mut start, "c", patchwork.json_float(0.5))
+    let knobs: Vec<Knob> = [
+        Knob { name: "a", lo: 0.5, hi: 2.0, multiplicative: true },
+        Knob { name: "b", lo: -50.0, hi: 50.0, multiplicative: false },
+        Knob { name: "c", lo: 0.1, hi: 1.8, multiplicative: true },
+    ]
+    let state = descent_begin(start.clone(), 7, { cfg => {
+        let a = patchwork.json_as_float(patchwork.json_get(cfg.clone(), "a"))
+        let b = patchwork.json_as_float(patchwork.json_get(cfg.clone(), "b"))
+        let c = patchwork.json_as_float(patchwork.json_get(cfg.clone(), "c"))
+        GoreEval { obj: (a - 1.3) * (a - 1.3) + ((b - 20.0) / 50.0) * ((b - 20.0) / 50.0) + (c - 0.9) * (c - 0.9), max_band: 0.0, env: 0.0, dists: [], bands: [] }
+    } })
+    descent_pass(mut state, knobs, polish_rule(), { cfg => {
+        let a = patchwork.json_as_float(patchwork.json_get(cfg.clone(), "a"))
+        let b = patchwork.json_as_float(patchwork.json_get(cfg.clone(), "b"))
+        let c = patchwork.json_as_float(patchwork.json_get(cfg.clone(), "c"))
+        GoreEval { obj: (a - 1.3) * (a - 1.3) + ((b - 20.0) / 50.0) * ((b - 20.0) / 50.0) + (c - 0.9) * (c - 0.9), max_band: 0.0, env: 0.0, dists: [], bands: [] }
+    } }, { knob, value, scored => "${knob.name} ${value} ${scored.obj}" })
+    assert (patchwork.json_as_float(patchwork.json_get(state.best_cfg.clone(), "a")) - 1.118430825280126).abs() < 0.000000000001
+    assert (patchwork.json_as_float(patchwork.json_get(state.best_cfg.clone(), "b")) - 24.56971851961448).abs() < 0.000000000001
+    assert (patchwork.json_as_float(patchwork.json_get(state.best_cfg.clone(), "c")) - 0.5925835043100816).abs() < 0.000000000001
+    assert (state.best.obj - 0.13582519797012882).abs() < 0.000000000001
+}
+
+test "knobs: the gore tables keep the Python ranges and orders" {
+    let fall = polish_fall_knobs()
+    assert fall.len() == 21u64
+    assert fall[0].name == "f_mul" && fall[20].name == "seconds" && !fall[20].multiplicative
+    assert fall[11].name == "sq_lo_add" && !fall[11].multiplicative && fall[11].lo == -100.0
+    let tune_fall = tune_fall_knobs()
+    assert tune_fall.len() == 20u64
+    // tune_gore's multiplicative list omits cwet_bright: it steps additively.
+    var_cwet(tune_fall.clone())
+}
+
+fn var_cwet(knobs: Vec<Knob>) {
+    for knob in knobs.clone() {
+        if knob.name == "cwet_bright" {
+            assert !knob.multiplicative
+            assert knob.lo == 0.15 && knob.hi == 1.5
+        }
+    }
+}
+
+test "grouping: shape keys and wall blocks read the patch the Python way" {
+    let noise = patchwork.json_object([
+        patchwork.JsonMember { key: "exciter", value: patchwork.json_object([
+            patchwork.JsonMember { key: "type", value: patchwork.json_text("noise") },
+            patchwork.JsonMember { key: "lo", value: patchwork.json_float(9000.0) },
+            patchwork.JsonMember { key: "hi", value: patchwork.json_float(16000.0) },
+        ]) },
+    ])
+    assert shape_key_of(noise.clone()) == "air"
+    let thump = patchwork.json_object([
+        patchwork.JsonMember { key: "exciter", value: patchwork.json_object([
+            patchwork.JsonMember { key: "type", value: patchwork.json_text("thump") },
+            patchwork.JsonMember { key: "hz", value: patchwork.json_float(80.0) },
+        ]) },
+    ])
+    assert shape_key_of(thump.clone()) == "th_lo"
+    let layers: Vec<patchwork.Json> = []
+    for i in 0..6u64 {
+        let layer = patchwork.json_object([
+            patchwork.JsonMember { key: "at", value: patchwork.json_float(0.0) },
+            patchwork.JsonMember { key: "gain", value: patchwork.json_float(0.5) },
+            patchwork.JsonMember { key: "exciter", value: patchwork.json_object([
+                patchwork.JsonMember { key: "type", value: patchwork.json_text("strike") },
+            ]) },
+            patchwork.JsonMember { key: "body", value: patchwork.json_object([
+                patchwork.JsonMember { key: "shape", value: patchwork.json_text("plate") },
+                patchwork.JsonMember { key: "material", value: patchwork.json_text("stone") },
+            ]) },
+        ])
+        if i == 4u64 {
+            patchwork.json_put(mut layer, "gain", patchwork.json_float(0.9))
+        }
+        layers.push(layer.clone())
+    }
+    let patch = patchwork.json_object([
+        patchwork.JsonMember { key: "layers", value: patchwork.json_array(layers.clone()) },
+    ])
+    let starts = wall_block_starts(patch.clone())
+    assert starts.len() == 2u64 && starts[0] == 4u64 && starts[1] == 5u64
+}

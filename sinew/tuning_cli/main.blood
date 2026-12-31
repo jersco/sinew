@@ -1,0 +1,474 @@
+/// tuning: the searches that hunt for better patches by rendering proposals
+/// with the foundry library and keeping whatever measures better.
+///
+///   tuning opt-hit-fast [NAME...] [--in DIR] [--presets FILE] [--iters N] [--bound F]
+///   tuning tune-hit-presets [NAME...] [--in DIR] [--presets FILE]
+///   tuning tune-hit-actual [NAME...] [--in DIR] [--presets FILE] [--candidates N]
+///   tuning polish-slot [--cfg FILE] [--sketches DIR] [--passes N]
+///   tuning polish-splat [SLOT] [--cfg FILE] [--sketches DIR] [--passes N]
+///   tuning refine-fall [SLOT...] [--cfg FILE] [--sketches DIR] [--passes N]
+///   tuning tune-gore [splat|fall] [--cfg FILE] [--sketches DIR] [--passes N]
+///   tuning search-wall-times [--in DIR] [--out DIR] [--trials N] [--seed N]
+///   tuning shape-opt --canon FILE --variant FILE... --out DIR [--shapers] [--iters N] [--tag S]
+///
+/// Defaults name the folders the Python tools worked in (the patches in
+/// sinew/foundry/patches, the hit presets and gore calibration under
+/// progress/foundry); the working folders of a run are best passed (--presets,
+/// --cfg, --sketches) when several runs must not overwrite each other.
+namespace tuning_cli
+
+/// One stdout line.
+priv fn say(text: str) needs { std.sys.Stdio } {
+    let line = text.clone()
+    line.push("\n")
+    std.sys.Stdio.write_out(line) catch { _ => () }
+}
+
+priv fn usage() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("usage: tuning COMMAND [arguments]")
+    std.sys.Stdio.eprintln("  opt-hit-fast [NAME...] [--in DIR] [--presets FILE] [--iters N] [--bound F]")
+    std.sys.Stdio.eprintln("  tune-hit-presets [NAME...] [--in DIR] [--presets FILE]")
+    std.sys.Stdio.eprintln("  tune-hit-actual [NAME...] [--in DIR] [--presets FILE] [--candidates N]")
+    std.sys.Stdio.eprintln("  polish-slot [--cfg FILE] [--sketches DIR] [--passes N]")
+    std.sys.Stdio.eprintln("  polish-splat [SLOT] [--cfg FILE] [--sketches DIR] [--passes N]")
+    std.sys.Stdio.eprintln("  refine-fall [SLOT...] [--cfg FILE] [--sketches DIR] [--passes N]")
+    std.sys.Stdio.eprintln("  tune-gore [splat|fall] [--cfg FILE] [--sketches DIR] [--passes N]")
+    std.sys.Stdio.eprintln("  search-wall-times [--in DIR] [--out DIR] [--trials N] [--seed N]")
+    std.sys.Stdio.eprintln("  shape-opt --canon FILE --variant FILE... --out DIR [--shapers] [--iters N] [--tag S] [--target-c F] [--target-v F]")
+}
+
+/// The value of a `--flag value` option, when given.
+priv fn opt_value(args: Vec<str>, flag: str) -> Option<str> {
+    for i in 0..args.len() {
+        if args[i] == flag && i + 1u64 < args.len() {
+            return .Some(args[i + 1u64].clone())
+        }
+    }
+    .None
+}
+
+/// An option's value or the default, as text.
+priv fn opt_text(args: Vec<str>, flag: str, fallback: str) -> str {
+    match opt_value(args.clone(), flag.clone()) {
+        .Some(v) => v,
+        .None => fallback.clone(),
+    }
+}
+
+/// A whole-number option (the fallback when absent or not a number).
+priv fn opt_count(args: Vec<str>, flag: str, fallback: u64) -> u64 {
+    match opt_value(args.clone(), flag.clone()) {
+        .Some(v) => (try std.num.parse_u64(v.clone())).ok() ?? fallback,
+        .None => fallback,
+    }
+}
+
+/// A number option (the fallback when absent or not a number).
+priv fn opt_number(args: Vec<str>, flag: str, fallback: f64) -> f64 {
+    match opt_value(args.clone(), flag.clone()) {
+        .Some(v) => (try std.num.parse_f64(v.clone())).ok() ?? fallback,
+        .None => fallback,
+    }
+}
+
+/// The positional arguments (everything not a flag or a flag's value).
+priv fn positionals(args: Vec<str>) -> Vec<str> {
+    let value_flags: Vec<str> = ["--in", "--out", "--presets", "--cfg", "--sketches", "--iters", "--bound", "--passes", "--passes-v3", "--passes-v4", "--trials", "--seed", "--candidates", "--canon", "--variant", "--tag", "--target-c", "--target-v"]
+    let out: Vec<str> = []
+    let i: u64 = 1
+    while i < args.len() {
+        let arg = args[i].clone()
+        if value_flags.contains(arg.clone()) {
+            i += 2u64
+        } else if arg.starts_with("-") {
+            i += 1u64
+        } else {
+            out.push(arg.clone())
+            i += 1u64
+        }
+    }
+    out
+}
+
+/// A JSON file read and parsed, or nothing (the caller says what was wrong).
+priv fn read_json(path: str) -> Option<patchwork.Json> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path.clone()) catch { _ => return .None }
+    (try patchwork.json_parse(bytes.clone())).ok()
+}
+
+/// Writes text to a file; one stderr line and false when it cannot.
+priv fn write_text(path: str, text: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    std.sys.Fs.write(path.clone(), std.bytes.of_str(text.clone())) catch {
+        _ => {
+            std.sys.Stdio.eprintln("tuning: cannot write ${path}")
+            return false
+        }
+    }
+    true
+}
+
+/// The points of a presets entry (nine rows of three numbers), as plain rows.
+priv fn points_from_json(value: patchwork.Json) -> Vec<Vec<f64>> {
+    let out: Vec<Vec<f64>> = []
+    for row in value.items.clone() {
+        let points: Vec<f64> = []
+        for cell in row.items.clone() {
+            points.push(patchwork.json_as_float(cell.clone()))
+        }
+        out.push(points.clone())
+    }
+    out
+}
+
+/// Points as a presets JSON array (floats, as the Python writers wrote them).
+priv fn points_to_json(points: Vec<Vec<f64>>) -> patchwork.Json {
+    let rows: Vec<patchwork.Json> = []
+    for row in points.clone() {
+        let cells: Vec<patchwork.Json> = []
+        for value in row.clone() {
+            cells.push(patchwork.json_float(value))
+        }
+        rows.push(patchwork.json_array(cells.clone()))
+    }
+    patchwork.json_array(rows.clone())
+}
+
+/// The last path element of a file path.
+priv fn base_name(path: str) -> str {
+    let last: i64 = -1i64
+    for i in 0..path.len() {
+        if path.byte(i) == 47u8 { last = i.to_i64() }
+    }
+    if last < 0i64 { return path.clone() }
+    path[(last.to_u64() + 1u64)..path.len()].clone()
+}
+
+/// The three kind sketches of one gore family, keyed `family_kind`.
+priv fn load_sketches(dir: str, fam: str) -> Option<Map<str, tuning.SketchMean>> needs { std.sys.Fs, std.sys.Stdio } {
+    let out: Map<str, tuning.SketchMean> = Map.new()
+    for kind in ["A", "B", "C"] {
+        match tuning.sketch_mean(dir.clone(), fam.clone(), kind.clone()) {
+            .Some(mean) => out.insert("${fam}_${kind}".clone(), mean.clone()),
+            .None => {
+                std.sys.Stdio.eprintln("tuning: no ${fam}_${kind} sketches in ${dir}")
+                return .None
+            }
+        }
+    }
+    .Some(out)
+}
+
+/// The whole gore calibration file, or nothing (with the reason said).
+priv fn read_gore_cfg(path: str) -> Option<patchwork.Json> needs { std.sys.Fs, std.sys.Stdio } {
+    match read_json(path.clone()) {
+        .Some(cfg) => .Some(cfg),
+        .None => {
+            std.sys.Stdio.eprintln("tuning: cannot read ${path}")
+            .None
+        }
+    }
+}
+
+priv fn hit_names(args: Vec<str>) -> Vec<str> {
+    let names = positionals(args.clone())
+    if names.len() > 0u64 { return names }
+    patchwork.hit_variant_names()
+}
+
+/// `opt-hit-fast`: hill-climb each named hit's preset points against renders.
+priv fn cmd_opt_hit_fast(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let in_dir = opt_text(args.clone(), "--in", "sinew/foundry/patches")
+    let presets_path = opt_text(args.clone(), "--presets", "progress/foundry/tmp/hit_presets.json")
+    let env_iters = match std.sys.Env.var("HIT_ITERS") { .Some(v) => (try std.num.parse_u64(v.clone())).ok() ?? 220u64, .None => 220u64 }
+    let env_bound = match std.sys.Env.var("HIT_BOUND") { .Some(v) => (try std.num.parse_f64(v.clone())).ok() ?? 1.0, .None => 1.0 }
+    let iters = opt_count(args.clone(), "--iters", env_iters)
+    let bound = opt_number(args.clone(), "--bound", env_bound)
+    let allpts = match read_json(presets_path.clone()) {
+        .Some(v) => v,
+        .None => {
+            std.sys.Stdio.eprintln("tuning: cannot read ${presets_path}")
+            return 1
+        }
+    }
+    let updated = allpts.clone()
+    for name in hit_names(args.clone()) {
+        let src_path = std.path.join(in_dir.clone(), "${name}.json".clone())
+        let src = match read_json(src_path.clone()) {
+            .Some(v) => v,
+            .None => {
+                std.sys.Stdio.eprintln("tuning: cannot read ${src_path}")
+                return 1
+            }
+        }
+        if !patchwork.json_has(updated.clone(), name.clone()) {
+            std.sys.Stdio.eprintln("tuning: no preset points for ${name} in ${presets_path}")
+            return 1
+        }
+        let start = points_from_json(patchwork.json_get(updated.clone(), name.clone()))
+        let tuned = tuning.opt_hit_fast(name.clone(), src.clone(), start.clone(), iters, bound)
+        patchwork.json_put(mut updated, name.clone(), points_to_json(tuned.0.clone()))
+        if !write_text(presets_path.clone(), patchwork.dumps_indent1(updated.clone())) { return 1 }
+        say(tuned.1.clone())
+    }
+    0
+}
+
+/// `tune-hit-presets`: design points in the linearised space and write them all.
+priv fn cmd_tune_hit_presets(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let in_dir = opt_text(args.clone(), "--in", "sinew/foundry/patches")
+    let presets_path = opt_text(args.clone(), "--presets", "progress/foundry/tmp/hit_presets.json")
+    let out = patchwork.json_empty_object()
+    for name in hit_names(args.clone()) {
+        let src_path = std.path.join(in_dir.clone(), "${name}.json".clone())
+        let src = match read_json(src_path.clone()) {
+            .Some(v) => v,
+            .None => {
+                std.sys.Stdio.eprintln("tuning: cannot read ${src_path}")
+                return 1
+            }
+        }
+        let responses = tuning.hit_responses(name.clone(), src.clone())
+        let sens: Vec<f64> = []
+        for c in 0..3u64 {
+            let total: f64 = 0.0
+            for row in responses.1.clone() {
+                total += row[c].abs()
+            }
+            sens.push(total / responses.1.len().to_f64())
+        }
+        say("${name} sensitivity per unit dim (mean dB): ${ears.py_list_float_rounded(sens.clone(), 2)}")
+        let designed = tuning.preset_points(responses.1.clone())
+        say("  pairs min ${ears.fixed(numbers.minimum(designed.1.clone()), 2)} max ${ears.fixed(numbers.maximum(designed.1.clone()), 2)} median ${ears.fixed(numbers.median(designed.1.clone()), 2)}")
+        let rows: Vec<str> = []
+        for point in designed.0.clone() {
+            rows.push(ears.py_list_float_rounded(point.clone(), 3))
+        }
+        say("  points: [${std.text.join(rows.clone(), ", ")}]")
+        patchwork.json_put(mut out, name.clone(), points_to_json(designed.0.clone()))
+    }
+    if !write_text(presets_path.clone(), patchwork.dumps_indent1(out.clone())) { return 1 }
+    0
+}
+
+/// `tune-hit-actual`: choose points by scoring candidates with real renders.
+priv fn cmd_tune_hit_actual(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let in_dir = opt_text(args.clone(), "--in", "sinew/foundry/patches")
+    let presets_path = opt_text(args.clone(), "--presets", "progress/foundry/tmp/hit_presets.json")
+    let candidates = opt_count(args.clone(), "--candidates", 16)
+    let existing = read_json(presets_path.clone())
+    let updated = match existing.clone() {
+        .Some(v) => v,
+        .None => patchwork.json_empty_object(),
+    }
+    for name in hit_names(args.clone()) {
+        let src_path = std.path.join(in_dir.clone(), "${name}.json".clone())
+        let src = match read_json(src_path.clone()) {
+            .Some(v) => v,
+            .None => {
+                std.sys.Stdio.eprintln("tuning: cannot read ${src_path}")
+                return 1
+            }
+        }
+        let current: Option<Vec<Vec<f64>>> = if patchwork.json_has(updated.clone(), name.clone()) {
+            .Some(points_from_json(patchwork.json_get(updated.clone(), name.clone())))
+        } else {
+            .None
+        }
+        let tuned = tuning.tune_hit_actual(name.clone(), src.clone(), current.clone(), candidates)
+        patchwork.json_put(mut updated, name.clone(), points_to_json(tuned.0.clone()))
+        if !write_text(presets_path.clone(), patchwork.dumps_indent1(updated.clone())) { return 1 }
+        say(tuned.1.clone())
+    }
+    0
+}
+
+/// Writes a finished gore config and prints the search's lines.
+priv fn finish_gore(cfg_path: str, cfg: patchwork.Json, lines: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if !write_text(cfg_path.clone(), patchwork.dumps_indent1(cfg.clone())) { return 1 }
+    for line in lines.clone() {
+        say(line.clone())
+    }
+    0
+}
+
+/// `polish-slot`: the fall's v3 then v4, against the standing family.
+priv fn cmd_polish_slot(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let cfg_path = opt_text(args.clone(), "--cfg", "progress/foundry/tools/gore_cfg.json")
+    let sketches_dir = opt_text(args.clone(), "--sketches", "progress/foundry/gore_sketches")
+    let passes = opt_count(args.clone(), "--passes", 0)
+    let passes_v3 = if opt_value(args.clone(), "--passes-v3").is_some() { opt_count(args.clone(), "--passes-v3", 6) } else if passes > 0u64 { passes } else { 6 }
+    let passes_v4 = if opt_value(args.clone(), "--passes-v4").is_some() { opt_count(args.clone(), "--passes-v4", 7) } else if passes > 0u64 { passes } else { 7 }
+    let cfg = match read_gore_cfg(cfg_path.clone()) { .Some(v) => v, .None => return 1 }
+    let sketches = match load_sketches(sketches_dir.clone(), "fall") { .Some(v) => v, .None => return 1 }
+    let done = tuning.polish_slot(cfg.clone(), sketches.clone(), passes_v3, passes_v4)
+    finish_gore(cfg_path.clone(), done.0.clone(), done.1.clone())
+}
+
+/// `polish-splat [SLOT]`: one splat slot against the standing family.
+priv fn cmd_polish_splat(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let cfg_path = opt_text(args.clone(), "--cfg", "progress/foundry/tools/gore_cfg.json")
+    let sketches_dir = opt_text(args.clone(), "--sketches", "progress/foundry/gore_sketches")
+    let passes = opt_count(args.clone(), "--passes", 6)
+    let given = positionals(args.clone())
+    let slot = if given.len() > 0u64 { given[0].clone() } else { "v1" }
+    let known = slot == "canon" || slot == "v1" || slot == "v2" || slot == "v3" || slot == "v4"
+    if !known {
+        std.sys.Stdio.eprintln("tuning: unknown splat slot \"${slot}\"")
+        return 2
+    }
+    let cfg = match read_gore_cfg(cfg_path.clone()) { .Some(v) => v, .None => return 1 }
+    let sketches = match load_sketches(sketches_dir.clone(), "splat") { .Some(v) => v, .None => return 1 }
+    let done = tuning.polish_splat(cfg.clone(), slot.clone(), sketches.clone(), passes)
+    finish_gore(cfg_path.clone(), done.0.clone(), done.1.clone())
+}
+
+/// `refine-fall [SLOT...]`: the named fall slots in order.
+priv fn cmd_refine_fall(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let cfg_path = opt_text(args.clone(), "--cfg", "progress/foundry/tools/gore_cfg.json")
+    let sketches_dir = opt_text(args.clone(), "--sketches", "progress/foundry/gore_sketches")
+    let passes = opt_count(args.clone(), "--passes", 6)
+    let given = positionals(args.clone())
+    let slots: Vec<str> = if given.len() > 0u64 { given.clone() } else { ["v1", "v2", "v3", "v4"] }
+    let cfg = match read_gore_cfg(cfg_path.clone()) { .Some(v) => v, .None => return 1 }
+    let sketches = match load_sketches(sketches_dir.clone(), "fall") { .Some(v) => v, .None => return 1 }
+    let done = tuning.refine_fall(cfg.clone(), slots.clone(), sketches.clone(), passes)
+    finish_gore(cfg_path.clone(), done.0.clone(), done.1.clone())
+}
+
+/// `tune-gore [FAM]`: retune a whole family from its kind bases.
+priv fn cmd_tune_gore(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let cfg_path = opt_text(args.clone(), "--cfg", "progress/foundry/tools/gore_cfg.json")
+    let sketches_dir = opt_text(args.clone(), "--sketches", "progress/foundry/gore_sketches")
+    let passes = opt_count(args.clone(), "--passes", 5)
+    let given = positionals(args.clone())
+    let fam = if given.len() > 0u64 { given[0].clone() } else { "splat" }
+    if fam != "splat" && fam != "fall" {
+        std.sys.Stdio.eprintln("tuning: unknown gore family \"${fam}\" (want splat or fall)")
+        return 2
+    }
+    let cfg = match read_gore_cfg(cfg_path.clone()) { .Some(v) => v, .None => return 1 }
+    let sketches = match load_sketches(sketches_dir.clone(), fam.clone()) { .Some(v) => v, .None => return 1 }
+    let done = tuning.tune_gore(cfg.clone(), fam.clone(), sketches.clone(), passes)
+    finish_gore(cfg_path.clone(), done.0.clone(), done.1.clone())
+}
+
+/// `search-wall-times`: retime the wall-fall variants' late blocks.
+priv fn cmd_search_wall_times(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let in_dir = opt_text(args.clone(), "--in", "sinew/foundry/patches")
+    let out_opt = opt_value(args.clone(), "--out")
+    let out_dir = match out_opt.clone() { .Some(v) => v, .None => in_dir.clone() }
+    let trials = opt_count(args.clone(), "--trials", 120)
+    let seed_text = opt_text(args.clone(), "--seed", "4242")
+    let seed = (try std.num.parse_i64(seed_text.clone())).ok() ?? 4242i64
+    let canon_path = std.path.join(in_dir.clone(), "wall_fall.json")
+    let canon = match read_json(canon_path.clone()) {
+        .Some(v) => v,
+        .None => {
+            std.sys.Stdio.eprintln("tuning: cannot read ${canon_path}")
+            return 1
+        }
+    }
+    let variants: Vec<patchwork.Json> = []
+    for k in 1..5u64 {
+        let path = std.path.join(in_dir.clone(), "wall_fall_v${k}.json".clone())
+        match read_json(path.clone()) {
+            .Some(v) => variants.push(v.clone()),
+            .None => {
+                std.sys.Stdio.eprintln("tuning: cannot read ${path}")
+                return 1
+            }
+        }
+    }
+    let done = tuning.search_wall_times(canon.clone(), variants.clone(), trials, seed)
+    for line in done.1.clone() {
+        say(line.clone())
+    }
+    std.sys.Fs.make_dir_all(out_dir.clone()) catch { _ => () }
+    for i in 0..done.0.len() {
+        let path = std.path.join(out_dir.clone(), "wall_fall_v${i + 1u64}.json".clone())
+        if !write_text(path.clone(), "${patchwork.dumps(done.0[i].clone())}\n".clone()) { return 1 }
+    }
+    0
+}
+
+/// `shape-opt`: LM over variant group gains against a canonical patch.
+priv fn cmd_shape_opt(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let canon_path = match opt_value(args.clone(), "--canon") { .Some(v) => v, .None => "" }
+    let out_dir = match opt_value(args.clone(), "--out") { .Some(v) => v, .None => "" }
+    let variant_paths: Vec<str> = []
+    for i in 0..args.len() {
+        if args[i] == "--variant" && i + 1u64 < args.len() {
+            variant_paths.push(args[i + 1u64].clone())
+        }
+    }
+    if canon_path == "" || out_dir == "" || variant_paths.len() == 0u64 {
+        std.sys.Stdio.eprintln("tuning: shape-opt needs --canon FILE --variant FILE... --out DIR")
+        return 2
+    }
+    let canon = match read_json(canon_path.clone()) {
+        .Some(v) => v,
+        .None => {
+            std.sys.Stdio.eprintln("tuning: cannot read ${canon_path}")
+            return 1
+        }
+    }
+    let use_shapers = args.contains("--shapers")
+    let variants: Vec<patchwork.Json> = []
+    for path in variant_paths.clone() {
+        match read_json(path.clone()) {
+            .Some(v) => variants.push(if use_shapers { tuning.add_shapers(v.clone()) } else { v.clone() }),
+            .None => {
+                std.sys.Stdio.eprintln("tuning: cannot read ${path}")
+                return 1
+            }
+        }
+    }
+    let opts = tuning.ShapeOptions {
+        target_canon: opt_number(args.clone(), "--target-c", 2.45),
+        target_variant: opt_number(args.clone(), "--target-v", 3.45),
+        iters: opt_count(args.clone(), "--iters", 12),
+        tag: opt_text(args.clone(), "--tag", "o"),
+        bound_lo: 0.15,
+        bound_hi: 6.0,
+    }
+    let done = tuning.optimize_shape(canon.clone(), variants.clone(), opts.clone())
+    for line in done.lines.clone() {
+        say(line.clone())
+    }
+    std.sys.Fs.make_dir_all(out_dir.clone()) catch {
+        _ => {
+            std.sys.Stdio.eprintln("tuning: cannot create ${out_dir}")
+            return 1
+        }
+    }
+    for i in 0..done.patches.len() {
+        let path = std.path.join(out_dir.clone(), base_name(variant_paths[i].clone()))
+        if !write_text(path.clone(), "${patchwork.dumps(done.patches[i].clone())}\n".clone()) { return 1 }
+    }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let args = std.os.args()
+    if args.len() == 0u64 {
+        usage()
+        return 2
+    }
+    let command = args[0].clone()
+    if command == "help" || command == "--help" || command == "-h" {
+        usage()
+        return 0
+    }
+    if command == "opt-hit-fast" { return cmd_opt_hit_fast(args.clone()) }
+    if command == "tune-hit-presets" { return cmd_tune_hit_presets(args.clone()) }
+    if command == "tune-hit-actual" { return cmd_tune_hit_actual(args.clone()) }
+    if command == "polish-slot" { return cmd_polish_slot(args.clone()) }
+    if command == "polish-splat" { return cmd_polish_splat(args.clone()) }
+    if command == "refine-fall" { return cmd_refine_fall(args.clone()) }
+    if command == "tune-gore" { return cmd_tune_gore(args.clone()) }
+    if command == "search-wall-times" { return cmd_search_wall_times(args.clone()) }
+    if command == "shape-opt" { return cmd_shape_opt(args.clone()) }
+    std.sys.Stdio.eprintln("tuning: unknown command \"${command}\"")
+    usage()
+    2
+}

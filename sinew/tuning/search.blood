@@ -1,0 +1,118 @@
+/// The shape every tuning search shares: keep a best knob set, propose one knob
+/// moved by a shrinking step (the knobs in a fresh random order each pass, both
+/// signs tried), render and measure the proposal, and keep it only when the
+/// score improves. Each search brings its knobs, its limits and its goal; the
+/// loop itself is written once here, in passes the caller can print between.
+namespace tuning
+
+/// One tunable knob of a gore calibration: its range, and whether a step
+/// multiplies it (the `*_mul` knobs) or adds to it (the frequency offsets).
+pub struct Knob {
+    pub name: str
+    pub lo: f64
+    pub hi: f64
+    pub multiplicative: bool
+}
+
+/// How a step shrinks over the passes: a multiplicative knob moves by a fraction
+/// of itself, an additive one by a fraction of its whole range. The tune-gore
+/// searches draw two random factors per try (the additive one first, which a
+/// multiplicative knob then replaces); the polish searches draw one.
+@derive(Copy)
+pub struct DescentRule {
+    pub add_scale: f64
+    pub add_decay: f64
+    pub mult_scale: f64
+    pub mult_decay: f64
+    pub two_draws: bool
+}
+
+/// What one evaluated proposal measured: the score the search keeps by, the raw
+/// pieces the progress lines quote, and the patch's 24 bands (the next slot's
+/// distance rows are measured against them).
+pub struct GoreEval {
+    pub obj: f64
+    pub max_band: f64
+    pub env: f64
+    pub dists: Vec<f64>
+    pub bands: Vec<f64>
+}
+
+/// A descent in flight: the best knob set so far, its evaluation, the pass
+/// number (steps shrink with it) and the Python-random stream all passes share.
+pub struct DescentState {
+    pub best_cfg: patchwork.Json
+    pub best: GoreEval
+    pub pass: u64
+    rng: numbers.PyRandom
+}
+
+/// A descent begun at `start_cfg` under `seed`: the starting set is evaluated
+/// once, exactly as the Python loops evaluated their starting dict.
+pub fn descent_begin(start_cfg: patchwork.Json, seed: i64, evaluate: (patchwork.Json) -> GoreEval) -> DescentState {
+    let best = evaluate(start_cfg.clone())
+    DescentState { best_cfg: start_cfg.clone(), best, pass: 0, rng: numbers.PyRandom.from_seed(seed) }
+}
+
+/// The knob of `knobs` with this name (the lists are short; the caller only
+/// passes names taken from the list itself).
+fn knob_named(knobs: [Knob], name: str) -> Knob {
+    for knob in knobs {
+        if knob.name == name { return knob.clone() }
+    }
+    Knob { name: name.clone(), lo: 0.0, hi: 0.0, multiplicative: false }
+}
+
+/// One proposal for `knob` at `sign`: the drawn step applied to the best set's
+/// current value and clipped to the knob's range, as the Python loops computed it.
+fn propose_value(mut state: DescentState, knob: Knob, sign: f64, rule: DescentRule) -> f64 {
+    let current = patchwork.json_as_float(patchwork.json_get(state.best_cfg.clone(), knob.name.clone()))
+    let shrink_add = 1.0 + rule.add_decay * state.pass.to_f64()
+    let shrink_mult = 1.0 + rule.mult_decay * state.pass.to_f64()
+    if rule.two_draws {
+        let drawn_add = state.rng.uniform(0.6, 1.4)
+        if knob.multiplicative {
+            let drawn = state.rng.uniform(0.6, 1.4)
+            return numbers.clip_value(current * (1.0 + sign * rule.mult_scale / shrink_mult * drawn), knob.lo, knob.hi)
+        }
+        return numbers.clip_value(current + sign * (knob.hi - knob.lo) * rule.add_scale / shrink_add * drawn_add, knob.lo, knob.hi)
+    }
+    let drawn = state.rng.uniform(0.6, 1.4)
+    if knob.multiplicative {
+        numbers.clip_value(current * (1.0 + sign * rule.mult_scale / shrink_mult * drawn), knob.lo, knob.hi)
+    } else {
+        numbers.clip_value(current + sign * (knob.hi - knob.lo) * rule.add_scale / shrink_add * drawn, knob.lo, knob.hi)
+    }
+}
+
+/// One pass over every knob in a freshly sampled order: both signs of each knob
+/// are tried against the best set, a proposal is kept (and quoted through
+/// `line`) only when it beats the best score by more than the Python margin.
+///
+/// Returns the progress lines the pass produced; the updated state is the
+/// caller's to keep and write out.
+pub fn descent_pass(mut state: DescentState, knobs: [Knob], rule: DescentRule, evaluate: (patchwork.Json) -> GoreEval, line: (Knob, f64, GoreEval) -> str) -> Vec<str> {
+    let names: Vec<str> = []
+    for knob in knobs.clone() {
+        names.push(knob.name.clone())
+    }
+    let order = state.rng.sample(names.clone(), names.len())
+    let lines: Vec<str> = []
+    for name in order.clone() {
+        let knob = knob_named(knobs, name.clone())
+        for sign in [1.0f64, -1.0] {
+            let value = propose_value(mut state, knob.clone(), sign, rule)
+            let cand = state.best_cfg.clone()
+            patchwork.json_put(mut cand, knob.name.clone(), patchwork.json_float(value))
+            let scored = evaluate(cand.clone())
+            if scored.obj < state.best.obj - 0.0001 {
+                lines.push(line(knob.clone(), value, scored.clone()))
+                state.best = scored
+                state.best_cfg = cand
+                break
+            }
+        }
+    }
+    state.pass += 1
+    lines
+}

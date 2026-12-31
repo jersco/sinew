@@ -1,0 +1,383 @@
+/// `shape_opt`: steer a canonical-plus-variants family's 24-band spectra so
+/// every variant sits about 2.45 dB from the canonical and 3.45 dB from each
+/// other, by Levenberg-Marquardt over per-group layer-gain multipliers (the
+/// Jacobian of the bands refreshed each outer step, as the Python code did).
+namespace tuning
+
+/// The optimiser's knobs: the two target distances, the outer-step count, the
+/// progress tag and the multiplier bounds.
+pub struct ShapeOptions {
+    pub target_canon: f64
+    pub target_variant: f64
+    pub iters: u64
+    pub tag: str
+    pub bound_lo: f64
+    pub bound_hi: f64
+}
+
+/// The optimiser's result: the scaled variant patches, every band vector
+/// (canonical first), the pair distance matrix and the progress lines.
+pub struct ShapeResult {
+    pub patches: Vec<patchwork.Json>
+    pub bands: Vec<Vec<f64>>
+    pub matrix: Vec<Vec<f64>>
+    pub lines: Vec<str>
+}
+
+/// `shape_opt`'s default options.
+pub fn shape_defaults() -> ShapeOptions {
+    ShapeOptions { target_canon: 2.45, target_variant: 3.45, iters: 12, tag: "o", bound_lo: 0.15, bound_hi: 6.0 }
+}
+
+/// A layer's spectral group key, by its exciter type and band (the grouping the
+/// optimiser scales gains by).
+pub fn shape_key_of(layer: patchwork.Json) -> str {
+    let exciter = patchwork.json_get(layer.clone(), "exciter")
+    let body = patchwork.json_get(layer.clone(), "body")
+    let kind = patchwork.json_as_text(patchwork.json_get(exciter.clone(), "type"))
+    if kind == "noise" {
+        let hi = patchwork.json_number_or(patchwork.json_get(exciter.clone(), "hi"), 0.0)
+        let lo = patchwork.json_number_or(patchwork.json_get(exciter.clone(), "lo"), 0.0)
+        if hi <= 70.0 { return "sub" }
+        if lo >= 8000.0 { return "air" }
+        if hi <= 800.0 { return "n_lo" }
+        if hi <= 1700.0 { return "n_ml" }
+        if hi <= 3000.0 { return "n_m" }
+        if hi <= 4500.0 { return "n_mh" }
+        return "n_hi"
+    }
+    if kind == "thump" {
+        let hz = patchwork.json_number_or(patchwork.json_get(exciter.clone(), "hz"), 100.0)
+        return if hz > 105.0 { "th_hi" } else { "th_lo" }
+    }
+    if kind == "strike" {
+        let body_kind = patchwork.json_as_text(patchwork.json_get(body.clone(), "type"))
+        if body_kind == "modes" || body_kind == "plate" || body_kind == "crack" {
+            let hz = patchwork.json_number_or(patchwork.json_get(body.clone(), "hz"), 120.0)
+            let band = if hz < 100.0 { "lo" } else if hz < 150.0 { "lm" } else if hz < 200.0 { "mid" } else { "hi" }
+            return "b_${band}".clone()
+        }
+        return "b_other"
+    }
+    if kind == "rub" || kind == "whoosh" { return "rub" }
+    kind
+}
+
+/// Append the sub and air shaper layers the Python driver added to variants
+/// before optimising (near-inaudible noise a group multiplier can raise).
+pub fn add_shapers(patch: patchwork.Json) -> patchwork.Json {
+    let updated = patch.clone()
+    let seconds = patchwork.json_as_float(patchwork.json_get(updated.clone(), "seconds"))
+    let attack = std.num.max<f64>(0.05, std.num.min<f64>(0.25, seconds * 0.2))
+    let sub = patchwork.json_object([
+        patchwork.JsonMember { key: "at", value: patchwork.json_float(0.0) },
+        patchwork.JsonMember { key: "gain", value: patchwork.json_float(0.01) },
+        patchwork.JsonMember { key: "pan", value: patchwork.json_float(0.0) },
+        patchwork.JsonMember { key: "exciter", value: patchwork.json_object([
+            patchwork.JsonMember { key: "type", value: patchwork.json_text("noise") },
+            patchwork.JsonMember { key: "lo", value: patchwork.json_float(34.0) },
+            patchwork.JsonMember { key: "hi", value: patchwork.json_float(62.0) },
+            patchwork.JsonMember { key: "order", value: patchwork.json_int(2) },
+            patchwork.JsonMember { key: "attack", value: patchwork.json_float(attack) },
+            patchwork.JsonMember { key: "tau", value: patchwork.json_float(0.0) },
+        ]) },
+        patchwork.JsonMember { key: "dur", value: patchwork.json_float(patchwork.rounded(std.num.max<f64>(0.05, seconds - 0.12), 4)) },
+    ])
+    let air = patchwork.json_object([
+        patchwork.JsonMember { key: "at", value: patchwork.json_float(0.0) },
+        patchwork.JsonMember { key: "gain", value: patchwork.json_float(0.004) },
+        patchwork.JsonMember { key: "pan", value: patchwork.json_float(0.0) },
+        patchwork.JsonMember { key: "exciter", value: patchwork.json_object([
+            patchwork.JsonMember { key: "type", value: patchwork.json_text("noise") },
+            patchwork.JsonMember { key: "lo", value: patchwork.json_float(8500.0) },
+            patchwork.JsonMember { key: "hi", value: patchwork.json_float(16000.0) },
+            patchwork.JsonMember { key: "order", value: patchwork.json_int(2) },
+            patchwork.JsonMember { key: "attack", value: patchwork.json_float(0.004) },
+            patchwork.JsonMember { key: "tau", value: patchwork.json_float(0.025) },
+        ]) },
+    ])
+    let layers = patchwork.json_get(updated.clone(), "layers")
+    let items = layers.items.clone()
+    items.push(sub.clone())
+    items.push(air.clone())
+    patchwork.json_put(mut updated, "layers", patchwork.json_array(items.clone()))
+    updated
+}
+
+/// One variant scaled by its group multipliers: plain gains multiplied and
+/// rounded to six places, curve gains point by point. The multipliers are a
+/// numpy array in Python, so the rounding is numpy's scaled ties-to-even.
+fn scaled_patch(patch: patchwork.Json, groups: Vec<u64>, mult: Vec<f64>) -> patchwork.Json {
+    let updated = patch.clone()
+    let layers = patchwork.json_get(updated.clone(), "layers")
+    for i in 0..layers.items.len() {
+        if i >= groups.len() { continue }
+        let layer = patchwork.json_at(layers.clone(), i)
+        let gain = patchwork.json_get(layer.clone(), "gain")
+        let factor = mult[groups[i]]
+        if gain.kind == 5u8 {
+            let points: Vec<patchwork.Json> = []
+            for point in gain.items.clone() {
+                points.push(patchwork.json_array([patchwork.json_at(point.clone(), 0u64), patchwork.json_float(numbers.numpy_round(patchwork.json_as_float(patchwork.json_at(point.clone(), 1u64)) * factor, 6))]))
+            }
+            patchwork.json_put(mut layer, "gain", patchwork.json_array(points.clone()))
+        } else {
+            patchwork.json_put(mut layer, "gain", patchwork.json_float(numbers.numpy_round(patchwork.json_as_float(gain.clone()) * factor, 6)))
+        }
+        patchwork.json_set_at(mut layers, i, layer.clone())
+    }
+    patchwork.json_put(mut updated, "layers", layers.clone())
+    updated
+}
+
+/// RMS distance between two 24-band vectors.
+fn rms_dist(first: [f64], second: [f64]) -> f64 {
+    let total: f64 = 0.0
+    for i in 0..first.len() {
+        if i < second.len() {
+            let diff = first[i] - second[i]
+            total += diff * diff
+        }
+    }
+    (total / first.len().to_f64()).sqrt()
+}
+
+/// The residuals of a band set: canonical distances minus their target, then
+/// every variant pair's minus its target, in row order.
+fn shape_residuals(bands: Vec<Vec<f64>>, canon: [f64], opts: ShapeOptions) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for band in bands.clone() {
+        out.push(rms_dist(band.clone(), canon) - opts.target_canon)
+    }
+    for i in 0..bands.len() {
+        for j in i + 1u64..bands.len() {
+            out.push(rms_dist(bands[i].clone(), bands[j].clone()) - opts.target_variant)
+        }
+    }
+    out
+}
+
+/// Sum of squares.
+fn sum_squares(values: [f64]) -> f64 {
+    let total: f64 = 0.0
+    for value in values {
+        total += value * value
+    }
+    total
+}
+
+/// Three-significant-digit spelling, as Python's `.3g` wrote the damping factor.
+fn g3(value: f64) -> str {
+    if value == 0.0 { return "0" }
+    let magnitude = value.abs().log10().floor()
+    let places = 2.0 - magnitude
+    if places < 0.0 { places = 0.0 }
+    if places > 15.0 { places = 15.0 }
+    let text = ears.fixed(value, places.to_u64())
+    let end = text.len()
+    let trimmed = if text.contains(".") {
+        let stop = end
+        while stop > 0u64 && text.byte(stop - 1u64) == 48u8 {
+            stop -= 1u64
+        }
+        if stop > 0u64 && text.byte(stop - 1u64) == 46u8 { stop -= 1u64 }
+        text[0..stop].clone()
+    } else {
+        text.clone()
+    }
+    trimmed
+}
+
+/// Optimise the variants' group multipliers against the canonical's bands.
+/// The Jacobian of the bands is measured by 1.04x group probes each outer
+/// step, and the step itself is damped LM with a trust cap, kept only when
+/// the residual energy falls.
+pub fn optimize_shape(canon_patch: patchwork.Json, variants: Vec<patchwork.Json>, opts: ShapeOptions) -> ShapeResult {
+    let canon_bands = bands_db_of_patch(canon_patch.clone(), 0.6)
+    let patches: Vec<patchwork.Json> = []
+    let groups: Vec<Vec<u64>> = []
+    let mults: Vec<Vec<f64>> = []
+    for variant in variants.clone() {
+        let layers = patchwork.json_get(variant.clone(), "layers")
+        let keys: Vec<str> = []
+        for i in 0..layers.items.len() {
+            keys.push(shape_key_of(patchwork.json_at(layers.clone(), i)))
+        }
+        let unique: Vec<str> = []
+        for key in keys.clone() {
+            if !unique.contains(key.clone()) {
+                unique.push(key.clone())
+            }
+        }
+        unique.sort()
+        let grp: Vec<u64> = []
+        for key in keys.clone() {
+            let found: u64 = 0
+            for i in 0..unique.len() {
+                if unique[i] == key { found = i }
+            }
+            grp.push(found)
+        }
+        patches.push(variant.clone())
+        groups.push(grp.clone())
+        mults.push(Vec.filled(unique.len(), 1.0))
+    }
+    let bands = all_variant_bands(patches.clone(), groups.clone(), mults.clone())
+    let residuals = shape_residuals(bands.clone(), canon_bands.clone(), opts.clone())
+    let energy = sum_squares(residuals.clone())
+    let lines: Vec<str> = ["  [${opts.tag}] start max abs res ${ears.fixed(numbers.maximum(abs_of(residuals.clone())), 2)} E ${ears.fixed(energy, 2)}"]
+    let lam: f64 = 0.05
+    let variant_count = patches.len()
+    for outer in 0..opts.iters {
+        if numbers.maximum(abs_of(residuals.clone())) < 0.15 && energy < 0.15 { break }
+        // Band Jacobian per variant: one 1.04x probe per group.
+        let band_cols: Vec<Vec<Vec<f64>>> = []
+        for i in 0..variant_count {
+            let cols: Vec<Vec<f64>> = []
+            for g in 0..mults[i].len() {
+                let probed = mults.clone()
+                probed[i][g] = probed[i][g] * 1.04
+                let rendered = bands_db_of_patch(scaled_patch(patches[i].clone(), groups[i].clone(), probed[i].clone()), 0.6)
+                let col: Vec<f64> = []
+                for k in 0..rendered.len() {
+                    col.push((rendered[k] - bands[i][k]) / (1.04f64).ln())
+                }
+                cols.push(col)
+            }
+            band_cols.push(cols.clone())
+        }
+        // Offsets of each variant's parameters in the flat step vector.
+        let offsets: Vec<u64> = [0u64]
+        for i in 0..variant_count {
+            offsets.push(offsets[offsets.len() - 1u64] + mults[i].len())
+        }
+        let total_params = offsets[offsets.len() - 1u64]
+        let rows = residuals.len()
+        let jac: Vec<f64> = Vec.filled(rows * total_params, 0.0)
+        for k in 0..variant_count {
+            for g in 0..mults[k].len() {
+                let dk = band_cols[k][g].clone()
+                let dist_c = rms_dist(bands[k].clone(), canon_bands.clone()) + 0.000000001
+                let dot_c: f64 = 0.0
+                for b in 0..dk.len() {
+                    dot_c += (bands[k][b] - canon_bands[b]) / (24.0 * dist_c) * dk[b]
+                }
+                jac[k * total_params + offsets[k] + g] = dot_c
+                for j in 0..variant_count {
+                    if j == k { continue }
+                    let a = std.num.min<u64>(k, j)
+                    let b = std.num.max<u64>(k, j)
+                    let row = variant_count + a * (2u64 * variant_count - a - 1u64) / 2u64 + (b - a - 1u64)
+                    let dist_pair = rms_dist(bands[a].clone(), bands[b].clone()) + 0.000000001
+                    let sign = if k == a { 1.0 } else { -1.0 }
+                    let dot_pair: f64 = 0.0
+                    for t in 0..dk.len() {
+                        dot_pair += (bands[a][t] - bands[b][t]) / (24.0 * dist_pair) * dk[t]
+                    }
+                    jac[row * total_params + offsets[k] + g] += sign * dot_pair
+                }
+            }
+        }
+        let accepted = false
+        for _trial in 0..8u64 {
+            // Normal equations (J^T J + lam I) step = -J^T r.
+            let work: Vec<f64> = Vec.filled(total_params * total_params, 0.0)
+            let rhs: Vec<f64> = Vec.filled(total_params, 0.0)
+            for row in 0..rows {
+                for col in 0..total_params {
+                    rhs[col] += jac[row * total_params + col] * residuals[row]
+                    for other in 0..total_params {
+                        work[col * total_params + other] += jac[row * total_params + col] * jac[row * total_params + other]
+                    }
+                }
+            }
+            for d in 0..total_params {
+                work[d * total_params + d] += lam
+                rhs[d] = -rhs[d]
+            }
+            let step = numbers.solve(work.clone(), rhs.clone())
+            let step_max = numbers.maximum(abs_of(step.clone()))
+            let scale_down = if step_max > 1.0 { 1.0 / step_max } else { 1.0 }
+            let held = mults.clone()
+            for i in 0..variant_count {
+                let next: Vec<f64> = []
+                for g in 0..mults[i].len() {
+                    let moved = mults[i][g] * (step[offsets[i] + g] * scale_down).exp()
+                    next.push(numbers.clip_value(moved, opts.bound_lo, opts.bound_hi))
+                }
+                let log_mean: f64 = 0.0
+                for value in next.clone() {
+                    log_mean += value.ln()
+                }
+                let divisor = (log_mean / next.len().to_f64()).exp()
+                for g in 0..next.len() {
+                    mults[i][g] = next[g] / divisor
+                }
+            }
+            let trial_bands = all_variant_bands(patches.clone(), groups.clone(), mults.clone())
+            let trial_residuals = shape_residuals(trial_bands.clone(), canon_bands.clone(), opts.clone())
+            let trial_energy = sum_squares(trial_residuals.clone())
+            if trial_energy < energy - 0.000001 {
+                bands = trial_bands
+                residuals = trial_residuals
+                energy = trial_energy
+                lam = std.num.max<f64>(lam * 0.4, 0.0001)
+                accepted = true
+                break
+            }
+            mults = held
+            lam = std.num.min<f64>(lam * 4.0, 200.0)
+        }
+        let accepted_text = if accepted { "True" } else { "False" }
+        lines.push("  [${opts.tag}] outer ${outer} E ${ears.fixed(energy, 3)} max res ${ears.fixed(numbers.maximum(abs_of(residuals.clone())), 2)} lam ${g3(lam)} ok ${accepted_text}")
+        if !accepted { break }
+    }
+    let outs: Vec<patchwork.Json> = []
+    for i in 0..variant_count {
+        outs.push(scaled_patch(patches[i].clone(), groups[i].clone(), mults[i].clone()))
+    }
+    let all_bands: Vec<Vec<f64>> = [canon_bands.clone()]
+    for band in bands.clone() {
+        all_bands.push(band.clone())
+    }
+    let count = all_bands.len()
+    let matrix: Vec<Vec<f64>> = []
+    for i in 0..count {
+        let row: Vec<f64> = Vec.filled(count, 0.0)
+        matrix.push(row)
+    }
+    for i in 0..count {
+        for j in i + 1u64..count {
+            let dist = rms_dist(all_bands[i].clone(), all_bands[j].clone())
+            matrix[i][j] = dist
+            matrix[j][i] = dist
+        }
+    }
+    lines.push("  [${opts.tag}] final bands dist matrix:")
+    for i in 0..count {
+        let cells: Vec<str> = []
+        for j in 0..count {
+            cells.push(ears.fixed_width(matrix[i][j], 1, 4))
+        }
+        lines.push("     ${std.text.join(cells.clone(), " ")}")
+    }
+    ShapeResult { patches: outs.clone(), bands: all_bands.clone(), matrix: matrix.clone(), lines }
+}
+
+/// Every variant's bands under a multiplier set (one render each).
+fn all_variant_bands(patches: Vec<patchwork.Json>, groups: Vec<Vec<u64>>, mults: Vec<Vec<f64>>) -> Vec<Vec<f64>> {
+    let out: Vec<Vec<f64>> = []
+    for i in 0..patches.len() {
+        out.push(bands_db_of_patch(scaled_patch(patches[i].clone(), groups[i].clone(), mults[i].clone()), 0.6))
+    }
+    out
+}
+
+/// Absolute values, for the max-residual prints.
+fn abs_of(values: [f64]) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for value in values {
+        out.push(value.abs())
+    }
+    out
+}

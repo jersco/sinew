@@ -3,7 +3,7 @@
 ///   patchwork new-sounds --out FOLDER
 ///   patchwork fight --out FOLDER [--in FOLDER]
 ///   patchwork calm --out FOLDER
-///   ... one command per Python generator in progress/foundry/tools; --out is the only
+///   ... one command per family of sounds; --out is the only
 ///   folder written to (update-pack writes the pack file named by --pack).
 namespace patchwork_cli
 
@@ -14,7 +14,7 @@ pub fn main() -> u8 {
 }
 
 priv fn usage() needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("usage: patchwork COMMAND --out FOLDER [--in FOLDER] [--pack FILE] [--table NAME]")
+    std.sys.Stdio.eprintln("usage: patchwork COMMAND --out FOLDER [--in FOLDER] [--pack FILE] [--table NAME] [--cfg GORE.json] [--presets HITS.json]")
     std.sys.Stdio.eprintln("commands: new-sounds fight gore wolf wolf-variants siege-sounds siege-variants")
     std.sys.Stdio.eprintln("          hit-variants squelch-flesh calm last5 places rebalance-places anchor-places update-pack")
 }
@@ -94,6 +94,22 @@ priv fn run() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.os.Libc 
             .None => "".clone(),
         },
     }
+    // What a search of `tuning` saved takes the place of the numbers built in.
+    let tuned = match opt_value(args.clone(), if cmd == "gore" { "--cfg" } else { "--presets" }) {
+        .Some(path) => match read_json(path.clone()) {
+            .Some(table) => table,
+            .None => { std.sys.Stdio.eprintln("patchwork: cannot read ${path}"); return 1 }
+        },
+        .None => if cmd == "gore" { patchwork.gore_config() } else { patchwork.hit_presets() },
+    }
+    // A table without a sound it must hold would make that sound out of zeros.
+    let needed: Vec<str> = if cmd == "gore" { ["splat", "fall"] } else if cmd == "hit-variants" { patchwork.hit_variant_names() } else { [] }
+    for name in needed {
+        if !patchwork.json_has(tuned.clone(), name.clone()) {
+            std.sys.Stdio.eprintln("patchwork: the tuned numbers hold no ${name}")
+            return 1
+        }
+    }
     if cmd == "new-sounds" || cmd == "wolf" || cmd == "wolf-variants" || cmd == "siege-sounds" || cmd == "gore" || cmd == "calm" || cmd == "last5" || cmd == "places" || cmd == "rebalance-places" {
         let dir = match out_dir.clone() { .Some(d) => d, .None => "" }
         if dir == "" {
@@ -102,7 +118,7 @@ priv fn run() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.os.Libc 
         }
         if cmd == "new-sounds" { return write_patches(dir, patchwork.new_sounds_patches(), false) }
         if cmd == "siege-sounds" { return write_patches(dir, patchwork.siege_sounds_patches(), false) }
-        if cmd == "gore" { return write_patches(dir, patchwork.gore_patches(), false) }
+        if cmd == "gore" { return write_patches(dir, patchwork.gore_patches(tuned), false) }
         if cmd == "calm" { return write_patches(dir, patchwork.calm_patches(), false) }
         if cmd == "last5" { return write_patches(dir, patchwork.last5_patches(), false) }
         if cmd == "places" { return write_patches(dir, patchwork.places_patches(), false) }
@@ -128,7 +144,7 @@ priv fn run() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.os.Libc 
                     continue
                 }
             }
-            for variant in patchwork.hit_variant_patches(name.clone(), canonical.clone()) {
+            for variant in patchwork.hit_variant_patches(name.clone(), canonical.clone(), tuned.clone()) {
                 files.push(variant.clone())
             }
         }

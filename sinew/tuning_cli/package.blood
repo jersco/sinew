@@ -1,0 +1,11 @@
+Package {
+    name: "tuning_cli"
+    entry: "tuning_cli.main"
+    deps: [
+        Dep { name: "tuning", source: .Path { path: "../tuning" }, caps: [] },
+        Dep { name: "patchwork", source: .Path { path: "../patchwork" }, caps: [] },
+        Dep { name: "numbers", source: .Path { path: "../numbers" }, caps: [] },
+        Dep { name: "ears", source: .Path { path: "../ears" }, caps: [] },
+    ]
+    caps: [.Fs, .Stdio, .Env]
+}

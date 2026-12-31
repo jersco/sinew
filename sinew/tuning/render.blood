@@ -1,0 +1,102 @@
+/// In-memory rendering for the searches: the Python tools wrote each proposal to a
+/// patch file, rendered it with the foundry program and measured the WAV back.
+/// Here the same render happens through the foundry library and the samples go
+/// through the 24-bit WAV round trip the measures were taken on, so the numbers
+/// are the ones the Python measures saw.
+namespace tuning
+
+/// The render of a patch value as a measured sound, or an empty sound when the
+/// value is not a readable patch (the Python subprocess would have failed there).
+pub fn sound_of_patch(patch: patchwork.Json) -> ears.Sound {
+    let p = foundry.read_patch(std.bytes.of_str(patchwork.dumps(patch.clone()))) catch { _ => return ears.Sound { left: [], right: [] } }
+    let st = foundry.render_patch(p, .None, 0.0)
+    let left: Vec<f64> = Vec.with_capacity(st.left.len())
+    for i in 0..st.left.len() {
+        left.push(st.left[i].to_f64())
+    }
+    let right: Vec<f64> = Vec.with_capacity(st.right.len())
+    for i in 0..st.right.len() {
+        right.push(st.right[i].to_f64())
+    }
+    ears.quantize24_sound(ears.Sound { left, right })
+}
+
+/// The rule violations of one rendered patch, as the foundry report spells them.
+pub fn violations_of_patch(patch: patchwork.Json) -> Vec<str> {
+    let p = foundry.read_patch(std.bytes.of_str(patchwork.dumps(patch.clone()))) catch { _ => return ["unreadable patch"] }
+    let st = foundry.render_patch(p, .None, 0.0)
+    let report = foundry.make_report(p, st)
+    foundry.report_violations(p, report, false)
+}
+
+/// The 24 log bands of a patch (`sound_metrics.bands_db` at the given duration).
+pub fn bands_db_of_patch(patch: patchwork.Json, dur: f64) -> Vec<f64> {
+    ears.bands_db_of(sound_of_patch(patch.clone()), dur, 65536u64)
+}
+
+/// The hit searches' 24 windowed bands of the first 0.3 s (`bands24` in the hit tools).
+pub fn windowed_bands_of_patch(patch: patchwork.Json) -> Vec<f64> {
+    let sound = sound_of_patch(patch.clone())
+    ears.bands24_windowed_db(ears.mono_of(sound.clone()), 0.3)
+}
+
+/// What one kind of sketch sounds like: the mean of its takes' three-zone band
+/// percentages and their shared lead envelope (`check_gore.sketch_mean`).
+pub struct SketchMean {
+    pub bands: Vec<Vec<f64>>
+    pub envelope: Vec<f64>
+}
+
+/// The mean sketch of one family and kind from a folder of WAV takes named
+/// `family_kind-N.wav`, or nothing when the folder holds none that reads.
+pub fn sketch_mean(dir: str, fam: str, kind: str) -> Option<SketchMean> needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(dir.clone()) catch { _ => return .None }
+    let names: Vec<str> = []
+    for entry in entries.clone() {
+        if entry.name.starts_with("${fam}_${kind}-".clone()) && entry.name.ends_with(".wav") {
+            names.push(entry.name.clone())
+        }
+    }
+    if names.len() == 0u64 { return .None }
+    names.sort()
+    let band_sums: Vec<Vec<f64>> = []
+    let env_sums: Vec<f64> = []
+    let min_env: u64 = 0
+    let have_env = false
+    for name in names.clone() {
+        let path = std.path.join(dir.clone(), name.clone())
+        let bytes = std.sys.Fs.read(path.clone()) catch { _ => return .None }
+        let channels = numbers.wav_load(bytes.clone()) catch { _ => return .None }
+        let shape = ears.hit_shape(ears.mono_of_channels(channels.clone()))
+        for z in 0..3u64 {
+            if z >= band_sums.len() { band_sums.push(Vec.filled(6u64, 0.0)) }
+            for b in 0..6u64 {
+                if z < shape.bands.len() && b < shape.bands[z].len() {
+                    band_sums[z][b] += shape.bands[z][b]
+                }
+            }
+        }
+        for i in 0..shape.lead_envelope.len() {
+            if i >= env_sums.len() { env_sums.push(0.0) }
+            env_sums[i] += shape.lead_envelope[i]
+        }
+        if !have_env || shape.lead_envelope.len() < min_env {
+            min_env = shape.lead_envelope.len()
+            have_env = true
+        }
+    }
+    let count = names.len().to_f64()
+    let bands: Vec<Vec<f64>> = []
+    for z in 0..3u64 {
+        let row: Vec<f64> = []
+        for b in 0..6u64 {
+            row.push(band_sums[z][b] / count)
+        }
+        bands.push(row)
+    }
+    let envelope: Vec<f64> = []
+    for i in 0..min_env {
+        envelope.push(env_sums[i] / count)
+    }
+    .Some(SketchMean { bands, envelope })
+}

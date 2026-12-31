@@ -1,0 +1,425 @@
+/// The gore searches: coordinate descent over the blood-splat and body-fall
+/// calibration knobs, each rebuilt patch rendered and held against its sketch
+/// kind (three-zone bands and lead envelope) and against the other variants'
+/// 24-band spectra. The four Python searches differ in their knob tables, their
+/// step rule, their goal weights and their seeds; those are handed to the shared
+/// descent in `search.blood`.
+namespace tuning
+
+/// What "close enough" costs in one search: band and envelope excess over their
+/// limits, weighted, plus a small linear term, plus the pairwise-band window
+/// every variant pair must sit inside. `env_count` fixes how much of the lead
+/// envelope is compared (15 in the polish searches, all of it in the others).
+@derive(Copy)
+pub struct GoreGoal {
+    pub band_limit: f64
+    pub band_weight: f64
+    pub env_limit: f64
+    pub env_weight: f64
+    pub band_linear: f64
+    pub env_linear: f64
+    pub dist_low: f64
+    pub dist_high: f64
+    pub dist_low_weight: f64
+    pub dist_high_weight: f64
+    pub env_count: u64
+}
+
+/// The result of one slot's descent: its final knob set, its last evaluation and
+/// the progress lines (start line first, then one per kept proposal).
+pub struct GoreSlotResult {
+    pub cfg: patchwork.Json
+    pub best: GoreEval
+    pub lines: Vec<str>
+}
+
+/// A multiplicative knob, spelled out in the tables below.
+fn mul_knob(name: str, lo: f64, hi: f64) -> Knob {
+    Knob { name: name.clone(), lo, hi, multiplicative: true }
+}
+
+/// An additive knob (a frequency offset, or the fall's length in seconds).
+fn add_knob(name: str, lo: f64, hi: f64) -> Knob {
+    Knob { name: name.clone(), lo, hi, multiplicative: false }
+}
+
+/// `polish_slot`'s fall knobs, in the order its table listed them.
+pub fn polish_fall_knobs() -> Vec<Knob> {
+    [
+        mul_knob("f_mul", 0.72, 1.12), mul_knob("hit_mul", 0.5, 2.0), mul_knob("thump_mul", 0.4, 1.8),
+        mul_knob("lo_noise_mul", 0.2, 2.4), mul_knob("mid_noise_mul", 0.2, 3.0), mul_knob("mud_mul", 0.3, 3.0),
+        mul_knob("cloth_mul", 0.1, 3.0), mul_knob("mail_mul", 0.1, 3.0), mul_knob("dirt", 0.1, 1.8),
+        mul_knob("clean", 0.06, 0.8), mul_knob("sq_bright", 0.08, 1.4), add_knob("sq_lo_add", -100.0, 160.0),
+        add_knob("sq_hi_add", -180.0, 500.0), mul_knob("cwet_mul", 0.0, 2.4), mul_knob("cwet_bright", 0.08, 1.8),
+        add_knob("cwet_lo_add", -100.0, 190.0), add_knob("cwet_hi_add", -180.0, 500.0), mul_knob("cspray_mul", 0.0, 2.4),
+        mul_knob("room", 0.03, 0.32), mul_knob("decay", 0.25, 1.0), add_knob("seconds", 1.0, 1.42),
+    ]
+}
+
+/// `polish_splat`'s splat knobs.
+pub fn polish_splat_knobs() -> Vec<Knob> {
+    [
+        mul_knob("f_mul", 0.88, 1.16), mul_knob("low_mul", 0.2, 1.8), mul_knob("slap_mul", 0.2, 2.8),
+        mul_knob("wet_mul", 0.35, 3.8), mul_knob("sq_bright", 0.8, 3.8), mul_knob("sq_tail", 0.18, 0.48),
+        mul_knob("spray_mul", 0.25, 3.5), mul_knob("lump_mul", 0.15, 1.8), mul_knob("dirt", 0.12, 1.6),
+        mul_knob("clean", 0.08, 0.75), add_knob("lo_add", -70.0, 130.0), add_knob("hi_add", -170.0, 400.0),
+        mul_knob("room", 0.04, 0.32), mul_knob("decay", 0.25, 0.95),
+    ]
+}
+
+/// `refine_fall`'s fall knobs (narrower than the polish table).
+pub fn refine_fall_knobs() -> Vec<Knob> {
+    [
+        mul_knob("f_mul", 0.72, 1.12), mul_knob("hit_mul", 0.55, 1.9), mul_knob("thump_mul", 0.45, 1.7),
+        mul_knob("lo_noise_mul", 0.25, 2.2), mul_knob("mid_noise_mul", 0.25, 2.8), mul_knob("mud_mul", 0.35, 2.8),
+        mul_knob("cloth_mul", 0.15, 2.8), mul_knob("mail_mul", 0.15, 2.8), mul_knob("dirt", 0.12, 1.7),
+        mul_knob("clean", 0.08, 0.75), mul_knob("sq_bright", 0.1, 1.3), add_knob("sq_lo_add", -90.0, 140.0),
+        add_knob("sq_hi_add", -170.0, 450.0), mul_knob("cwet_mul", 0.0, 2.2), mul_knob("cwet_bright", 0.1, 1.6),
+        add_knob("cwet_lo_add", -90.0, 170.0), add_knob("cwet_hi_add", -170.0, 450.0), mul_knob("cspray_mul", 0.0, 2.2),
+        mul_knob("room", 0.04, 0.3), mul_knob("decay", 0.3, 1.0), add_knob("seconds", 1.0, 1.42),
+    ]
+}
+
+/// `tune_gore`'s splat knobs.
+pub fn tune_splat_knobs() -> Vec<Knob> {
+    [
+        mul_knob("f_mul", 0.9, 1.15), mul_knob("low_mul", 0.25, 1.6), mul_knob("slap_mul", 0.25, 2.5),
+        mul_knob("wet_mul", 0.4, 3.5), mul_knob("sq_bright", 0.9, 3.5), mul_knob("sq_tail", 0.2, 0.45),
+        mul_knob("spray_mul", 0.3, 3.0), mul_knob("lump_mul", 0.2, 1.5), mul_knob("dirt", 0.15, 1.5),
+        mul_knob("clean", 0.1, 0.7), add_knob("lo_add", -60.0, 120.0), add_knob("hi_add", -150.0, 350.0),
+        mul_knob("room", 0.04, 0.3), mul_knob("decay", 0.3, 0.9),
+    ]
+}
+
+/// `tune_gore`'s fall knobs (no length knob). Its multiplicative list omits
+/// `cwet_bright`, so that one knob steps additively here (unlike the polish
+/// tables, where it multiplies).
+pub fn tune_fall_knobs() -> Vec<Knob> {
+    [
+        mul_knob("f_mul", 0.9, 1.12), mul_knob("hit_mul", 0.6, 1.8), mul_knob("thump_mul", 0.5, 1.6),
+        mul_knob("lo_noise_mul", 0.3, 2.0), mul_knob("mid_noise_mul", 0.3, 2.5), mul_knob("mud_mul", 0.4, 2.5),
+        mul_knob("cloth_mul", 0.2, 2.5), mul_knob("mail_mul", 0.2, 2.5), mul_knob("dirt", 0.15, 1.6),
+        mul_knob("clean", 0.1, 0.7), mul_knob("sq_bright", 0.15, 1.2), add_knob("sq_lo_add", -80.0, 120.0),
+        add_knob("sq_hi_add", -150.0, 400.0), mul_knob("cwet_mul", 0.0, 2.0), add_knob("cwet_bright", 0.15, 1.5),
+        add_knob("cwet_lo_add", -80.0, 150.0), add_knob("cwet_hi_add", -150.0, 400.0), mul_knob("cspray_mul", 0.0, 2.0),
+        mul_knob("room", 0.04, 0.3), mul_knob("decay", 0.3, 1.0),
+    ]
+}
+
+/// The polish searches' step rule (one draw per try).
+pub fn polish_rule() -> DescentRule {
+    DescentRule { add_scale: 0.13, add_decay: 0.3, mult_scale: 0.18, mult_decay: 0.3, two_draws: false }
+}
+
+/// `refine_fall`'s step rule.
+pub fn refine_rule() -> DescentRule {
+    DescentRule { add_scale: 0.14, add_decay: 0.35, mult_scale: 0.20, mult_decay: 0.35, two_draws: false }
+}
+
+/// `tune_gore`'s step rule (two draws per try).
+pub fn tune_gore_rule() -> DescentRule {
+    DescentRule { add_scale: 0.16, add_decay: 0.35, mult_scale: 0.22, mult_decay: 0.4, two_draws: true }
+}
+
+/// `polish_slot`'s goal.
+pub fn polish_slot_goal() -> GoreGoal {
+    GoreGoal { band_limit: 10.0, band_weight: 25.0, env_limit: 3.2, env_weight: 40.0, band_linear: 0.02, env_linear: 0.2, dist_low: 2.25, dist_high: 5.55, dist_low_weight: 40.0, dist_high_weight: 40.0, env_count: 15 }
+}
+
+/// `polish_splat`'s goal.
+pub fn polish_splat_goal() -> GoreGoal {
+    GoreGoal { band_limit: 9.5, band_weight: 25.0, env_limit: 3.0, env_weight: 40.0, band_linear: 0.02, env_linear: 0.2, dist_low: 2.25, dist_high: 5.55, dist_low_weight: 40.0, dist_high_weight: 40.0, env_count: 15 }
+}
+
+/// `refine_fall`'s goal.
+pub fn refine_goal() -> GoreGoal {
+    GoreGoal { band_limit: 9.5, band_weight: 1.5, env_limit: 3.0, env_weight: 8.0, band_linear: 0.015, env_linear: 0.12, dist_low: 2.3, dist_high: 5.55, dist_low_weight: 10.0, dist_high_weight: 14.0, env_count: 0 }
+}
+
+/// `tune_gore`'s goal.
+pub fn tune_gore_goal() -> GoreGoal {
+    GoreGoal { band_limit: 8.5, band_weight: 1.2, env_limit: 2.8, env_weight: 8.0, band_linear: 0.02, env_linear: 0.15, dist_low: 2.4, dist_high: 5.6, dist_low_weight: 6.0, dist_high_weight: 6.0, env_count: 0 }
+}
+
+/// The slot kinds every gore family shares: canonical C, then A, B, B, C.
+pub fn gore_slot_kind(slot: str) -> str {
+    if slot == "v1" { return "A" }
+    if slot == "v2" || slot == "v3" { return "B" }
+    "C"
+}
+
+/// Fixed stand-in for Python's salted `hash(slot) % 99` (the values CPython
+/// gives with hash randomisation off), so a refine run is reproducible.
+pub fn slot_hash99(slot: str) -> i64 {
+    if slot == "canon" { return 20 }
+    if slot == "v1" { return 70 }
+    if slot == "v2" { return 37 }
+    if slot == "v3" { return 25 }
+    if slot == "v4" { return 52 }
+    0
+}
+
+/// Fixed stand-in for Python's salted `hash(slot) % 1000`, as used by `tune_gore`.
+pub fn slot_hash1000(slot: str) -> i64 {
+    if slot == "canon" { return 159 }
+    if slot == "v1" { return 372 }
+    if slot == "v2" { return 960 }
+    if slot == "v3" { return 765 }
+    if slot == "v4" { return 944 }
+    1
+}
+
+/// One rebuilt gore patch under a knob set: the patch entry point of the family
+/// (`blood_splat` or `body_fall`) at this slot's kind, seed and knobs.
+pub fn gore_patch(fam: str, kind: str, seed: i64, knobs: patchwork.Json) -> patchwork.Json {
+    if fam == "splat" {
+        patchwork.gore_splat_patch("blood_splat", kind.clone(), seed, knobs.clone()).value
+    } else {
+        patchwork.gore_fall_patch("body_fall", kind.clone(), seed, knobs.clone()).value
+    }
+}
+
+/// The score of one rebuilt patch against its sketch mean and the other
+/// variants' bands, under one search's goal.
+pub fn gore_evaluate(patch: patchwork.Json, sketch: SketchMean, others: [Vec<f64>], goal: GoreGoal) -> GoreEval {
+    let sound = sound_of_patch(patch.clone())
+    let shape = ears.hit_shape(ears.mono_of(sound.clone()))
+    let max_band: f64 = 0.0
+    for z in 0..3u64 {
+        if z >= shape.bands.len() || z >= sketch.bands.len() { continue }
+        for i in 0..6u64 {
+            if i < shape.bands[z].len() && i < sketch.bands[z].len() {
+                let diff = (shape.bands[z][i] - sketch.bands[z][i]).abs()
+                if diff > max_band { max_band = diff }
+            }
+        }
+    }
+    let count = std.num.min<u64>(shape.lead_envelope.len(), sketch.envelope.len())
+    if goal.env_count > 0u64 && count > goal.env_count { count = goal.env_count }
+    let env_total: f64 = 0.0
+    for i in 0..count {
+        env_total += (shape.lead_envelope[i] - sketch.envelope[i]).abs()
+    }
+    let env = if count > 0u64 { env_total / count.to_f64() } else { 0.0 }
+    let bands = ears.bands_db_of(sound.clone(), 0.6, 65536u64)
+    let dists: Vec<f64> = []
+    for other in others {
+        let total: f64 = 0.0
+        for i in 0..bands.len() {
+            if i < other.len() {
+                let diff = bands[i] - other[i]
+                total += diff * diff
+            }
+        }
+        dists.push((total / bands.len().to_f64()).sqrt())
+    }
+    let band_over = std.num.max<f64>(max_band - goal.band_limit, 0.0)
+    let env_over = std.num.max<f64>(env - goal.env_limit, 0.0)
+    let obj = band_over * band_over * goal.band_weight + env_over * env_over * goal.env_weight
+    obj += goal.band_linear * max_band + goal.env_linear * env
+    for d in dists.clone() {
+        let low = std.num.max<f64>(goal.dist_low - d, 0.0)
+        let high = std.num.max<f64>(d - goal.dist_high, 0.0)
+        obj += low * low * goal.dist_low_weight + high * high * goal.dist_high_weight
+    }
+    GoreEval { obj, max_band, env, dists, bands }
+}
+
+/// The 24 bands of one rebuilt gore patch (a finished slot's distance row).
+pub fn gore_bands(fam: str, kind: str, seed: i64, knobs: patchwork.Json) -> Vec<f64> {
+    bands_db_of_patch(gore_patch(fam.clone(), kind.clone(), seed, knobs.clone()), 0.6)
+}
+
+/// One kept proposal's progress line, in the wording of the search that kept it
+/// (`style` 0 polish-slot, 1 polish-splat, 2 refine-fall, 3 tune-gore).
+fn kept_line(style: u64, fam: str, slot: str, knob_name: str, value: f64, scored: GoreEval) -> str {
+    let dists = ears.py_list_float_rounded(scored.dists.clone(), 1)
+    if style == 0u64 {
+        return "  ${slot} ${knob_name} ${ears.py_float(numbers.python_round(value, 2))} obj ${ears.py_float(numbers.python_round(scored.obj, 2))} maxband ${ears.round_int(scored.max_band)} env ${ears.py_float(numbers.python_round(scored.env, 2))} dist ${dists}"
+    }
+    if style == 1u64 {
+        return "  ${knob_name} ${ears.py_float(numbers.python_round(value, 2))} obj ${ears.py_float(numbers.python_round(scored.obj, 2))} maxband ${ears.round_int(scored.max_band)} env ${ears.py_float(numbers.python_round(scored.env, 2))} dist ${dists}"
+    }
+    if style == 2u64 {
+        return "  ${slot} ${knob_name} -> ${ears.py_float(numbers.python_round(value, 3))} obj ${ears.py_float(numbers.python_round(scored.obj, 2))} maxband ${ears.round_int(scored.max_band)} env ${ears.py_float(numbers.python_round(scored.env, 2))} dist ${dists}"
+    }
+    "  ${fam} ${slot} ${knob_name}->${ears.fixed(value, 3)} obj ${ears.fixed(scored.obj, 2)} maxband ${ears.fixed(scored.max_band, 0)} env ${ears.fixed(scored.env, 2)} dist ${dists}"
+}
+
+/// The start line of one slot's descent, in its search's wording.
+fn start_line(style: u64, slot: str, seed: i64, scored: GoreEval) -> str {
+    let dists = ears.py_list_float_rounded(scored.dists.clone(), 1)
+    if style == 0u64 {
+        return "start ${slot} ${seed} obj ${ears.py_float(numbers.python_round(scored.obj, 1))} maxband ${ears.round_int(scored.max_band)} env ${ears.py_float(numbers.python_round(scored.env, 2))} dist ${dists}"
+    }
+    if style == 1u64 {
+        return "start ${ears.py_float(numbers.python_round(scored.obj, 1))} maxband ${ears.round_int(scored.max_band)} env ${ears.py_float(numbers.python_round(scored.env, 2))} dist ${dists}"
+    }
+    "start ${slot} ${ears.py_float(numbers.python_round(scored.obj, 2))} maxband ${ears.round_int(scored.max_band)} env ${ears.py_float(numbers.python_round(scored.env, 2))} dist ${dists}"
+}
+
+/// One slot's descent to `passes` passes: the shared loop under this slot's
+/// knobs, rule and goal, against this slot's sketch mean.
+pub fn run_gore_slot(fam: str, slot: str, kind: str, seed: i64, start_cfg: patchwork.Json, sketch: SketchMean, others: Vec<Vec<f64>>, knobs: Vec<Knob>, rule: DescentRule, goal: GoreGoal, rng_seed: i64, passes: u64, style: u64) -> GoreSlotResult {
+    let state = descent_begin(start_cfg.clone(), rng_seed, { cfg => gore_evaluate(gore_patch(fam.clone(), kind.clone(), seed, cfg.clone()), sketch.clone(), others.clone(), goal) })
+    let lines: Vec<str> = if style == 3u64 { [] } else { [start_line(style, slot.clone(), seed, state.best.clone())] }
+    for _ in 0..passes {
+        let pass_lines = descent_pass(mut state, knobs.clone(), rule, { cfg => gore_evaluate(gore_patch(fam.clone(), kind.clone(), seed, cfg.clone()), sketch.clone(), others.clone(), goal) }, { knob, value, scored => kept_line(style, fam.clone(), slot.clone(), knob.name.clone(), value, scored.clone()) })
+        for pass_line in pass_lines.clone() {
+            lines.push(pass_line.clone())
+        }
+    }
+    GoreSlotResult { cfg: state.best_cfg.clone(), best: state.best.clone(), lines }
+}
+
+/// The finished knob section of one slot in a whole gore config value.
+fn slot_section(cfg: patchwork.Json, fam: str, slot: str) -> patchwork.Json {
+    patchwork.json_get(cfg, "${fam}_${slot}".clone())
+}
+
+/// `polish_slot`: polish the fall's v3 against canon+v1+v2, then v4 against
+/// those plus the polished v3. Returns the updated config and all progress lines.
+pub fn polish_slot(cfg: patchwork.Json, sketches: Map<str, SketchMean>, passes_v3: u64, passes_v4: u64) -> (patchwork.Json, Vec<str>) {
+    let others: Vec<Vec<f64>> = []
+    for row in [("canon", 79i64, "C"), ("v1", 201i64, "A"), ("v2", 202i64, "B")] {
+        others.push(gore_bands("fall", row.2.clone(), row.1, slot_section(cfg.clone(), "fall", row.0.clone())))
+    }
+    let out_cfg = cfg.clone()
+    let lines: Vec<str> = []
+    let sketch_b = sketches.get_cloned("fall_B") ?? SketchMean { bands: [], envelope: [] }
+    let done_v3 = run_gore_slot("fall", "v3", "B", 303, slot_section(cfg.clone(), "fall", "v3"), sketch_b.clone(), others.clone(), polish_fall_knobs(), polish_rule(), polish_slot_goal(), 987 + 303, passes_v3, 0)
+    for line in done_v3.lines.clone() {
+        lines.push(line.clone())
+    }
+    patchwork.json_put(mut out_cfg, "fall_v3", done_v3.cfg.clone())
+    let others_v4 = others.clone()
+    others_v4.push(done_v3.best.bands.clone())
+    let sketch_c = sketches.get_cloned("fall_C") ?? SketchMean { bands: [], envelope: [] }
+    let done_v4 = run_gore_slot("fall", "v4", "C", 204, slot_section(cfg.clone(), "fall", "v4"), sketch_c.clone(), others_v4.clone(), polish_fall_knobs(), polish_rule(), polish_slot_goal(), 987 + 204, passes_v4, 0)
+    for line in done_v4.lines.clone() {
+        lines.push(line.clone())
+    }
+    patchwork.json_put(mut out_cfg, "fall_v4", done_v4.cfg.clone())
+    lines.push("DONE v3 ${ears.py_list_float_rounded(done_v3.best.dists.clone(), 1)} maxband ${ears.round_int(done_v3.best.max_band)} env ${ears.py_float(numbers.python_round(done_v3.best.env, 2))}")
+    lines.push("DONE v4 ${ears.py_list_float_rounded(done_v4.best.dists.clone(), 1)} maxband ${ears.round_int(done_v4.best.max_band)} env ${ears.py_float(numbers.python_round(done_v4.best.env, 2))}")
+    (out_cfg, lines)
+}
+
+/// `polish_splat`: polish one splat slot against the family as it stands.
+pub fn polish_splat(cfg: patchwork.Json, slot: str, sketches: Map<str, SketchMean>, passes: u64) -> (patchwork.Json, Vec<str>) {
+    let plan: Vec<(str, str, i64)> = [("canon", "C", 73), ("v1", "A", 201), ("v2", "B", 102), ("v3", "B", 103), ("v4", "C", 104)]
+    let others: Vec<Vec<f64>> = []
+    let kind: str = "C"
+    let seed: i64 = 73
+    for row in plan {
+        if row.0 == slot {
+            kind = row.1.clone()
+            seed = row.2
+            continue
+        }
+        others.push(gore_bands("splat", row.1.clone(), row.2, slot_section(cfg.clone(), "splat", row.0.clone())))
+    }
+    let sketch = sketches.get_cloned("splat_${kind}".clone()) ?? SketchMean { bands: [], envelope: [] }
+    let done = run_gore_slot("splat", slot.clone(), kind.clone(), seed, slot_section(cfg.clone(), "splat", slot.clone()), sketch.clone(), others.clone(), polish_splat_knobs(), polish_rule(), polish_splat_goal(), 555 + seed, passes, 1)
+    let out_cfg = cfg.clone()
+    patchwork.json_put(mut out_cfg, "splat_${slot}".clone(), done.cfg.clone())
+    let lines = done.lines.clone()
+    lines.push("DONE ${ears.round_int(done.best.max_band)} ${ears.py_float(numbers.python_round(done.best.env, 2))} ${ears.py_list_float_rounded(done.best.dists.clone(), 1)}")
+    (out_cfg, lines)
+}
+
+/// `refine_fall`: refine the named fall slots in order, each against the
+/// canonical and the already-refined variants as they then stand.
+pub fn refine_fall(cfg: patchwork.Json, slots: Vec<str>, sketches: Map<str, SketchMean>, passes: u64) -> (patchwork.Json, Vec<str>) {
+    let out_cfg = cfg.clone()
+    let lines: Vec<str> = []
+    let fixed_names: Vec<str> = ["canon"]
+    let fixed_bands: Vec<Vec<f64>> = [gore_bands("fall", "C", 79, slot_section(cfg.clone(), "fall", "canon"))]
+    for slot in slots.clone() {
+        let kind = gore_slot_kind(slot.clone())
+        let seed: i64 = if slot == "v1" { 201 } else if slot == "v2" { 202 } else if slot == "v3" { 203 } else if slot == "v4" { 204 } else { 79 }
+        let others: Vec<Vec<f64>> = []
+        for i in 0..fixed_names.len() {
+            if fixed_names[i] != slot {
+                others.push(fixed_bands[i].clone())
+            }
+        }
+        let sketch = sketches.get_cloned("fall_${kind}".clone()) ?? SketchMean { bands: [], envelope: [] }
+        let done = run_gore_slot("fall", slot.clone(), kind.clone(), seed, slot_section(out_cfg.clone(), "fall", slot.clone()), sketch.clone(), others.clone(), refine_fall_knobs(), refine_rule(), refine_goal(), 1234 + slot_hash99(slot.clone()), passes, 2)
+        for line in done.lines.clone() {
+            lines.push(line.clone())
+        }
+        patchwork.json_put(mut out_cfg, "fall_${slot}".clone(), done.cfg.clone())
+        lines.push("== refined ${slot} maxband ${ears.round_int(done.best.max_band)} env ${ears.py_float(numbers.python_round(done.best.env, 2))} dist ${ears.py_list_float_rounded(done.best.dists.clone(), 1)}")
+        let seen = false
+        for i in 0..fixed_names.len() {
+            if fixed_names[i] == slot {
+                fixed_bands[i] = done.best.bands.clone()
+                seen = true
+            }
+        }
+        if !seen {
+            fixed_names.push(slot.clone())
+            fixed_bands.push(done.best.bands.clone())
+        }
+    }
+    (out_cfg, lines)
+}
+
+/// `tune_gore`'s starting knobs for one slot: the kind's base section with the
+/// search's defaults filled in and every knob clipped to its range.
+fn tune_gore_start(cfg: patchwork.Json, fam: str, slot: str, knobs: Vec<Knob>) -> patchwork.Json {
+    let kind = gore_slot_kind(slot.clone())
+    let fam_section = patchwork.json_get(cfg.clone(), fam.clone())
+    let start = patchwork.json_get(fam_section, kind.clone())
+    if start.kind != 6u8 { start = patchwork.json_empty_object() }
+    let bright_default = if fam == "splat" { 2.0 } else { 0.5 }
+    if !patchwork.json_has(start.clone(), "sq_bright") {
+        patchwork.json_put(mut start, "sq_bright", patchwork.json_float(bright_default))
+    }
+    if fam == "splat" && !patchwork.json_has(start.clone(), "sq_tail") {
+        patchwork.json_put(mut start, "sq_tail", patchwork.json_float(0.27))
+    }
+    if fam == "fall" {
+        patchwork.json_put(mut start, "thump_mul", patchwork.json_float(1.0))
+        patchwork.json_put(mut start, "lo_noise_mul", patchwork.json_float(1.0))
+        patchwork.json_put(mut start, "mid_noise_mul", patchwork.json_float(1.0))
+    }
+    for knob in knobs.clone() {
+        let fallback = if knob.name == "dirt" { 0.5 } else if knob.name == "clean" { 0.3 } else if knob.name == "room" { 0.15 } else if knob.name == "decay" { 0.6 } else { 1.0 }
+        let value = if patchwork.json_has(start.clone(), knob.name.clone()) {
+            patchwork.json_as_float(patchwork.json_get(start.clone(), knob.name.clone()))
+        } else {
+            fallback
+        }
+        patchwork.json_put(mut start, knob.name.clone(), patchwork.json_float(numbers.clip_value(value, knob.lo, knob.hi)))
+    }
+    start
+}
+
+/// `tune_gore`: retune one whole family slot by slot from its kind bases, each
+/// slot measured against the slots finished before it.
+pub fn tune_gore(cfg: patchwork.Json, fam: str, sketches: Map<str, SketchMean>, passes: u64) -> (patchwork.Json, Vec<str>) {
+    let out_cfg = cfg.clone()
+    let lines: Vec<str> = []
+    let others: Vec<Vec<f64>> = []
+    let knobs = if fam == "splat" { tune_splat_knobs() } else { tune_fall_knobs() }
+    for slot in ["canon", "v1", "v2", "v3", "v4"] {
+        let slot_name = slot.clone()
+        let kind = gore_slot_kind(slot_name.clone())
+        let seed: i64 = if fam == "splat" {
+            if slot_name == "canon" { 73 } else if slot_name == "v1" { 101 } else if slot_name == "v2" { 102 } else if slot_name == "v3" { 103 } else { 104 }
+        } else {
+            if slot_name == "canon" { 79 } else if slot_name == "v1" { 201 } else if slot_name == "v2" { 202 } else if slot_name == "v3" { 203 } else { 204 }
+        }
+        let sketch = sketches.get_cloned("${fam}_${kind}".clone()) ?? SketchMean { bands: [], envelope: [] }
+        let done = run_gore_slot(fam.clone(), slot_name.clone(), kind.clone(), seed, tune_gore_start(cfg.clone(), fam.clone(), slot_name.clone(), knobs.clone()), sketch.clone(), others.clone(), knobs.clone(), tune_gore_rule(), tune_gore_goal(), slot_hash1000(slot_name.clone()), passes, 3)
+        for line in done.lines.clone() {
+            lines.push(line.clone())
+        }
+        patchwork.json_put(mut out_cfg, "${fam}_${slot_name}".clone(), done.cfg.clone())
+        others.push(done.best.bands.clone())
+        lines.push("== ${fam} ${slot_name} kind ${kind} maxband ${ears.fixed(done.best.max_band, 0)} env ${ears.fixed(done.best.env, 2)} dist ${ears.py_list_float_rounded(done.best.dists.clone(), 1)}")
+    }
+    (out_cfg, lines)
+}

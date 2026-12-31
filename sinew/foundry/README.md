@@ -40,7 +40,7 @@ foundry_cli pack PACK.json -o OUTDIR [--no-ogg] [--force]
 Build from `sinew/` (once the workspace check is clean):
 
 ```sh
-export PATH=/Users/jeremysco/Code/vein:/Users/jeremysco/.blood/bin:$PATH
+export PATH=${VEIN_HOME:-$HOME/Code/vein}:$HOME/.blood/bin:$PATH
 blood build foundry_cli.main -o ../foundry_cli
 blood test foundry
 ```
@@ -378,7 +378,7 @@ All 8 meet the brief: top pitch 387–621 Hz (about 330–620), length 2.2–5.0
 `wolf-howls.wav` 99 %/1.0. `wolf_4` tops at 621 Hz (1 Hz over “about 620”), `wolf_7` starts at 328 Hz
 (2 Hz under 330). `wolf_2` and `wolf_6` have 2 %/1 % in 120–350 Hz (low fundamentals), still tone 1.0.
 
-### Hit variations widened (`patchwork hit-variants`, `tune_hit_presets.py`, `opt_hit_fast.py`)
+### Hit variations widened (`patchwork hit-variants`, `tuning tune-hit-presets`, `tuning opt-hit-fast`)
 
 Canonical hit patches are untouched. Each of `sword_clash`, `sword_flesh`, `arrow_hit`, `arrow_flesh`
 and `build_place_small` now has 8 variant patches (`patches/NAME_v1..v8.json`) listed under `variants` in
@@ -796,7 +796,7 @@ existing 40 tests (`blood test foundry` passes).
 `patchwork gore` rebuilds `blood_splat` (splat A/B/C) and `body_fall` (fall A/B/C) from the sketch distributions
 with `squelch`/`spray` layers, `raw: true` for the after-dirt layers (spray, lumps, mail, C's wet tail and
 spray), `gore_cfg.json` holding the per-variant Foundry calibration, and the 24-band distance/band-target
-optimisation in `polish_splat.py` / `refine_fall.py` / `polish_slot.py`. File names and loudness targets
+optimisation in `tuning polish-splat`, `tuning refine-fall` and `tuning polish-slot`. File names and loudness targets
 stay (`blood_splat` -20 LUFS, `body_fall` -17, both `heavy: true`). Composition (5 files each):
 - `blood_splat`: canonical **C**; `-1` kind A (quick, light, one squelch, no lumps); `-2` kind B, `-3`
   kind B (two squelches, two lumps, ~110–150 spray drops); `-4` kind C (three squelches, three lumps, C's

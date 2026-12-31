@@ -1,0 +1,310 @@
+/// The hit searches: nine variation points per hit (the canonical plus eight)
+/// in a three-axis space (place, contact, weight), judged by the mean absolute
+/// difference of their 24 windowed bands over the first 0.3 s. `tune_hit_presets`
+/// designs the points in a linearised band-response space, `opt_hit_fast` then
+/// hill-climbs them against real renders, and `tune_hit_actual` scores whole
+/// candidate point sets by real renders and rule violations.
+namespace tuning
+
+/// The windowed 24 bands of one hit patch at one variation point (`None` is the
+/// canonical patch untouched).
+pub fn hit_bands(name: str, canonical: patchwork.Json, point: Option<Vec<f64>>) -> Vec<f64> {
+    let patch = match point.clone() {
+        .Some(row) => patchwork.apply_hit_variant(name.clone(), canonical.clone(), row[0], row[1], row[2]),
+        .None => canonical.clone(),
+    }
+    windowed_bands_of_patch(patch.clone())
+}
+
+/// Every pair's mean absolute band difference, upper triangle in row order:
+/// the distance list all three hit searches score.
+pub fn pair_mean_abs(specs: Vec<Vec<f64>>) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..specs.len() {
+        for j in i + 1u64..specs.len() {
+            let total: f64 = 0.0
+            for k in 0..specs[i].len() {
+                if k < specs[j].len() {
+                    total += (specs[i][k] - specs[j][k]).abs()
+                }
+            }
+            out.push(total / specs[i].len().to_f64())
+        }
+    }
+    out
+}
+
+/// `opt_hit_fast`'s loss: pairs outside 2.12..4.82 dB cost quadratically, and
+/// every pair is pulled gently toward 3.3 dB.
+pub fn hit_fast_loss(dists: [f64]) -> f64 {
+    let total: f64 = 0.0
+    for d in dists {
+        let low = std.num.max<f64>(2.12 - d, 0.0)
+        let high = std.num.max<f64>(d - 4.82, 0.0)
+        let mid = d - 3.3
+        total += 3.0 * low * low + 3.0 * high * high + 0.015 * mid * mid
+    }
+    total
+}
+
+/// `tune_hit_actual`'s loss over real renders: the pair window 2.25..4.55, the
+/// pull to 3.3 dB, and four points per distinct rule violation seen.
+pub fn hit_actual_loss(dists: [f64], violation_count: u64) -> f64 {
+    let total: f64 = 0.0
+    for d in dists {
+        let low = std.num.max<f64>(2.25 - d, 0.0)
+        let high = std.num.max<f64>(d - 4.55, 0.0)
+        let mid = d - 3.3
+        total += low * low + high * high + 0.1 * mid * mid
+    }
+    total + 4.0 * violation_count.to_f64()
+}
+
+/// `opt_hit_fast`'s one-line summary of a finished point set.
+pub fn hit_fast_line(name: str, dists: [f64]) -> str {
+    let below: u64 = 0
+    let above: u64 = 0
+    for d in dists {
+        if d < 2.0 { below += 1 }
+        if d > 5.0 { above += 1 }
+    }
+    "${ears.pad_right(name.clone(), 18u64)} min ${ears.fixed(numbers.minimum(dists), 2)} p25 ${ears.fixed(numbers.percentile(dists, 25.0), 2)} med ${ears.fixed(numbers.median(dists), 2)} max ${ears.fixed(numbers.maximum(dists), 2)}  <2:${below} >5:${above}"
+}
+
+/// Measure a full point set by real renders: the pair distances and the count
+/// of distinct rule violations across its nine renders.
+pub fn measure_hit_points(name: str, canonical: patchwork.Json, points: Vec<Vec<f64>>) -> (Vec<f64>, u64) {
+    let specs: Vec<Vec<f64>> = []
+    let seen: Vec<str> = []
+    for i in 0..points.len() {
+        let patch = if i == 0u64 {
+            canonical.clone()
+        } else {
+            patchwork.apply_hit_variant(name.clone(), canonical.clone(), points[i][0], points[i][1], points[i][2])
+        }
+        for violation in violations_of_patch(patch.clone()) {
+            if !seen.contains(violation.clone()) {
+                seen.push(violation.clone())
+            }
+        }
+        specs.push(windowed_bands_of_patch(patch.clone()))
+    }
+    (pair_mean_abs(specs.clone()), seen.len())
+}
+
+/// The linear band responses of one hit: the canonical's bands and, per axis,
+/// half the difference between the +1 and -1 renders (a 24 by 3 matrix).
+pub fn hit_responses(name: str, canonical: patchwork.Json) -> (Vec<f64>, Vec<Vec<f64>>) {
+    let base = hit_bands(name.clone(), canonical.clone(), .None)
+    let matrix: Vec<Vec<f64>> = []
+    for dim in 0..3u64 {
+        let plus: Vec<f64> = [0.0, 0.0, 0.0]
+        plus[dim] = 1.0
+        let minus: Vec<f64> = [0.0, 0.0, 0.0]
+        minus[dim] = -1.0
+        let bands_plus = hit_bands(name.clone(), canonical.clone(), .Some(plus.clone()))
+        let bands_minus = hit_bands(name.clone(), canonical.clone(), .Some(minus.clone()))
+        let col: Vec<f64> = []
+        for k in 0..bands_plus.len() {
+            col.push((bands_plus[k] - bands_minus[k]) / 2.0)
+        }
+        matrix.push(col)
+    }
+    // matrix is per-axis columns; the preset search wants rows (one per band).
+    let rows: Vec<Vec<f64>> = []
+    for k in 0..24u64 {
+        rows.push([matrix[0][k], matrix[1][k], matrix[2][k]])
+    }
+    (base, rows)
+}
+
+/// Pair distances of points under a linear response matrix (24 rows of 3):
+/// each point's band vector is its axes dotted with the matrix columns.
+fn linear_dists(points: Vec<Vec<f64>>, responses: Vec<Vec<f64>>) -> Vec<f64> {
+    let specs: Vec<Vec<f64>> = []
+    for point in points.clone() {
+        let spec: Vec<f64> = []
+        for row in responses.clone() {
+            spec.push(point[0] * row[0] + point[1] * row[1] + point[2] * row[2])
+        }
+        specs.push(spec)
+    }
+    pair_mean_abs(specs.clone())
+}
+
+/// The preset search's loss over linearised distances: the window 2.3..4.5 dB
+/// plus the pull to 3.25 dB.
+fn preset_loss(dists: [f64]) -> f64 {
+    let total: f64 = 0.0
+    for d in dists {
+        let low = std.num.max<f64>(2.3 - d, 0.0)
+        let high = std.num.max<f64>(d - 4.5, 0.0)
+        let mid = d - 3.25
+        total += low * low + high * high + 0.02 * mid * mid
+    }
+    total
+}
+
+/// Design nine points in the linearised space: fifty tries (the corner layout
+/// first, then seeded uniform ones), each walked downhill coordinate by
+/// coordinate with a shrinking step. Returns the best points and their pair
+/// distances under the linear model.
+pub fn preset_points(responses: Vec<Vec<f64>>) -> (Vec<Vec<f64>>, Vec<f64>) {
+    let rng = numbers.Rng.from_seed(42)
+    let best_loss: f64 = 0.0
+    let best_points: Vec<Vec<f64>> = []
+    let have_best = false
+    for trial in 0..50u64 {
+        let points: Vec<Vec<f64>> = []
+        if trial == 0u64 {
+            points.push([0.0, 0.0, 0.0])
+            for x in [-1.0f64, 1.0] {
+                for y in [-1.0f64, 1.0] {
+                    for z in [-1.0f64, 1.0] {
+                        points.push([x, y, z])
+                    }
+                }
+            }
+        } else {
+            let drawn = rng.uniform_n(-1.0, 1.0, 27)
+            for i in 0..9u64 {
+                points.push([drawn[3u64 * i], drawn[3u64 * i + 1u64], drawn[3u64 * i + 2u64]])
+            }
+            points[0] = [0.0, 0.0, 0.0]
+        }
+        let loss = preset_loss(linear_dists(points.clone(), responses.clone()))
+        let step: f64 = 0.4
+        for _ in 0..300u64 {
+            let improved = false
+            for i in 1..9u64 {
+                for c in 0..3u64 {
+                    for sign in [1.0f64, -1.0] {
+                        let trial_points = points.clone()
+                        trial_points[i][c] = numbers.clip_value(trial_points[i][c] + sign * step, -1.0, 1.0)
+                        let trial_loss = preset_loss(linear_dists(trial_points.clone(), responses.clone()))
+                        if trial_loss < loss - 0.000000001 {
+                            points = trial_points
+                            loss = trial_loss
+                            improved = true
+                        }
+                    }
+                }
+            }
+            if !improved { step *= 0.6 }
+            if step < 0.002 { break }
+        }
+        if !have_best || loss < best_loss {
+            best_loss = loss
+            best_points = points.clone()
+            have_best = true
+        }
+    }
+    (best_points.clone(), linear_dists(best_points.clone(), responses.clone()))
+}
+
+/// `opt_hit_fast`: hill-climb one hit's points against real renders. Each
+/// iteration moves one point (scaled, or nudged by a shrinking Gaussian), keeps
+/// the move only when the pair loss improves, and remembers the best set seen.
+pub fn opt_hit_fast(name: str, canonical: patchwork.Json, start: Vec<Vec<f64>>, iters: u64, bound: f64) -> (Vec<Vec<f64>>, str) {
+    let rng = numbers.Rng.from_seed(900 + name.len())
+    let points = start.clone()
+    let specs: Vec<Vec<f64>> = []
+    for i in 0..9u64 {
+        if i == 0u64 {
+            specs.push(windowed_bands_of_patch(canonical.clone()))
+        } else {
+            specs.push(hit_bands(name.clone(), canonical.clone(), .Some(points[i].clone())))
+        }
+    }
+    let dists = pair_mean_abs(specs.clone())
+    let current = hit_fast_loss(dists.clone())
+    let best_loss = current
+    let best_points = points.clone()
+    let best_dists = dists.clone()
+    for it in 0..iters {
+        let i = rng.integers(1, 9).to_u64()
+        let scale = 0.36 * (1.0 - it.to_f64() / (iters.to_f64() + 40.0)) + 0.05
+        let moved: Vec<f64> = []
+        if rng.random() < 0.25 {
+            let factor = rng.uniform(0.75, 1.25)
+            for c in 0..3u64 {
+                moved.push(numbers.clip_value(points[i][c] * factor, -bound, bound))
+            }
+        } else {
+            let noise = rng.normal_n(0.0, scale, 3)
+            for c in 0..3u64 {
+                moved.push(numbers.clip_value(points[i][c] + noise[c], -bound, bound))
+            }
+        }
+        let rendered = hit_bands(name.clone(), canonical.clone(), .Some(moved.clone()))
+        let held = specs[i].clone()
+        specs[i] = rendered
+        let trial_dists = pair_mean_abs(specs.clone())
+        let loss = hit_fast_loss(trial_dists.clone())
+        if loss < current - 0.000001 {
+            points[i] = moved
+            current = loss
+            if current < best_loss {
+                best_loss = current
+                best_points = points.clone()
+                best_dists = trial_dists
+            }
+        } else {
+            specs[i] = held
+        }
+    }
+    (best_points.clone(), hit_fast_line(name.clone(), best_dists.clone()))
+}
+
+/// `tune_hit_actual`: score the recorded points (when there are any) and sixteen
+/// seeded perturbations of the preset design by real renders, keeping the best
+/// loss; a candidate inside the pair window with no violations stops the hunt.
+pub fn tune_hit_actual(name: str, canonical: patchwork.Json, current: Option<Vec<Vec<f64>>>, candidates: u64) -> (Vec<Vec<f64>>, str) {
+    let responses = hit_responses(name.clone(), canonical.clone())
+    let designed = preset_points(responses.1.clone())
+    let trials: Vec<Vec<Vec<f64>>> = []
+    match current.clone() {
+        .Some(points) => trials.push(points.clone()),
+        .None => {}
+    }
+    for trial in 0..candidates {
+        let designed_points = designed.0.clone()
+        if trial > 0u64 {
+            let rng = numbers.Rng.from_seed(100 + trial)
+            let noise = rng.normal_n(0.0, 0.22, 27)
+            for i in 0..9u64 {
+                for c in 0..3u64 {
+                    designed_points[i][c] = numbers.clip_value(designed_points[i][c] + noise[3u64 * i + c], -1.0, 1.0)
+                }
+            }
+            designed_points[0] = [0.0, 0.0, 0.0]
+        }
+        trials.push(designed_points.clone())
+    }
+    let best_loss: f64 = 0.0
+    let best_points: Vec<Vec<f64>> = []
+    let best_dists: Vec<f64> = []
+    let best_violations: u64 = 0
+    let have_best = false
+    for candidate in trials.clone() {
+        let measured = measure_hit_points(name.clone(), canonical.clone(), candidate.clone())
+        let dists = measured.0.clone()
+        let loss = hit_actual_loss(dists.clone(), measured.1)
+        if !have_best || loss < best_loss {
+            best_loss = loss
+            best_points = candidate.clone()
+            best_dists = dists.clone()
+            best_violations = measured.1
+            have_best = true
+        }
+        if numbers.minimum(dists.clone()) >= 2.2 && numbers.maximum(dists.clone()) <= 4.7 && measured.1 == 0u64 {
+            break
+        }
+    }
+    let rows: Vec<str> = []
+    for point in best_points.clone() {
+        rows.push(ears.py_list_float_rounded(point.clone(), 2))
+    }
+    let line = "${ears.pad_right(name.clone(), 18u64)} best min ${ears.fixed(numbers.minimum(best_dists.clone()), 2)} max ${ears.fixed(numbers.maximum(best_dists.clone()), 2)} med ${ears.fixed(numbers.median(best_dists.clone()), 2)} viol ${best_violations}  pts [${std.text.join(rows.clone(), ", ")}]"
+    (best_points.clone(), line)
+}

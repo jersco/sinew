@@ -1,0 +1,28 @@
+/// numpy's `round` for a float64 scalar, as distinct from Python's `round`:
+/// the value is scaled by a power of ten, rounded to an integer with ties to
+/// even in binary, and scaled back. The double rounding differs from Python's
+/// correctly rounded `round` at exact half-boundaries (358.05 to one digit
+/// gives 358.0 here, 358.1 there), which matters wherever a Python tool
+/// rounds a numpy float (a jitter array element, a multiplier array entry).
+namespace numbers
+
+/// `round(value, digits)` the way numpy rounds a float64.
+pub fn numpy_round(value: f64, digits: i64) -> f64 {
+    if std.f64.is_nan(value) || std.f64.is_infinite(value) {
+        return value
+    }
+    if digits == 0i64 {
+        return value.round_ties_even()
+    }
+    let scale = std.f64.pow(10.0, digits.to_f64())
+    (value * scale).round_ties_even() / scale
+}
+
+test "numpy_round: scaled ties-to-even, unlike python_round at halves" {
+    assert numpy_round(358.05, 1) == 358.0
+    assert python_round(358.05, 1) == 358.1
+    assert numpy_round(2.5, 0) == 2.0
+    assert numpy_round(-2.5, 0) == -2.0
+    assert numpy_round(0.125, 2) == 0.12
+    assert numpy_round(1234.5678, 2) == 1234.57
+}
